@@ -777,13 +777,7 @@ pub fn matches(doc: &Document, query: &str) -> Vec<Selection> {
 fn matches_by_haystack(doc: &Document, query: &str) -> Vec<Selection> {
     let hay = Haystack::build(doc);
     let exact = smart_case_sensitive(query);
-    // On a page or in a book a space is a space: the typed one finds a
-    // no-break space or a thin one, and a pasted one finds the plain
-    // one. A document that is one code block keeps the exact search,
-    // and so does a text with no such space, by the calls it had.
-    let spaces = !sole_code_block(doc)
-        && (hay.text.contains(space_separator) || query.contains(space_separator));
-    let found = if spaces {
+    let found = if reads_spaces(doc, &hay.text, query) {
         find_spaced(&hay.text, query, exact)
     } else if exact {
         find_exact(&hay.text, query)
@@ -1078,11 +1072,38 @@ pub fn regex_matches(doc: &Document, pattern: &str) -> Option<Vec<Selection>> {
     }
     let regex = compile(pattern)?;
     let hay = Haystack::build(doc);
-    let found = walk_blocks(&hay, |text, pos| {
+    let found = walk_page(doc, &hay, pattern, |text, pos| {
         let found = regex.find_from_pos(text, pos).ok()?;
         Some(found.map(|m| (m.start()..m.end(), ())))
     })?;
     Some(found.into_iter().map(|(selection, ())| selection).collect())
+}
+
+/// The regex walk over the text a pattern reads. A pattern with a typed
+/// space, on a page or in a book that holds a space separator, runs on
+/// the text as `Spaced` reads it, so the typed space finds what it
+/// finds in a plain search. Any other pattern runs on the flattened
+/// text as it is: a pattern that names a no-break space still finds it.
+fn walk_page<T>(
+    doc: &Document,
+    hay: &Haystack,
+    pattern: &str,
+    find: impl FnMut(&str, usize) -> Option<Option<(Range<usize>, T)>>,
+) -> Option<Vec<(Selection, T)>> {
+    let spaces = pattern.contains(' ')
+        && !pattern.contains(space_separator)
+        && reads_spaces(doc, &hay.text, pattern);
+    if !spaces {
+        return walk_blocks(&hay.text, hay.blocks(), |range| hay.selection(range), find);
+    }
+    let page = Spaced::of(&hay.text, true);
+    walk_blocks(
+        &page.read,
+        hay.blocks()
+            .map(|block| page.place(block.start)..page.place(block.end)),
+        |range| hay.selection(page.seat(range.start)..page.seat(range.end)),
+        find,
+    )
 }
 
 /// The regex walk over a page, one block at a time: the pattern runs on
@@ -1090,22 +1111,26 @@ pub fn regex_matches(doc: &Document, pattern: &str) -> Option<Vec<Selection>> {
 /// next block and the page is read once. The text before the block
 /// stays in view for a lookbehind. `find` answers the first match from
 /// a position, beside what the caller keeps of it, or `None` when the
-/// engine fails. A match that converts to no selection (an empty one,
+/// engine fails. `page` is the text the pattern runs on, `blocks` its
+/// stretch per block and `selection` what a range of it selects. A
+/// match that converts to no selection (an empty one,
 /// or the line breaks beside a separator alone) resumes one character
 /// on, so the real matches it covered are still found.
 fn walk_blocks<T>(
-    hay: &Haystack,
+    page: &str,
+    blocks: impl Iterator<Item = Range<usize>>,
+    selection: impl Fn(Range<usize>) -> Option<Selection>,
     mut find: impl FnMut(&str, usize) -> Option<Option<(Range<usize>, T)>>,
 ) -> Option<Vec<(Selection, T)>> {
     let mut out = Vec::new();
-    for block in hay.blocks() {
-        let text = &hay.text[..block.end];
+    for block in blocks {
+        let text = &page[..block.end];
         let mut pos = block.start;
         while pos <= block.end {
             let Some((found, kept)) = find(text, pos)? else {
                 break;
             };
-            match hay.selection(found.clone()) {
+            match selection(found.clone()) {
                 Some(selection) => {
                     out.push((selection, kept));
                     pos = found.end;
@@ -1143,7 +1168,7 @@ pub fn regex_replacements(
     let hay = Haystack::build(doc);
     let template = unescape_template(template);
     let expander = fancy_regex::Expander::default();
-    walk_blocks(&hay, |text, pos| {
+    walk_page(doc, &hay, pattern, |text, pos| {
         let captures = regex.captures_from_pos(text, pos).ok()?;
         Some(captures.map(|captures| {
             let found = captures.get(0).expect("a match always captures group 0");
@@ -1214,17 +1239,12 @@ fn regex_case_sensitive(pattern: &str) -> bool {
 /// resumes at each match's end. An empty needle finds nothing, which
 /// also keeps the scan from standing still.
 fn find_exact(text: &str, query: &str) -> Vec<Range<usize>> {
-    let mut out = Vec::new();
     if query.is_empty() {
-        return out;
+        return Vec::new();
     }
-    let mut from = 0;
-    while let Some(at) = text[from..].find(query) {
-        let start = from + at;
-        out.push(start..start + query.len());
-        from = start + query.len();
-    }
-    out
+    memchr::memmem::find_iter(text.as_bytes(), query.as_bytes())
+        .map(|start| start..start + query.len())
+        .collect()
 }
 
 /// Case-insensitive occurrences: haystack and needle fold to the same
@@ -1246,6 +1266,39 @@ fn find_folded(text: &str, query: &str) -> Vec<Range<usize>> {
         .collect()
 }
 
+/// Whether a search of this page reads its spaces as `Spaced` does: on
+/// a page or in a book, for a query that holds a space, when the text
+/// or the query holds a space separator. A query with no space finds
+/// the same matches either way, since `Spaced` changes runs of spaces
+/// alone, so it takes the exact search and its cost, as a document
+/// that is one code block does, and a page with no separator.
+fn reads_spaces(doc: &Document, text: &str, query: &str) -> bool {
+    let separator = query.contains(space_separator);
+    (separator || query.contains(' '))
+        && !sole_code_block(doc)
+        && (separator || separators(text).next().is_some())
+}
+
+/// Where each space separator of `text` starts, in order. Each is two
+/// or three bytes that open with 0xC2, 0xE1, 0xE2 or 0xE3, so the walk
+/// stops at those bytes alone and a text of ASCII is passed at the
+/// speed of a byte search.
+fn separators(text: &str) -> impl Iterator<Item = usize> + '_ {
+    let bytes = text.as_bytes();
+    let mut common = memchr::memchr3_iter(0xC2, 0xE2, 0xE3, bytes).peekable();
+    let mut ogham = memchr::memchr_iter(0xE1, bytes).peekable();
+    std::iter::from_fn(move || loop {
+        let at = match (common.peek(), ogham.peek()) {
+            (Some(&a), Some(&b)) if b < a => ogham.next(),
+            (Some(_), _) => common.next(),
+            (None, _) => ogham.next(),
+        }?;
+        if text[at..].chars().next().is_some_and(space_separator) {
+            return Some(at);
+        }
+    })
+}
+
 /// The occurrences of `query` in the text of a page or a book, where a
 /// space is a space: a no-break space, a thin space or another space
 /// separator counts as the plain one, and a run of spaces that holds
@@ -1253,47 +1306,96 @@ fn find_folded(text: &str, query: &str) -> Vec<Range<usize>> {
 /// case. A match covers the text as the page has it, the whole of a
 /// run it ends on.
 fn find_spaced(text: &str, query: &str, exact: bool) -> Vec<Range<usize>> {
-    let (needle, _) = spaced(query, exact);
-    let (read, map) = spaced(text, exact);
-    let seat = |at: usize| map[map.partition_point(|&(r, _)| r < at)].1;
-    find_exact(&read, &needle)
+    let needle = Spaced::of(query, exact).read;
+    let page = Spaced::of(text, exact);
+    find_exact(&page.read, &needle)
         .into_iter()
-        .map(|range| seat(range.start)..seat(range.end))
+        .map(|range| page.seat(range.start)..page.seat(range.end))
         .collect()
 }
 
-/// `text` as `find_spaced` reads it, beside the table of where each
-/// character it kept starts in `text`, the two lengths last.
-fn spaced(text: &str, exact: bool) -> (String, Vec<(usize, usize)>) {
-    let mut read = String::with_capacity(text.len());
-    let mut map: Vec<(usize, usize)> = Vec::new();
-    let mut chars = text.char_indices().peekable();
-    while let Some((at, c)) = chars.next() {
-        if c != ' ' && !space_separator(c) {
-            map.push((read.len(), at));
-            read.push(if exact { c } else { fold(c) });
-            continue;
-        }
-        // The run of spaces this one opens. Plain spaces alone stay as
-        // many: each is one byte, so the next starts one byte on.
-        let mut plain = usize::from(c == ' ');
-        let mut separator = c != ' ';
-        while let Some(&(_, next)) = chars.peek() {
-            match next {
-                ' ' => plain += 1,
-                next if space_separator(next) => separator = true,
-                _ => break,
+/// A text as `find_spaced` reads it: each run of spaces that holds a
+/// space separator is one plain space, and the letters are folded
+/// unless the case counts.
+struct Spaced {
+    read: String,
+    /// Where an offset of `read` is in the text: `(read, text)` pairs
+    /// in order, each good up to the next. A pair is noted only where
+    /// the two drift apart, after a run or a letter whose fold has
+    /// another length, so a text with a few runs has a few pairs.
+    drift: Vec<(usize, usize)>,
+}
+
+impl Spaced {
+    fn of(text: &str, exact: bool) -> Spaced {
+        let bytes = text.as_bytes();
+        let mut out = Spaced {
+            read: String::with_capacity(text.len()),
+            drift: vec![(0, 0)],
+        };
+        // The text up to here is read.
+        let mut done = 0;
+        for at in separators(text) {
+            if at < done {
+                continue;
             }
-            chars.next();
+            // The run around this separator: the plain spaces before
+            // it, and the spaces of both kinds after it.
+            let mut start = at;
+            while start > done && bytes[start - 1] == b' ' {
+                start -= 1;
+            }
+            let run: usize = text[at..]
+                .chars()
+                .take_while(|&c| c == ' ' || space_separator(c))
+                .map(char::len_utf8)
+                .sum();
+            out.push(&text[done..start], done, exact);
+            out.note(start);
+            out.read.push(' ');
+            done = at + run;
         }
-        let kept = if separator { 1 } else { plain };
-        for i in 0..kept {
-            map.push((read.len(), at + i));
-            read.push(' ');
+        out.push(&text[done..], done, exact);
+        out.note(text.len());
+        out
+    }
+
+    /// Reads a stretch with no run in it, which starts at `at`.
+    fn push(&mut self, stretch: &str, at: usize, exact: bool) {
+        self.note(at);
+        if exact {
+            self.read.push_str(stretch);
+            return;
+        }
+        for (i, c) in stretch.char_indices() {
+            self.note(at + i);
+            self.read.push(fold(c));
         }
     }
-    map.push((read.len(), text.len()));
-    (read, map)
+
+    /// Notes that the next character of `read` starts at `at` in the
+    /// text, when the last pair no longer says so.
+    fn note(&mut self, at: usize) {
+        let &(read, text) = self.drift.last().expect("the first pair");
+        if text + (self.read.len() - read) != at {
+            self.drift.push((self.read.len(), at));
+        }
+    }
+
+    /// Where an offset of `read` is in the text: the start of the
+    /// character there, or the end. The end of a match that ends on a
+    /// run is the end of the run.
+    fn seat(&self, at: usize) -> usize {
+        let (read, text) = self.drift[self.drift.partition_point(|&(r, _)| r <= at) - 1];
+        text + (at - read)
+    }
+
+    /// Where an offset of the text is in `read`, for an offset outside
+    /// a run of spaces: a block's edge.
+    fn place(&self, at: usize) -> usize {
+        let (read, text) = self.drift[self.drift.partition_point(|&(_, t)| t <= at) - 1];
+        read + (at - text)
+    }
 }
 
 /// The neighboring match index with wraparound in either direction.
@@ -2250,6 +2352,9 @@ mod tests {
             for query in [pair.join(" "), pair.join(" ").to_lowercase()] {
                 let (a, b) = (matches(&kept, &query).len(), matches(&plain, &query).len());
                 assert_eq!(a, b, "{query:?}");
+                let pattern = fancy_regex::escape(&query);
+                let regex = |doc: &Document| regex_matches(doc, &pattern).expect("valid").len();
+                assert_eq!(regex(&kept), regex(&plain), "the regex {pattern:?}");
                 checked += b;
             }
         }
@@ -2282,6 +2387,199 @@ mod tests {
     fn regex_backtrack_limit_reports_as_invalid() {
         let doc = markdown::parse("x".repeat(40));
         assert!(regex_matches(&doc, r"(?:(x+)\1)+y").is_none());
+    }
+
+    /// The exact search as it was written before it took the byte
+    /// search of the line path: the model of the tests below.
+    fn find_exact_before(text: &str, query: &str) -> Vec<Range<usize>> {
+        let mut out = Vec::new();
+        if query.is_empty() {
+            return out;
+        }
+        let mut from = 0;
+        while let Some(at) = text[from..].find(query) {
+            let start = from + at;
+            out.push(start..start + query.len());
+            from = start + query.len();
+        }
+        out
+    }
+
+    /// The search that ignores the case, on that model.
+    fn find_folded_before(text: &str, query: &str) -> Vec<Range<usize>> {
+        let needle: String = query.chars().map(fold).collect();
+        let mut folded = String::with_capacity(text.len());
+        let mut map: Vec<(usize, usize)> = Vec::new();
+        for (at, c) in text.char_indices() {
+            map.push((folded.len(), at));
+            folded.push(fold(c));
+        }
+        map.push((folded.len(), text.len()));
+        let seat = |at: usize| map[map.partition_point(|&(f, _)| f < at)].1;
+        find_exact_before(&folded, &needle)
+            .into_iter()
+            .map(|range| seat(range.start)..seat(range.end))
+            .collect()
+    }
+
+    /// A page's text as `Spaced` reads it, written the plain way: a
+    /// character at a time, with where each kept character starts.
+    fn spaced_model(text: &str, exact: bool) -> (String, Vec<(usize, usize)>) {
+        let mut read = String::new();
+        let mut map = Vec::new();
+        let chars: Vec<(usize, char)> = text.char_indices().collect();
+        let space = |c: char| c == ' ' || space_separator(c);
+        let mut i = 0;
+        while i < chars.len() {
+            let (at, c) = chars[i];
+            if !space(c) {
+                map.push((read.len(), at));
+                read.push(if exact { c } else { fold(c) });
+                i += 1;
+                continue;
+            }
+            let mut end = i;
+            while end < chars.len() && space(chars[end].1) {
+                end += 1;
+            }
+            let kept = if chars[i..end].iter().any(|&(_, c)| space_separator(c)) {
+                1
+            } else {
+                end - i
+            };
+            for &(at, _) in &chars[i..i + kept] {
+                map.push((read.len(), at));
+                read.push(' ');
+            }
+            i = end;
+        }
+        map.push((read.len(), text.len()));
+        (read, map)
+    }
+
+    fn find_spaced_model(text: &str, query: &str, exact: bool) -> Vec<Range<usize>> {
+        let (needle, _) = spaced_model(query, exact);
+        let (read, map) = spaced_model(text, exact);
+        let seat = |at: usize| map[map.partition_point(|&(r, _)| r < at)].1;
+        find_exact_before(&read, &needle)
+            .into_iter()
+            .map(|range| seat(range.start)..seat(range.end))
+            .collect()
+    }
+
+    /// Each string of up to `len` characters of `alphabet`.
+    fn strings(alphabet: &[char], len: usize) -> Vec<String> {
+        let mut all = vec![String::new()];
+        let mut last = vec![String::new()];
+        for _ in 0..len {
+            last = last
+                .iter()
+                .flat_map(|head| alphabet.iter().map(move |&c| format!("{head}{c}")))
+                .collect();
+            all.extend(last.iter().cloned());
+        }
+        all
+    }
+
+    /// The search of a page against its plain models, on each text of
+    /// up to five characters and each query of up to three: the exact
+    /// search finds what it found before it took the byte search, and
+    /// `find_spaced` finds what the model finds. A query with no space
+    /// finds the same matches with `find_spaced` and without it, which
+    /// is why such a query takes the exact search.
+    #[test]
+    fn the_search_of_a_page_agrees_with_its_plain_models() {
+        let alphabet = ['a', 'A', ' ', '\u{a0}'];
+        let queries = strings(&alphabet, 3);
+        let mut compared = 0;
+        for text in strings(&alphabet, 5) {
+            for query in &queries {
+                assert_eq!(
+                    find_exact(&text, query),
+                    find_exact_before(&text, query),
+                    "{text:?}, {query:?}"
+                );
+                for exact in [true, false] {
+                    let found = find_spaced(&text, query, exact);
+                    assert_eq!(
+                        found,
+                        find_spaced_model(&text, query, exact),
+                        "{text:?}, {query:?}, exact {exact}"
+                    );
+                    if !query.contains([' ', '\u{a0}']) {
+                        let plain = if exact {
+                            find_exact_before(&text, query)
+                        } else {
+                            find_folded_before(&text, query)
+                        };
+                        assert_eq!(found, plain, "{text:?}, {query:?}, exact {exact}");
+                    }
+                    compared += found.len();
+                }
+            }
+        }
+        assert!(compared > 10_000, "{compared} matches compared");
+        // Letters whose fold has another length, beside the runs.
+        let alphabet = ['\u{130}', 'é', ' ', '\u{2009}', '\u{3000}', 'i'];
+        let queries = strings(&alphabet, 2);
+        for text in strings(&alphabet, 4) {
+            for query in &queries {
+                for exact in [true, false] {
+                    assert_eq!(
+                        find_spaced(&text, query, exact),
+                        find_spaced_model(&text, query, exact),
+                        "{text:?}, {query:?}, exact {exact}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A typed space of a regex finds what it finds in a plain search:
+    /// a no-break space, and a run of spaces that holds one. A pattern
+    /// with no typed space runs on the text as it is, so `\s` and a
+    /// pattern that names the no-break space find what they found.
+    /// Before, in a book, the regex `Mr. Holmes` found nothing where
+    /// the book wrote a no-break space.
+    #[test]
+    fn a_typed_space_of_a_regex_finds_a_no_break_space() {
+        let doc =
+            markdown::parse("Mr.&nbsp;Holmes met Mr. Holmes, 1.1 &nbsp;Why.\n\nMrs.\u{a0}Hudson");
+        let ends = |pattern: &str| -> Vec<(usize, usize, usize)> {
+            regex_matches(&doc, pattern)
+                .expect("a valid pattern")
+                .iter()
+                .map(|s| (s.start.block, s.start.byte, s.end.byte))
+                .collect()
+        };
+        assert_eq!(ends("Mr. Holmes"), [(0, 0, 11), (0, 16, 26)]);
+        assert_eq!(ends(r"Mrs?\. H\w+"), [(0, 0, 11), (0, 16, 26), (1, 0, 12)]);
+        assert_eq!(ends("1.1 Why"), [(0, 28, 37)]);
+        assert_eq!(
+            ends("(?<=1.1 )Why"),
+            [(0, 34, 37)],
+            "a lookbehind reads the same text"
+        );
+        assert_eq!(ends(r"Mr\.\sHolmes"), [(0, 0, 11), (0, 16, 26)]);
+        assert_eq!(ends("Mr.\u{a0}Holmes"), [(0, 0, 11)]);
+        assert_eq!(ends(r"\x{a0}"), [(0, 3, 5), (0, 32, 34), (1, 4, 6)]);
+        let replaced = regex_replacements(&doc, "Mr. (Holmes)", "$1")
+            .expect("a valid pattern")
+            .iter()
+            .map(|(s, text)| (s.start.byte, s.end.byte, text.clone()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            replaced,
+            [
+                (0, 11, "Holmes".to_string()),
+                (16, 26, "Holmes".to_string())
+            ],
+            "the replacements go with the matches"
+        );
+        let code = code_doc("a b\na\u{a0}b\n");
+        let count = |pattern: &str| regex_matches(&code, pattern).expect("valid").len();
+        assert_eq!(count("a b"), 1, "a code file keeps the exact regex");
+        assert_eq!(count(r"a\sb"), 2);
     }
 
     // ---- Line breaks as matches: the joiners between pieces ----

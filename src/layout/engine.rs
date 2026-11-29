@@ -12,8 +12,8 @@ use crate::style::fonts::line_width;
 use super::metrics;
 use crate::doc::images::MediaCache;
 use crate::doc::model::{
-    AlertKind, Block, BlockKind, CodeBody, ColumnAlign, Document, Marker, Span, SpanImage,
-    SpanScript,
+    space_separator, AlertKind, Block, BlockKind, CodeBody, ColumnAlign, Document, Marker, Span,
+    SpanImage, SpanScript,
 };
 use crate::layout::pool::{Job, ShapeCtx, StepKey, Work};
 use crate::layout::DocY;
@@ -5086,7 +5086,7 @@ fn shape_segment_chunk(
     // in one of its words would span the bytes of the others.
     let as_written: Vec<bool> = spans
         .iter()
-        .map(|s| s.code && (!base.justify || !s.text(source).contains([' ', '\u{a0}'])))
+        .map(|s| s.code && (!base.justify || !s.text(source).contains(is_space)))
         .collect();
     let resume = if cut.as_ref().is_some_and(|cut| cut.leave_last) {
         resume_line(&buffer, &line_offsets, chunk_base)
@@ -8246,10 +8246,18 @@ fn glyphs_touch(a: &cosmic_text::LayoutGlyph, b: &cosmic_text::LayoutGlyph) -> b
     b.start <= a.end && b.end >= a.start
 }
 
-/// Whether a glyph draws only a stretchable space, U+0020 or U+00A0,
-/// the characters justification widens.
+/// Whether a glyph draws only a space, the plain one or a space
+/// separator: the characters a justified line can widen. A thin, a
+/// hair, an em and an ideographic space are places where a line can
+/// break, and cosmic-text stretches each of them.
 fn glyph_is_space(line_text: &str, glyph: &cosmic_text::LayoutGlyph) -> bool {
-    matches!(&line_text[glyph.start..glyph.end], " " | "\u{a0}")
+    let mut chars = line_text[glyph.start..glyph.end].chars();
+    matches!((chars.next(), chars.next()), (Some(c), None) if is_space(c))
+}
+
+/// The plain space or a space separator.
+fn is_space(c: char) -> bool {
+    c == ' ' || space_separator(c)
 }
 
 /// Drops line-trailing whitespace glyphs so run widths match visible text.

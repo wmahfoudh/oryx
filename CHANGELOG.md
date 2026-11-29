@@ -66,6 +66,7 @@
 - In a book, a blank line between two paragraphs is now shown, such as the empty line of an FB2 book. Before, it was dropped.
 - With justification on, a centered or right-aligned paragraph of several lines, in a book or on a page, now has each line centered or at the right. Before, its lines filled the width and only the last one was in its place.
 - When you search a page, a typed space now finds a no-break space too. Before, it found only a plain space.
+- With justification on, a line that holds a thin space, an em space or an ideographic space now has even gaps. Before, the gap after the next word was too wide.
 - `Alt+Escape` in the Go to line field, or in the field that asks for a file's path, now closes the field as `Escape` does. Before, it quit Oryx or left the editor.
 - On Linux without a desktop portal and without zenity, the Save of the unsaved-changes question on a note or on piped text is now followed by what the question announced, once you have given the path: Oryx quits, opens the file, or starts the new file or note. Before, the text was saved and nothing followed.
 - The case key (`Ctrl+U`) now changes the first word of a footnote's text. Before, that word was left as typed.

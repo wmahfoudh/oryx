@@ -7445,6 +7445,41 @@ fn a_no_break_space_of_a_book_keeps_its_two_words_on_one_line() {
     }
 }
 
+/// The read of Task 452: in a justified line a run ends after each
+/// space, of any kind. Paint shapes a run again at its natural width,
+/// so a space that the line stretched must end its run for the next
+/// word to be drawn where the line put it. Before, a thin, a hair, an
+/// em or an ideographic space stayed inside a run, and its stretch was
+/// drawn after the next plain space.
+#[test]
+fn a_justified_line_ends_a_run_after_each_kind_of_space() {
+    use oryx::doc::model::space_separator;
+    let space = |c: char| c == ' ' || space_separator(c);
+    let sentence = "Flutter renders sixty frames a second\u{2009}/\u{2009}the process by which \
+                    the screen changes\u{200a}/\u{200a}and each\u{2003}change\u{3000}counts, \
+                    Mr.\u{a0}Holmes\u{202f}! ";
+    let body = format!(
+        "<html><body><p>\u{3000}\u{3000}{}</p></body></html>",
+        sentence.repeat(8)
+    );
+    let justified = ViewConfig {
+        justify: true,
+        ..ViewConfig::default()
+    };
+    for width in [520.0, 700.0, 1000.0] {
+        let (doc, l) = lay_book_with("", &body, width, &justified);
+        assert!(l.runs.len() > 100, "{width}: {} runs", l.runs.len());
+        for run in &l.runs {
+            let text = l.run_text(&doc, run);
+            let word = text.trim_end_matches(space);
+            assert!(
+                !word.contains(space),
+                "{width}: the run {text:?} holds a space before its last word"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_line_break_in_a_book_starts_a_new_line() {
     // Verse and addresses: each `<br>` starts a line at the margin,
