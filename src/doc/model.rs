@@ -267,6 +267,18 @@ impl Block {
     }
 }
 
+/// Whether a character is a space a text writes on purpose: one of
+/// Unicode's space separators other than the plain space. They are the
+/// no-break spaces, the spaces of a fixed width from the en quad to the
+/// hair space, and the ideographic space. HTML does not fold them into
+/// its blanks, and the search of a page takes each for a space.
+pub fn space_separator(c: char) -> bool {
+    matches!(
+        c,
+        '\u{a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{202f}' | '\u{205f}' | '\u{3000}'
+    )
+}
+
 /// The alignment of a table column, from the marks of the separator
 /// row: `:---` left, `:---:` center, `---:` right, `---` none.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]

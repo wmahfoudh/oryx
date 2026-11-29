@@ -125,6 +125,42 @@ fn inline_styles_map() {
     assert!(!styled("plain").italic && !styled("plain").bold);
 }
 
+/// Task 452, claim E1 of the gate's hunt: an empty line is a blank line
+/// between two paragraphs, the scene break of an FB2. Before, the book
+/// reader dropped it.
+#[test]
+fn an_empty_line_of_an_fb2_is_a_blank_line() {
+    let bytes = book(
+        "<body><section><title><p>One</p></title><p>Before the break.</p><empty-line/>\
+         <p>After the break.</p><empty-line/><empty-line/><p>Last, with Mr.&#160;Holmes.</p>\
+         </section></body>",
+        "",
+    );
+    let doc = fb2::open_book(bytes).unwrap().document;
+    let paragraphs: Vec<String> = doc
+        .blocks
+        .iter()
+        .filter_map(|b| match &b.kind {
+            BlockKind::Paragraph { spans } => {
+                Some(spans.iter().map(|s| s.text(&doc.source)).collect())
+            }
+            _ => None,
+        })
+        .skip_while(|text: &String| text != "Before the break.")
+        .collect();
+    assert_eq!(
+        paragraphs,
+        [
+            "Before the break.",
+            "\u{a0}",
+            "After the break.",
+            "\u{a0}",
+            "\u{a0}",
+            "Last, with Mr.\u{a0}Holmes."
+        ]
+    );
+}
+
 #[test]
 fn poems_epigraphs_and_subtitles_map() {
     let bytes = book(

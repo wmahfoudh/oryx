@@ -3161,7 +3161,10 @@ pub(crate) fn shape_kind(
                 },
                 bold: heading.is_some(),
                 block_index,
-                justify: heading.is_none() && cfg.justify,
+                // A paragraph the document places at the center or at
+                // the right has one alignment, as in CSS: each line
+                // keeps its own width and `align_lines` places it.
+                justify: heading.is_none() && cfg.justify && !(block.centered || block.right),
                 align: None,
             };
             flow_or_shape(

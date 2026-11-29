@@ -62,6 +62,10 @@
 - In a book, each line break now starts a new line. Before, the lines of a poem or an address ran together.
 - In some books, the lines of a code listing are now one under the other. Before, a blank line followed each line.
 - A book's styles marked `!important` in capitals, or with a space after the `!`, are now read. Before, they were ignored.
+- In a book, two words joined by a no-break space now stay on the same line, such as "Mr." and the name after it, or a word and its `?` in a French book. Before, a line could end between them.
+- In a book, a blank line between two paragraphs is now shown, such as the empty line of an FB2 book. Before, it was dropped.
+- With justification on, a centered or right-aligned paragraph of several lines, in a book or on a page, now has each line centered or at the right. Before, its lines filled the width and only the last one was in its place.
+- When you search a page, a typed space now finds a no-break space too. Before, it found only a plain space.
 - `Alt+Escape` in the Go to line field, or in the field that asks for a file's path, now closes the field as `Escape` does. Before, it quit Oryx or left the editor.
 - On Linux without a desktop portal and without zenity, the Save of the unsaved-changes question on a note or on piped text is now followed by what the question announced, once you have given the path: Oryx quits, opens the file, or starts the new file or note. Before, the text was saved and nothing followed.
 - The case key (`Ctrl+U`) now changes the first word of a footnote's text. Before, that word was left as typed.

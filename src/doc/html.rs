@@ -18,7 +18,8 @@ use markup5ever_rcdom::{Handle, NodeData, RcDom};
 
 use crate::doc::markdown::{slug, trim_cell};
 use crate::doc::model::{
-    seal_blocks, Block, BlockKind, CodeBody, DetailsGroup, Marker, Span, SpanImage, SpanScript,
+    seal_blocks, space_separator, Block, BlockKind, CodeBody, DetailsGroup, Marker, Span,
+    SpanImage, SpanScript,
 };
 
 /// Structural containers with no mapping of their own: a paragraph ends
@@ -1283,7 +1284,7 @@ impl Walker {
         }
         let mut pending = String::new();
         for ch in text.chars() {
-            if ch.is_whitespace() {
+            if Self::folds(ch) {
                 self.space = !self.spans.is_empty() || !pending.is_empty();
             } else {
                 if std::mem::take(&mut self.space) && !self.ends_with_newline(&pending) {
@@ -1295,6 +1296,16 @@ impl Walker {
         let keep_space = self.space;
         self.push_str(&pending);
         self.space = keep_space;
+    }
+
+    /// Whether `ch` joins the run of blanks between two words. HTML
+    /// folds its own blanks, the ASCII ones. A no-break space, a thin
+    /// space and the other space separators are text, as on a markdown
+    /// page. A vertical tab, a next line and the separators of lines and
+    /// paragraphs fold too: the layout breaks a line only at a span that
+    /// is a line break alone.
+    fn folds(ch: char) -> bool {
+        ch.is_whitespace() && !space_separator(ch)
     }
 
     fn ends_with_newline(&self, pending: &str) -> bool {
@@ -2124,6 +2135,124 @@ mod tests {
             let shown: String = text.chars().filter(|c| !c.is_whitespace()).collect();
             prop_assert_eq!(shown, words, "{:?}", body);
         });
+    }
+
+    /// The spaces a book writes on purpose: Unicode's space separators
+    /// other than the plain space.
+    const SPACES: [char; 16] = [
+        '\u{a0}', '\u{1680}', '\u{2000}', '\u{2001}', '\u{2002}', '\u{2003}', '\u{2004}',
+        '\u{2005}', '\u{2006}', '\u{2007}', '\u{2008}', '\u{2009}', '\u{200a}', '\u{202f}',
+        '\u{205f}', '\u{3000}',
+    ];
+
+    fn paragraphs(body: &str) -> Vec<String> {
+        let (blocks, source, _) = walk(&format!("<html><body>{body}</body></html>"));
+        blocks
+            .iter()
+            .map(|b| text_of(spans_of(b), &source))
+            .collect()
+    }
+
+    /// HTML folds its own blanks, the ASCII ones. A no-break space, a
+    /// thin space or an ideographic space is text: it stays between two
+    /// words, at the start of a paragraph and beside a folded blank.
+    #[test]
+    fn a_book_keeps_its_no_break_spaces() {
+        assert_eq!(
+            paragraphs("<p>Mr.&#160;Holmes</p>"),
+            ["Mr.\u{a0}Holmes"],
+            "the entity"
+        );
+        assert_eq!(
+            paragraphs("<p>Quoi&nbsp;? dit\u{202f}: « oui\u{a0}»</p>"),
+            ["Quoi\u{a0}? dit\u{202f}: « oui\u{a0}»"]
+        );
+        for space in SPACES {
+            assert_eq!(
+                paragraphs(&format!("<p>a{space}b</p>")),
+                [format!("a{space}b")],
+                "U+{:04X} between two words",
+                space as u32
+            );
+            assert_eq!(
+                paragraphs(&format!("<p>\n  {space}{space}a \n {space} b{space}\n</p>")),
+                [format!("{space}{space}a {space} b{space}")],
+                "U+{:04X} at the edges and beside blanks",
+                space as u32
+            );
+        }
+        assert_eq!(
+            paragraphs("<p>a&nbsp;<i>b</i>&nbsp;c</p>"),
+            ["a\u{a0}b\u{a0}c"],
+            "across a change of style"
+        );
+    }
+
+    /// A paragraph, a list item or a cell that holds a no-break space
+    /// alone is there: the blank line a book writes as `<p>&nbsp;</p>`.
+    /// A block of ASCII blanks alone is still nothing.
+    #[test]
+    fn a_paragraph_of_a_no_break_space_is_a_blank_line() {
+        assert_eq!(
+            paragraphs("<p>a</p><p>&#160;</p><p>b</p>"),
+            ["a", "\u{a0}", "b"]
+        );
+        assert_eq!(
+            paragraphs("<p>a</p><p> \n\t</p><div>\r\n</div><p>b</p>"),
+            ["a", "b"]
+        );
+        let (blocks, source, _) =
+            walk("<html><body><ul><li>&nbsp;</li><li> </li><li>x</li></ul></body></html>");
+        let items: Vec<String> = blocks
+            .iter()
+            .map(|b| match &b.kind {
+                BlockKind::ListItem { spans, .. } => text_of(spans, &source),
+                other => panic!("expected an item, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(items, ["\u{a0}", "x"]);
+        let (blocks, source, _) = walk(
+            "<html><body><table><tr><td>&nbsp;</td><td> a&nbsp;&nbsp;b </td></tr></table>\
+             </body></html>",
+        );
+        let BlockKind::Table { rows, header, .. } = &blocks[0].kind else {
+            panic!("expected a table, got {:?}", blocks[0].kind);
+        };
+        let row = rows.first().or(Some(header)).expect("a row");
+        let cells: Vec<String> = row.iter().map(|c| text_of(c, &source)).collect();
+        assert_eq!(cells, ["\u{a0}", "a\u{a0}\u{a0}b"], "as on a markdown page");
+    }
+
+    /// A vertical tab, a next line and the two separators of lines fold
+    /// as the ASCII blanks do: the layout breaks a line only at a span
+    /// that is a line break alone.
+    #[test]
+    fn the_separators_of_lines_fold_as_blanks() {
+        for blank in [
+            '\u{b}', '\u{85}', '\u{2028}', '\u{2029}', '\t', '\n', '\u{c}', '\r',
+        ] {
+            assert_eq!(
+                paragraphs(&format!("<p>{blank}a{blank}{blank}b{blank}</p>")),
+                ["a b"],
+                "U+{:04X}",
+                blank as u32
+            );
+        }
+        let folded = (0..=0x3000u32)
+            .filter_map(char::from_u32)
+            .filter(|c| c.is_whitespace() && !SPACES.contains(c))
+            .count();
+        assert_eq!(folded, 9, "each blank is of one kind or of the other");
+    }
+
+    /// A lone image stays a lone image beside a no-break space, and is
+    /// centered when the book says nothing of its place.
+    #[test]
+    fn an_image_beside_a_no_break_space_is_still_a_lone_image() {
+        let (blocks, _, _) =
+            walk("<html><body><p><img src=\"a.png\"/>&nbsp;</p><p>&nbsp;</p></body></html>");
+        assert!(blocks[0].centered, "the image and a no-break space");
+        assert!(!blocks[1].centered, "a blank line is not an image");
     }
 
     /// A value that ends in "important" with no `!` is read whole.

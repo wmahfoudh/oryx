@@ -7265,6 +7265,11 @@ fn a_formula_s_color_reaches_its_glyphs_and_rules() {
 /// A book's chapter through the walker, laid out beside the 100 by 50
 /// picture `small.png`.
 fn lay_book(css: &str, xhtml: &str, width: f32) -> LayoutDoc {
+    lay_book_with(css, xhtml, width, &cfg()).1
+}
+
+/// As `lay_book`, under the given settings, keeping the document.
+fn lay_book_with(css: &str, xhtml: &str, width: f32, cfg: &ViewConfig) -> (Document, LayoutDoc) {
     let dir = std::env::temp_dir().join(format!(
         "oryx-laytest-book-{}-{}",
         std::process::id(),
@@ -7286,14 +7291,158 @@ fn lay_book(css: &str, xhtml: &str, width: f32) -> LayoutDoc {
         ..Document::default()
     };
     let mut media = MediaCache::offline(dir);
-    layout(
+    let l = layout(
         &doc,
         &Theme::default_dark(),
         &mut fonts(),
         &mut media,
-        &cfg(),
+        cfg,
         width,
-    )
+    );
+    (doc, l)
+}
+
+/// The left and right edges of each visual line of a block, top down.
+fn block_line_edges(l: &LayoutDoc, block: usize) -> Vec<(f32, f32)> {
+    line_spans_by_baseline(l, block, cfg().body_size)
+}
+
+/// Task 452, claim E2 of the gate's hunt: under the justify setting, a
+/// paragraph a book places at the center or at the right has the lines
+/// the setting off gives it, each at its own width. Before, each line
+/// but the last filled the width, and only the last was placed. A
+/// paragraph with no place is justified as before.
+#[test]
+fn a_placed_paragraph_of_a_book_is_not_justified() {
+    let words: Vec<String> = (0..120).map(|i| format!("w{i}")).collect();
+    let words = words.join(" ");
+    let justified = ViewConfig {
+        justify: true,
+        ..ViewConfig::default()
+    };
+    let cases = [
+        ("p.r { text-align: right }", "<p class=\"r\">", "</p>"),
+        ("", "<p align=\"right\">", "</p>"),
+        ("p.c { text-align: center }", "<p class=\"c\">", "</p>"),
+        ("", "<div align=\"center\"><p>", "</p></div>"),
+        (
+            "blockquote p { margin: 0 }",
+            "<blockquote><p align=\"right\">",
+            "</p></blockquote>",
+        ),
+    ];
+    for (css, open, close) in cases {
+        let body = format!("<html><body><p>{words}</p>{open}{words}{close}</body></html>");
+        let (_, plain) = lay_book_with(css, &body, 1000.0, &cfg());
+        let (_, set) = lay_book_with(css, &body, 1000.0, &justified);
+        let (before, after) = (block_line_edges(&plain, 1), block_line_edges(&set, 1));
+        assert!(before.len() > 3, "{open}: {} lines", before.len());
+        assert_eq!(before.len(), after.len(), "{open}: the same lines");
+        for (n, (a, b)) in before.iter().zip(&after).enumerate() {
+            assert!(
+                (a.0 - b.0).abs() < 0.5 && (a.1 - b.1).abs() < 0.5,
+                "{open}, line {n}: {b:?} under the setting, {a:?} without it"
+            );
+        }
+        // The control: the paragraph with no place fills the width
+        // under the setting, and not without it.
+        let (free, filled) = (block_line_edges(&plain, 0), block_line_edges(&set, 0));
+        let widest = filled.iter().map(|e| e.1).fold(0.0, f32::max);
+        let full = filled[..filled.len() - 1]
+            .iter()
+            .filter(|e| (e.1 - widest).abs() < 0.5)
+            .count();
+        assert_eq!(
+            full,
+            filled.len() - 1,
+            "{open}: the free paragraph is justified"
+        );
+        assert!(
+            free[..free.len() - 1]
+                .iter()
+                .any(|e| (e.1 - widest).abs() > 2.0),
+            "{open}: and ragged without the setting"
+        );
+    }
+}
+
+/// The same rule on a markdown page under its own justify setting.
+#[test]
+fn a_placed_paragraph_of_a_page_is_not_justified() {
+    let words: Vec<String> = (0..120).map(|i| format!("w{i}")).collect();
+    let words = words.join(" ");
+    let justified = ViewConfig {
+        justify: true,
+        ..ViewConfig::default()
+    };
+    for align in ["center", "right"] {
+        let doc = markdown::parse(
+            format!("{words}\n\n<div align=\"{align}\">\n\n{words}\n\n</div>\n").as_str(),
+        );
+        let mut media = MediaCache::offline(PathBuf::from("."));
+        let mut lay_under = |cfg: &ViewConfig| {
+            layout(
+                &doc,
+                &Theme::default_dark(),
+                &mut fonts(),
+                &mut media,
+                cfg,
+                1000.0,
+            )
+        };
+        let (plain, set) = (lay_under(&cfg()), lay_under(&justified));
+        let (before, after) = (block_line_edges(&plain, 1), block_line_edges(&set, 1));
+        assert!(before.len() > 3, "{align}: {} lines", before.len());
+        assert_eq!(before.len(), after.len(), "{align}: the same lines");
+        for (n, (a, b)) in before.iter().zip(&after).enumerate() {
+            assert!(
+                (a.0 - b.0).abs() < 0.5 && (a.1 - b.1).abs() < 0.5,
+                "{align}, line {n}: {b:?} under the setting, {a:?} without it"
+            );
+        }
+        assert_ne!(
+            block_line_edges(&plain, 0),
+            block_line_edges(&set, 0),
+            "{align}: the free paragraph is justified"
+        );
+    }
+}
+
+/// Task 452, claim E1 of the gate's hunt: a no-break space of a book
+/// keeps its two words on one line. Before, the book reader made it a
+/// plain space, and a line could end at "Mr.".
+#[test]
+fn a_no_break_space_of_a_book_keeps_its_two_words_on_one_line() {
+    let sentence = "Then Mr.&#160;Holmes told Mrs.&#160;Etherege that Mr.&#160;Windibank \
+                    had seen Dr.&#160;Watson and Mr.&#160;Hosmer Angel at no.&#160;31. ";
+    let body = format!("<html><body><p>{}</p></body></html>", sentence.repeat(12));
+    for width in [420.0, 500.0, 640.0, 900.0] {
+        for justify in [false, true] {
+            let cfg = ViewConfig {
+                justify,
+                ..ViewConfig::default()
+            };
+            let (doc, l) = lay_book_with("", &body, width, &cfg);
+            let mut lines: Vec<(DocY, f32, String)> = Vec::new();
+            let mut runs: Vec<&TextRun> = l.runs.iter().collect();
+            runs.sort_by(|a, b| a.baseline.total_cmp(&b.baseline).then(a.x.total_cmp(&b.x)));
+            for r in runs {
+                let text = l.run_text(&doc, r);
+                match lines.last_mut() {
+                    Some(line) if (r.baseline - line.0).abs() < 1.0 => line.2.push_str(text),
+                    _ => lines.push((r.baseline, r.x, text.to_string())),
+                }
+            }
+            assert!(lines.len() > 6, "{width}: {} lines", lines.len());
+            for (_, _, text) in &lines {
+                let text = text.trim_matches(' ');
+                let cut = ["Mr.", "Mrs.", "Dr.", "no."]
+                    .iter()
+                    .any(|title| text.ends_with(title));
+                assert!(!cut, "{width}, justify {justify}: a line ends at {text:?}");
+            }
+        }
+    }
 }
 
 #[test]

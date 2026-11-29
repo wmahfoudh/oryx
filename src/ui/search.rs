@@ -5,7 +5,7 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
-use crate::doc::model::{BlockKind, CodeBody, Document};
+use crate::doc::model::{space_separator, BlockKind, CodeBody, Document};
 use crate::edit::caret::word_char;
 use crate::input::method::Shown;
 use crate::layout::DocY;
@@ -776,7 +776,16 @@ pub fn matches(doc: &Document, query: &str) -> Vec<Selection> {
 /// `matches` through the flattened text of the page.
 fn matches_by_haystack(doc: &Document, query: &str) -> Vec<Selection> {
     let hay = Haystack::build(doc);
-    let found = if smart_case_sensitive(query) {
+    let exact = smart_case_sensitive(query);
+    // On a page or in a book a space is a space: the typed one finds a
+    // no-break space or a thin one, and a pasted one finds the plain
+    // one. A document that is one code block keeps the exact search,
+    // and so does a text with no such space, by the calls it had.
+    let spaces = !sole_code_block(doc)
+        && (hay.text.contains(space_separator) || query.contains(space_separator));
+    let found = if spaces {
+        find_spaced(&hay.text, query, exact)
+    } else if exact {
         find_exact(&hay.text, query)
     } else {
         find_folded(&hay.text, query)
@@ -1235,6 +1244,56 @@ fn find_folded(text: &str, query: &str) -> Vec<Range<usize>> {
         .into_iter()
         .map(|range| seat(range.start)..seat(range.end))
         .collect()
+}
+
+/// The occurrences of `query` in the text of a page or a book, where a
+/// space is a space: a no-break space, a thin space or another space
+/// separator counts as the plain one, and a run of spaces that holds
+/// one counts as one space, the gap the reader sees. `exact` keeps the
+/// case. A match covers the text as the page has it, the whole of a
+/// run it ends on.
+fn find_spaced(text: &str, query: &str, exact: bool) -> Vec<Range<usize>> {
+    let (needle, _) = spaced(query, exact);
+    let (read, map) = spaced(text, exact);
+    let seat = |at: usize| map[map.partition_point(|&(r, _)| r < at)].1;
+    find_exact(&read, &needle)
+        .into_iter()
+        .map(|range| seat(range.start)..seat(range.end))
+        .collect()
+}
+
+/// `text` as `find_spaced` reads it, beside the table of where each
+/// character it kept starts in `text`, the two lengths last.
+fn spaced(text: &str, exact: bool) -> (String, Vec<(usize, usize)>) {
+    let mut read = String::with_capacity(text.len());
+    let mut map: Vec<(usize, usize)> = Vec::new();
+    let mut chars = text.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        if c != ' ' && !space_separator(c) {
+            map.push((read.len(), at));
+            read.push(if exact { c } else { fold(c) });
+            continue;
+        }
+        // The run of spaces this one opens. Plain spaces alone stay as
+        // many: each is one byte, so the next starts one byte on.
+        let mut plain = usize::from(c == ' ');
+        let mut separator = c != ' ';
+        while let Some(&(_, next)) = chars.peek() {
+            match next {
+                ' ' => plain += 1,
+                next if space_separator(next) => separator = true,
+                _ => break,
+            }
+            chars.next();
+        }
+        let kept = if separator { 1 } else { plain };
+        for i in 0..kept {
+            map.push((read.len(), at + i));
+            read.push(' ');
+        }
+    }
+    map.push((read.len(), text.len()));
+    (read, map)
 }
 
 /// The neighboring match index with wraparound in either direction.
@@ -2092,6 +2151,125 @@ mod tests {
     #[test]
     fn find_exact_refuses_an_empty_needle() {
         assert!(find_exact("abc", "").is_empty());
+    }
+
+    /// On a page or in a book a typed space finds each space the text
+    /// holds, a no-break space or a thin one too, and a pasted no-break
+    /// space finds a plain one. A match covers the text as the page has
+    /// it. The case rule is the same.
+    #[test]
+    fn a_typed_space_finds_a_no_break_space_on_a_page() {
+        let doc = markdown::parse(
+            "Mr.&nbsp;Holmes met Mr. Holmes and MR.\u{202f}HOLMES.\n\nA thin\u{2009}space, \
+             an ideographic\u{3000}space.",
+        );
+        let ends = |query: &str| -> Vec<(usize, usize, usize)> {
+            matches(&doc, query)
+                .iter()
+                .map(|s| (s.start.block, s.start.byte, s.end.byte))
+                .collect()
+        };
+        assert_eq!(ends("Mr. Holmes"), [(0, 0, 11), (0, 16, 26)]);
+        assert_eq!(ends("Mr.\u{a0}Holmes"), [(0, 0, 11), (0, 16, 26)]);
+        assert_eq!(ends("mr. holmes"), [(0, 0, 11), (0, 16, 26), (0, 31, 43)]);
+        assert_eq!(ends("thin space"), [(1, 2, 14)]);
+        assert_eq!(ends("ideographic SPACE"), []);
+        assert_eq!(ends("ideographic space"), [(1, 19, 38)]);
+        assert_eq!(ends("Holmes  met"), [], "two spaces are not one");
+    }
+
+    /// A run of spaces that holds a no-break space is one gap: a typed
+    /// space finds it whole. A run of plain spaces is as many spaces as
+    /// before.
+    #[test]
+    fn a_run_of_spaces_with_a_no_break_space_is_one_space() {
+        let doc = markdown::parse(
+            "1.1 &nbsp;Why does it end.&nbsp; Next a&nbsp;&nbsp;b and x  y.\n\n&nbsp;Lead and tail&nbsp;",
+        );
+        let ends = |query: &str| -> Vec<(usize, usize, usize)> {
+            matches(&doc, query)
+                .iter()
+                .map(|s| (s.start.block, s.start.byte, s.end.byte))
+                .collect()
+        };
+        assert_eq!(ends("1.1 Why"), [(0, 0, 9)]);
+        assert_eq!(ends("Why"), [(0, 6, 9)], "a match starts after the run");
+        assert_eq!(ends("1.1"), [(0, 0, 3)], "and ends before it");
+        assert_eq!(ends("1.1 "), [(0, 0, 6)], "or covers it whole");
+        assert_eq!(
+            ends("1.1 \u{a0}Why"),
+            [(0, 0, 9)],
+            "pasted as the page has it"
+        );
+        assert_eq!(ends("end. Next"), [(0, 18, 29)]);
+        assert_eq!(ends("a b"), [(0, 30, 36)]);
+        assert_eq!(ends("x y"), []);
+        assert_eq!(ends("x  y"), [(0, 41, 45)]);
+        assert_eq!(ends("Lead"), [(1, 2, 6)]);
+        assert_eq!(ends(" Lead"), [(1, 0, 6)]);
+        assert_eq!(ends("tail "), [(1, 11, 17)]);
+    }
+
+    /// The search of a book finds what it found when the book reader
+    /// made each of its spaces a plain one: each pair of words next to
+    /// each other is found as often in the chapter as in the same
+    /// chapter written with plain spaces.
+    #[test]
+    fn a_book_with_no_break_spaces_is_searched_as_with_plain_ones() {
+        let chapter = "<html><body><h2>1.1 &nbsp;Why Does It</h2>\
+            <p>Then Mr.&#160;Holmes said: «&nbsp;Quoi&nbsp;? » to Mr.&#160;Holmes.&nbsp; Then \
+            he left\u{2009}/\u{2009}at once&nbsp;&nbsp;and Mr. Holmes followed.</p>\
+            <p>&nbsp;</p><p>\u{3000}Then Mr.\u{202f}Holmes came&nbsp;</p>\
+            <table><tr><td>&nbsp;</td><td>Mr.&nbsp;Holmes said</td></tr></table>\
+            </body></html>";
+        let book = |xhtml: &str| {
+            let mut walker = crate::doc::html::Walker::new();
+            walker.walk_chapter(xhtml);
+            let (blocks, source, details) = walker.finish();
+            Document {
+                blocks,
+                source: source.into(),
+                details,
+                ..Document::default()
+            }
+        };
+        let kept = book(chapter);
+        let mut plain = chapter.replace("&nbsp;", " ").replace("&#160;", " ");
+        plain.retain(|c| c != '\u{feff}');
+        let plain: String = plain
+            .chars()
+            .map(|c| if space_separator(c) { ' ' } else { c })
+            .collect();
+        let plain = book(&plain);
+        let words: Vec<&str> = "Then Mr. Holmes said: « Quoi ? » to Mr. Holmes. Then he left \
+            / at once and Mr. Holmes followed. Then Mr. Holmes came Mr. Holmes said 1.1 Why Does It"
+            .split(' ')
+            .collect();
+        let mut checked = 0;
+        for pair in words.windows(2) {
+            for query in [pair.join(" "), pair.join(" ").to_lowercase()] {
+                let (a, b) = (matches(&kept, &query).len(), matches(&plain, &query).len());
+                assert_eq!(a, b, "{query:?}");
+                checked += b;
+            }
+        }
+        assert!(checked > 60, "{checked} matches compared");
+    }
+
+    /// A code file, a text file and the source view of the editor keep
+    /// the exact search: a typed space finds a plain space alone, by the
+    /// line path and by the flattened text a query with a line break
+    /// takes.
+    #[test]
+    fn a_typed_space_in_a_code_file_finds_plain_spaces_alone() {
+        let doc = code_doc("a b\na\u{a0}b\nA\u{3000}B\n");
+        assert_eq!(matches(&doc, "a b").len(), 1);
+        assert_eq!(matches(&doc, "A B").len(), 0);
+        assert_eq!(matches(&doc, "a\u{a0}b").len(), 1);
+        assert_eq!(matches(&doc, "a\u{3000}b").len(), 1);
+        assert_eq!(matches(&doc, "b\na b").len(), 0);
+        assert_eq!(matches(&doc, "b\na\u{a0}b").len(), 1);
+        assert_eq!(matches(&doc, "B\nA B").len(), 0);
     }
 
     #[test]
