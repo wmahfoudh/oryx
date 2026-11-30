@@ -11,6 +11,7 @@
 #### Documentation
 
 - A new page, [PERFORMANCE.md](PERFORMANCE.md), compares this release with the previous one and Oryx with other editors, with its strengths and its weaknesses. Before, the README had the figures of the latest release only.
+- When you press `F1`, the quick reference now opens with three links: the shortcuts, the markdown syntax and the math reference. Before, the links were in a sentence.
 
 #### Editing
 

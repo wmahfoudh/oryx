@@ -710,7 +710,7 @@ pub const TIPS: &[Tip] = &[
     Tip {
         kind: TipKind::Tip,
         area: Area::Markdown,
-        text: r#"Formulas accept the commands of TeX, LaTeX, AMS and MediaWiki, the math of Wikipedia. Press `F1` and follow the Math link on the first line to learn the notation and see every command, as written and as rendered."#,
+        text: r#"Formulas accept the commands of TeX, LaTeX, AMS and MediaWiki, the math of Wikipedia. Press `F1` and follow the Math link to learn the notation and see it, as written and as rendered."#,
     },
     Tip {
         kind: TipKind::Tip,
@@ -840,8 +840,9 @@ pub fn page() -> String {
     );
     let _ = writeln!(
         out,
-        "Two parts: [Shortcuts](#shortcuts) and [Markdown syntax](#markdown-syntax). \
-         Math has a dedicated [reference]({MATH_LINK}). \
+        "- [Oryx navigation and shortcuts](#shortcuts)\n\
+         - [Markdown syntax with examples](#markdown-syntax)\n\
+         - [Math tutorial and LaTeX reference]({MATH_LINK})\n\n\
          Press {} or {} to close this. \
          Full documentation is on [GitHub](https://github.com/wmahfoudh/oryx).\n\n## Shortcuts",
         keymap::display("F1"),
@@ -1433,8 +1434,11 @@ mod tests {
     #[test]
     fn the_two_jump_links_resolve_to_headings_on_the_page() {
         let text = page();
-        assert!(text.contains("[Shortcuts](#shortcuts)"), "{text}");
-        assert!(text.contains("[Markdown syntax](#markdown-syntax)"));
+        assert!(
+            text.contains("[Oryx navigation and shortcuts](#shortcuts)"),
+            "{text}"
+        );
+        assert!(text.contains("[Markdown syntax with examples](#markdown-syntax)"));
         let doc = crate::doc::markdown::parse(text);
         for slug in ["shortcuts", "markdown-syntax"] {
             assert!(
@@ -1504,18 +1508,78 @@ mod tests {
         );
     }
 
-    /// The first line of the quick reference offers the math page, in
-    /// the user's words of 09/11/2026, the word "reference" the link.
+    /// The quick reference opens on three links, a bullet each, in the
+    /// user's words of 30/11/2026. The third is the math page, and the
+    /// tip of the math commands calls it the Math link.
     #[test]
-    fn the_first_line_offers_the_math_reference() {
+    fn the_page_opens_on_its_three_links() {
         let text = page();
+        let top = format!(
+            "# Oryx v{} quick reference\n\n\
+             - [Oryx navigation and shortcuts](#shortcuts)\n\
+             - [Markdown syntax with examples](#markdown-syntax)\n\
+             - [Math tutorial and LaTeX reference]({MATH_LINK})\n\n\
+             Press {} or {} to close this. \
+             Full documentation is on [GitHub](https://github.com/wmahfoudh/oryx).\n\n\
+             ## Shortcuts\n",
+            env!("CARGO_PKG_VERSION"),
+            keymap::display("F1"),
+            keymap::display("Escape"),
+        );
         assert!(
-            text.contains(&format!(
-                "Two parts: [Shortcuts](#shortcuts) and [Markdown syntax](#markdown-syntax). \
-                 Math has a dedicated [reference]({MATH_LINK})."
-            )),
+            text.starts_with(&top),
             "{}",
-            text.lines().nth(2).unwrap_or("")
+            text.lines().take(8).collect::<Vec<_>>().join("\n")
+        );
+        let tip = TIPS
+            .iter()
+            .find(|tip| tip.text.contains("the Math link"))
+            .map(|tip| tip.text);
+        assert_eq!(
+            tip,
+            Some(
+                "Formulas accept the commands of TeX, LaTeX, AMS and MediaWiki, the math of \
+                 Wikipedia. Press `F1` and follow the Math link to learn the notation and see \
+                 it, as written and as rendered."
+            )
+        );
+    }
+
+    /// A list at the top of the page is a list for the parser: three
+    /// items, a link each, and the close line a paragraph after them.
+    #[test]
+    fn the_three_links_are_a_list_of_three_items() {
+        let doc = crate::doc::markdown::parse(page());
+        let source: &str = &doc.source;
+        let mut items = Vec::new();
+        for block in &doc.blocks[1..4] {
+            let BlockKind::ListItem { depth, spans, .. } = &block.kind else {
+                panic!("not a list item: {:?}", block.kind);
+            };
+            assert_eq!(*depth, 0);
+            let text: String = spans.iter().map(|span| span.text(source)).collect();
+            let target = spans
+                .iter()
+                .map(|span| span.link.clone())
+                .reduce(|a, b| if a == b { a } else { None })
+                .flatten();
+            items.push((target.unwrap_or_default(), text));
+        }
+        assert_eq!(
+            items
+                .iter()
+                .map(|(target, text)| (target.as_str(), text.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("#shortcuts", "Oryx navigation and shortcuts"),
+                ("#markdown-syntax", "Markdown syntax with examples"),
+                (MATH_LINK, "Math tutorial and LaTeX reference"),
+            ]
+        );
+        assert!(
+            matches!(&doc.blocks[4].kind, BlockKind::Paragraph { .. }),
+            "{:?}",
+            doc.blocks[4].kind
         );
     }
 
