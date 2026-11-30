@@ -20,58 +20,77 @@
 
 ### Fixes
 
-- A big code file with long lines is now as fast far down as at its top. Before, in a 194 MB playlist whose lines wrap, a page key at the end of the file took 0.4 s, and the editor used more than half a processor core there while you typed nothing.
-- A big code file is now measured faster when you open it, change the zoom or the width of the window: 6 s for that playlist, 2 s for a 200 MB Rust file. Before, 21 s and 34 s.
-- When you change the height of the window, a big file is no longer measured again. Before, each new height started the measure again, 6 s for a 42 MB text file.
-- A jump in a big code or text file now shows its text at once while Oryx still measures the file: `Ctrl+End` right after the open, a zoom step or a new window width far down the file, page keys past the first screens. Before, the page stayed blank until the measure reached the place: 4 s in that playlist, 20 s in the same file as text.
-- A file of one very long line no longer blocks the window when it opens. A 200 MB file of one line now shows its text after a second, is ready after 3 s and uses 260 MB of memory. `Ctrl+End` right after the open shows the end of the file. Before, the window showed nothing and read no key for more than a minute and a half, and Oryx used 813 MB.
-- In a file of one very long line, the text now stays on screen when you drag the scrollbar or press `Ctrl+End` while Oryx still measures the file. Before, the page was blank until the measure reached the place, about 4 s in a 33 MB text file, and for as long as you held the scrollbar.
-- While Oryx measures a big code or text file, the scrollbar now stands for the whole file: drop the thumb at the middle and you are at the middle of the file. Before, it stood for the part measured so far, and the thumb moved up by itself as the measure went on.
-- The PDF export of a file of one very long line no longer blocks the window. The count of pages written now moves from the start, and `Escape` cancels at once. The export of a 200 MB file of one line also uses about 500 MB of memory, where it used 1.9 GB. Before, the window read no key for two minutes on that file, and `Escape` was read only once the whole line was prepared.
-- A zoom step while a big code file is still being colored no longer blocks the window. Before, it could take more than five minutes on a 200 MB file.
-- A double click, a selection with the mouse and `Ctrl+A` are now faster in a big code or text file. In a 200 MB Rust file, a double click now takes 0.02 s and `Ctrl+A` 0.01 s. Before, 0.47 s and 0.14 s.
-- After a scroll, the other occurrences of the selected word are now highlighted down to the last line of the view. Before, the lower lines could stay plain until you scrolled further.
-- `Ctrl+A` in the editor no longer blocks the window in a file of one very long line. In an 8 MB file of one line it now takes 0.06 s. Before, the window read no key for more than five minutes, and Oryx used 3 GB of memory.
-- A key typed in the editor no longer blocks the window in a file of one very long line. In a 33 MB file of one line, a key, Enter and an undo now take less than 0.1 s. Before, each blocked the window for 20 s.
-- In the editor, `Ctrl+End` and Go to line now show their place at once while Oryx still measures a big code or text file, and a letter you type there shows at once too. Before, the window kept the old view until the measure reached the place, more than 30 s in a 200 MB file of one line.
-- In the editor, if you turn the wheel after such a jump while Oryx still measures the file, the view now stays where you put it. Before, it went to the caret when the measure ended.
-- In the editor, Go to line followed by `Ctrl+Home` while Oryx still measures a big file now stays at the top. Before, the view went back to the line when the measure ended.
-- While Oryx still measures a big file, the view now stays where you last put it: with the wheel, the scrollbar, a page key, `Ctrl+End`, Go to line, a search step, a click or a typed letter. Before, the view could go back to a place you had asked for earlier, seconds later, when the measure reached it.
-- After `Ctrl+End` in a big file you are reading, the view now ends at the end of the file when you change the zoom or open the sidebar while Oryx still measures the file, and `Ctrl+E` puts the caret at the end. Before, the view ended in the middle of the file, and `Ctrl+E` put the caret at the top.
-- `Alt+Left` or `Alt+Right` inside a big file, pressed while Oryx still measures it, is now done when the measure ends, and the text stays on screen meanwhile. Before, the page went blank.
-- When a big file changes on disk while Oryx still measures it, Go to line and `Ctrl+End` are still done, in the new text. The same holds for F5. Before, the view stayed at the top or stopped in the middle of the file.
-- When a big file gets shorter on disk above the place you are reading, the view now shows the end of the file. Before, it went to the top.
-- A search typed while Oryx still measures a big file now shows its match. Before, after Go to line, the match was counted and the view went to the line.
-- `F1` pressed while Oryx still measures a big file now opens the help page at its top. Before, after Go to line or `Ctrl+End`, the help page opened at its end.
-- In the editor, F5 now leaves the view where it is. Before, the view jumped to the line of the caret.
-- `Alt+Left` in a file that was deleted from disk now goes back inside its text, which Oryx still has. Before, it asked to save and opened the previous file.
-- In a file of one very long line, leaving the editor far from the place you entered it no longer slows the window while Oryx still measures the file. Before, each frame took at least 0.05 s more in a 200 MB file of one line.
-- The search in a big code or text file no longer blocks the window. In the same playlist, a single common letter in the search bar now answers in under a second, and `Escape` closes the bar at once. Before, the window was blocked for minutes.
-- Replace All in a big code or text file no longer blocks the window. In the same playlist, a word replaced from the top of the file to its bottom now takes under a second. Before, the window was blocked for 48 seconds.
-- In a very big file, the rows far down are now evenly spaced, and the line numbers stay on their lines. Before, past a few million lines of a 200 MB file, the rows were 16 and 32 px apart in turn.
-- A markdown paragraph of a few megabytes no longer takes gigabytes of memory. A paragraph of 2.9 MB now takes about 110 MB. Before, it took 1.7 GB, and at a high zoom more than 6 GB, where the page stopped at its top.
-- A file opened at a line from the command line, as in `oryx notes.md:6`, no longer crashes Oryx when that line is inside a folded section. The section opens and the line is shown.
-- A definition list with a tab before its colon no longer crashes Oryx. Before, Oryx crashed when the definition above it ended with an accented letter or a non-Latin character.
-- A list item that holds a link definition, followed by a line of spaces, no longer crashes Oryx.
-- A line of spaces or tabs after a link definition is now read as a blank line. Before, it was read as text, and the paragraph after it started with an empty line.
-- At a zoom step, each line of a centered or right-aligned paragraph is now in its place. Before, some lines moved sideways with the line above them.
-- A centered or right-aligned paragraph, on a page or in a book, now has each line in its place when it holds superscripts, subscripts, footnote marks or inline code larger than the text. Before, its short lines stayed at the left.
-- A formula or a small picture after a subscript, a superscript or a footnote mark now comes after the last word of its line. Before, it was drawn over the words or over the mark.
-- A word after a formula now keeps its space at the end of a line. If the word only fits without its space, it goes to the next line. Before, it was glued to the formula.
-- In a book, text aligned to the right, such as a date or a signature, is now at the right. Before, it was at the left.
-- In a book, each line break now starts a new line. Before, the lines of a poem or an address ran together.
-- In some books, the lines of a code listing are now one under the other. Before, a blank line followed each line.
-- A book's styles marked `!important` in capitals, or with a space after the `!`, are now read. Before, they were ignored.
-- In a book, two words joined by a no-break space now stay on the same line, such as "Mr." and the name after it, or a word and its `?` in a French book. Before, a line could end between them.
-- In a book, a blank line between two paragraphs is now shown, such as the empty line of an FB2 book. Before, it was dropped.
-- With justification on, a centered or right-aligned paragraph of several lines, in a book or on a page, now has each line centered or at the right. Before, its lines filled the width and only the last one was in its place.
-- When you search a page, a typed space now finds a no-break space too. Before, it found only a plain space.
-- With justification on, a line that holds a thin space, an em space or an ideographic space now has even gaps. Before, the gap after the next word was too wide.
-- `Alt+Escape` in the Go to line field, or in the field that asks for a file's path, now closes the field as `Escape` does. Before, it quit Oryx or left the editor.
-- On Linux without a desktop portal and without zenity, the Save of the unsaved-changes question on a note or on piped text is now followed by what the question announced, once you have given the path: Oryx quits, opens the file, or starts the new file or note. Before, the text was saved and nothing followed.
-- The case key (`Ctrl+U`) now changes the first word of a footnote's text. Before, that word was left as typed.
-- Enter held in the Go to line field no longer adds empty lines after it goes to the line. A held key now stops repeating once its first press has closed a field or a dialog, or changed the mode.
-- The rows of the settings dialog and of the export dialog now start with a capital letter. Before, they were in small letters.
+#### Big files
+
+Oryx now measures a big code file faster when you open it, change the zoom or the width of the window: 6 s for a 194 MB playlist and 2 s for a 200 MB Rust file. Before, 21 s and 34 s. A new window height no longer starts the measure again.
+
+After a jump in a big code or text file, Oryx now shows the text at once while it still measures the file: `Ctrl+End` right after the open, Go to line, a zoom step far down the file, page keys past the first screens. A letter you type there shows at once too. Before, the page stayed blank until the measure reached the place, 4 s in the playlist and 20 s in the same file as text.
+
+While Oryx measures a big file, you can now drag the scrollbar to any place of the file: drop the thumb at the middle and you are at the middle of the file. Before, the scrollbar covered only the part measured so far, and the thumb moved up by itself.
+
+A big code file with long lines is now as fast far down as at its top. Before, a page key at the end of the playlist took 0.4 s, and the editor used more than half a processor core there while you typed nothing. A zoom step while Oryx colors a big code file no longer blocks the window. Before, it could take more than five minutes on a 200 MB file.
+
+A double click, a selection with the mouse and `Ctrl+A` are now faster in a big file. In a 200 MB Rust file, a double click takes 0.02 s and `Ctrl+A` 0.01 s. Before, 0.47 s and 0.14 s.
+
+Far down a very big file, the rows are now evenly spaced and the line numbers are on their lines. Before, past a few million lines of a 200 MB file, the rows were 16 and 32 px apart in turn.
+
+#### The view while Oryx measures a big file
+
+While Oryx measures a big file, the view now stays where you last put it: with the wheel, the scrollbar, a page key, `Ctrl+End`, Go to line, a search step, a click or a typed letter. Before, the view could go back to a place you had asked for earlier, seconds later, when the measure reached it.
+
+A search typed during the measure now shows its match, and `F1` opens the help page at its top. `Alt+Left` or `Alt+Right` inside the file is done when the measure ends, and the text stays on screen meanwhile. Before, the view went to the line you had asked for, the help page opened at its end, and the page went blank.
+
+After `Ctrl+End` in a big file you are reading, you now stay at the end of the file when you change the zoom or open the sidebar during the measure, and `Ctrl+E` puts the caret at the end. Before, the view ended in the middle of the file, and `Ctrl+E` put the caret at the top.
+
+When a big file changes on disk during the measure, Oryx still does Go to line, `Ctrl+End` and F5, in the new text. When the file gets shorter above the place you are reading, Oryx shows the end of the file. Before, the view stayed at the top or stopped in the middle of the file.
+
+#### Files of one very long line
+
+Oryx no longer blocks on a file of one very long line, such as a big JSON file. It now shows a one-line 200 MB file in one second and is ready after 3 s, with 260 MB of memory. Before, the window showed nothing and read no key for more than a minute and a half, and Oryx used 813 MB.
+
+In the editor, a key, Enter, an undo and `Ctrl+A` now take less than 0.1 s in such a file. Before, each key blocked the window for 20 s in a 33 MB file, and `Ctrl+A` for more than five minutes in an 8 MB file.
+
+Oryx no longer blocks the window while it exports such a file to PDF. The count of pages moves from the start, and `Escape` cancels at once. The export of the 200 MB file now uses about 500 MB of memory. Before, 1.9 GB.
+
+#### Search and replace
+
+Oryx no longer blocks the window when you search or use Replace All in a big code or text file. In the 194 MB playlist, a single common letter in the search bar now gets its answer in under a second, and a word replaced from the top of the file to its bottom takes under a second too. Before, the search blocked the window for minutes and Replace All for 48 seconds.
+
+When you search a page, a typed space now finds a no-break space too. Before, it found only a plain space.
+
+After a scroll, the other occurrences of the selected word are now highlighted down to the last line of the view. Before, the lower lines could stay plain until you scrolled further.
+
+#### Markdown pages
+
+Oryx no longer crashes in three cases: a file opened at a line inside a folded section, as in `oryx notes.md:6`, a definition list with a tab before its colon, and a list item that holds a link definition followed by a line of spaces.
+
+Each line of a centered or right-aligned paragraph is now in its place: at a zoom step, with justification on, and when the paragraph holds superscripts, subscripts, footnote marks or larger inline code. Before, some lines moved sideways, stayed at the left or filled the width.
+
+A formula or a small picture after a subscript, a superscript or a footnote mark now comes after the last word of its line. Before, it was drawn over the words or over the mark. A word after a formula now keeps its space at the end of a line.
+
+Oryx now uses about 110 MB of memory for a markdown paragraph of 2.9 MB. Before, 1.7 GB, and more than 6 GB at a high zoom.
+
+With justification on, a line that holds a thin space or an em space now has even gaps. A line of spaces or tabs after a link definition is now read as a blank line.
+
+#### Books
+
+Text aligned to the right, such as a date or a signature, is now at the right. A centered paragraph has each line centered, with justification on too. Before, these were at the left or filled the width.
+
+Each line break now starts a new line, and a blank line between two paragraphs is shown. Before, the lines of a poem or an address ran together, and the empty line of an FB2 book was dropped.
+
+Two words joined by a no-break space now stay on the same line, such as "Mr." and the name after it, or a word and its `?` in a French book.
+
+In some books, a blank line followed each line of a code listing. The lines are now one under the other.
+
+#### Editor and dialogs
+
+`Alt+Escape` in the Go to line field, or in the field that asks for a file's path, now closes the field as `Escape` does. Before, it quit Oryx or left the editor. Enter held in the Go to line field no longer adds empty lines after Oryx goes to the line.
+
+In the editor, F5 now leaves the view where it is. Before, the view jumped to the line of the caret. `Alt+Left` in a file that was deleted from disk now goes back inside its text, which Oryx still has. Before, it asked to save and opened the previous file.
+
+On Linux without a desktop portal and without zenity, when you answer Save to the unsaved-changes question on a note or on piped text, Oryx now does what the question announced once you have given the path: it quits, opens the file, or starts the new file or note. Before, the text was saved and nothing followed.
+
+The case key (`Ctrl+U`) now changes the first word of a footnote's text. The rows of the settings dialog and of the export dialog now start with a capital letter.
 
 ## v1.3.0
 
