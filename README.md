@@ -17,7 +17,7 @@ for Linux, Windows, and macOS.
 <a href="https://www.rust-lang.org"><img alt="Language" src="https://img.shields.io/badge/LANGUAGE-RUST-orange?style=for-the-badge&logo=rust&logoColor=white"></a>
 <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/LICENSE-GPL--3.0-darkgreen?style=for-the-badge"></a>
 
-[Install](#install) · [Features](FEATURES.md) · [Shortcuts](SHORTCUTS.md) · [Changelog](CHANGELOG.md)
+[Install](#install) · [Features](FEATURES.md) · [Shortcuts](SHORTCUTS.md) · [Performance](PERFORMANCE.md) · [Changelog](CHANGELOG.md)
 
 <img src="images/oryx.gif" alt="Oryx demo: an 8 MB file, editing, themes, then code, an ebook and a comic">
 
@@ -44,7 +44,7 @@ For detailed installation instructions and for building from source, please chec
 
 ### Fast with any file size
 
-Oryx lays out only the first screens on open and processes the rest in the background across CPU cores. Memory stays flat while scrolling because only the visible region is drawn, and an idle window uses zero CPU. A lot of engineering went into making this scale without sluggishness, tested on files up to 200 MB, so Oryx runs smoothly even on an old laptop without a dedicated GPU. I do check Oryx [performance](#performance) before every release.
+Oryx lays out only the first screens on open and processes the rest in the background across CPU cores. Memory stays flat while scrolling because only the visible region is drawn, and an idle window uses zero CPU. A lot of engineering went into making this scale without sluggishness, tested on files up to 200 MB, so Oryx runs smoothly even on an old laptop without a dedicated GPU. I do check Oryx [performance](PERFORMANCE.md) before every release.
 
 ### Uses the file system
 
@@ -80,15 +80,13 @@ From the terminal, `oryx main.rs:412:10` jumps straight to line 412, column 10, 
 
 Press `Ctrl+E` to enter edit mode with essential code-editing tools: move, duplicate, or delete lines, toggle language-aware comments, run plain or regex find-and-replace, jump to a line, and display line numbers. Saving preserves existing line endings, keeping CRLF and LF files intact.
 
-For everyday text and code editing, Oryx replaces Notepad, Notepad++, and similar editors. While it starts and renders faster than heavyweights like VS Code or Zed, it does not try to match their full IDE feature set: there is no built-in Git client, agentic workflow, or plugin ecosystem.
+For everyday text and code editing, Oryx replaces Notepad, Notepad++, and similar editors. While it starts and renders [faster](PERFORMANCE.md#oryx-beside-other-editors) than heavyweights like VS Code or Zed, it does not try to match their full IDE feature set: there is no built-in Git client, agentic workflow, or plugin ecosystem.
 
 <p align="center"><img src="images/code.png" alt="Editing code in Oryx with line numbers and regex find and replace" width="800"></p>
 
 ### Ebooks and comics
 
-Oryx opens EPUB, MOBI, AZW3 (Kindle) and FB2 books. It shows them in the active theme and fonts instead of the book's own style, and justifies the text like a printed book (`Ctrl+J` turns it off). The sidebar shows the book's table of contents, and Oryx remembers your last reading position. To try it, *The Adventures of Sherlock Holmes* comes with Oryx in the examples folder.
-
-Oryx opens EPUB, MOBI, AZW3 (Kindle), and FB2 books, rendering them with your active theme and fonts rather than the publisher's styling. Text is justified like a printed book (`Ctrl+J` toggles justification if you dont like it), the sidebar displays the table of contents, and the reading position is saved automatically. *The Adventures of Sherlock Holmes* is included in the examples folder to test it out.
+Oryx opens EPUB, MOBI, AZW3 (Kindle), and FB2 books, rendering them with your active theme and fonts rather than the publisher's styling. Text is justified like a printed book (`Ctrl+J` toggles justification if you don't like it), the sidebar displays the table of contents, and the reading position is saved automatically. *The Adventures of Sherlock Holmes* is included in the examples folder to test it out.
 
 For Arabic and Hebrew, Oryx detects text direction per paragraph, so mixed English and RTL passages flow properly on the same page. Amiri (Arabic) and David Libre (Hebrew) are bundled for clean rendering out of the box.
 
@@ -139,46 +137,11 @@ For other needs, other tools might be a better fit:
 
 ## Performance
 
-Every release is benchmarked on my daily machine: a 2019 laptop with an Intel Core i7-8565U, 16 GB of RAM, an NVMe drive, and no dedicated GPU. A release ships only if it matches the previous version's speed, or if any regression has a clear, justified cause. The tables below show measurements from the latest release.
+Every release is benchmarked on my daily machine, a 2019 laptop with no dedicated GPU. A release ships only if it matches the previous version's speed, or if any regression has a clear, justified cause. The first screen of a file is displayed in 40 ms regardless of file size.
 
-The first table tracks execution time. **First screen** measures the total time from reading the file to displaying the initial view, staying flat at 40 ms regardless of file size. The next three columns cover background work performed while you read: parsing Markdown for the remainder of the document (0 ms for plain source files), laying out the remaining content, and applying syntax highlighting. **PDF export** measures full-document export time.
-
-| File | First screen | Rest read | Rest laid out | Code colors | PDF export |
-|---|---|---|---|---|---|
-| 1 MB markdown | 40 ms | 29 ms | 0.18 s | 0.68 s | 1.0 s |
-| 1 MB source code | 40 ms | 0 ms | 0.11 s | 2.9 s | 0.88 s |
-| 8 MB markdown | 40 ms | 246 ms | 1.5 s | 5.9 s | 9.3 s |
-| 8 MB source code | 40 ms | 0 ms | 0.85 s | 24.5 s | 8.0 s |
-
-The second table tracks memory usage. **Once loaded** shows steady-state memory after background processing completes, **Peak** shows maximum memory used during loading, and **PDF export** shows the additional memory allocated while exporting.
-
-| File | Once loaded | Highest | PDF export |
-|---|---|---|---|
-| 1 MB markdown | 22 MB | 34 MB | +10 MB |
-| 1 MB source code | 11 MB | 12 MB | +11 MB |
-| 8 MB markdown | 172 MB | 255 MB | +34 MB |
-| 8 MB source code | 88 MB | 95 MB | +11 MB |
+My goal is to make Oryx one of the fastest Markdown editors and renderers available. The figures are in [PERFORMANCE.md](PERFORMANCE.md), with a comparison with the previous release and with other editors.
 
 To test large-file performance yourself, the [examples](examples/) folder includes `markdown-challenge.md`, an 8 MB Markdown file of real text.
-
-Books and comics follow the same progressive loading model: initial chapters or pages appear immediately while the rest loads in the background. The third table measures time to first display for ebooks and comics.
-
-| Book | Format | Opens in |
-|---|---|---|
-| *The Adventures of Sherlock Holmes* | EPUB | 5 ms |
-| A book of 300 chapters (1.6 MB) | FB2 | 15 ms |
-| A book of 300 chapters (1.6 MB) | MOBI | 9 ms |
-| A comic of 40 pages | CBZ | 1 ms |
-| The same comic | CBR | 5 ms |
-
-The 211 pages of *The Adventures of Sherlock Holmes* export to PDF in 0.6 s.
-
-My goal is to make Oryx one of the fastest Markdown editors and renderers available. I benchmark Oryx not only across releases, but also against other tools to find and eliminate bottlenecks. The benchmark suite, test files, and results are all tracked in the repository:
-
-```sh
-cargo test --release --test perf -- --ignored --nocapture --test-threads=1      # the timings
-cargo test --release --test perf_mem -- --ignored --nocapture --test-threads=1  # the memory
-```
 
 ## Privacy
 

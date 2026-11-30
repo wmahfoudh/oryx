@@ -21,6 +21,7 @@ The zip is a portable copy of Oryx. Unzip it where you want, on a USB stick for 
 - On another computer the stick can get another drive letter. The last folder and the place in each book are kept, for the files that are on the stick.
 - To update, extract the new zip over the old folder. You can also unzip it elsewhere and move the `data` folder into it.
 - If you delete the `data` folder, Oryx uses the folders of an installed copy ([PRIVACY.md](PRIVACY.md) has them).
+- The zip of an earlier version used the folders of an installed copy. Its settings and its unsaved notes are still there.
 - If the `data` folder is read-only (a write-protected stick, a copy in `C:\Program Files`), Oryx says so at launch and uses the folders of an installed copy.
 - `oryx.exe --register` registers the file types for this folder, after a warning. They stop working if the folder moves or the stick is removed.
 
