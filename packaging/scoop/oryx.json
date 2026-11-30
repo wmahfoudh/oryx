@@ -1,0 +1,32 @@
+{
+    "version": "@VERSION@",
+    "description": "Fast viewer and editor for Markdown, code and text, and a reader for ebooks and comics",
+    "homepage": "https://github.com/wmahfoudh/oryx",
+    "license": "GPL-3.0-only",
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/wmahfoudh/oryx/releases/download/v@VERSION@/oryx-@VERSION@-windows-x86_64-portable.zip",
+            "hash": "@SHA256@"
+        }
+    },
+    "extract_dir": "oryx",
+    "bin": "oryx.exe",
+    "shortcuts": [
+        [
+            "oryx.exe",
+            "Oryx"
+        ]
+    ],
+    "persist": "data",
+    "checkver": "github",
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/wmahfoudh/oryx/releases/download/v$version/oryx-$version-windows-x86_64-portable.zip"
+            }
+        },
+        "hash": {
+            "url": "$baseurl/SHA256SUMS"
+        }
+    }
+}

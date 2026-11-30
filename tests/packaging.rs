@@ -1940,3 +1940,172 @@ fn the_install_script_keeps_the_users_own_themes() {
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// The Scoop manifest template under `packaging/scoop/`, as `scoop.sh`
+/// fills it: the version and the checksum of the portable zip are
+/// placeholders (Task 453).
+fn scoop() -> String {
+    packaging("scoop/oryx.json")
+}
+
+/// A reviewer of Scoop's Extras bucket asks for the fields in the order
+/// of the contributing guide, with four spaces and a final newline.
+#[test]
+fn the_scoop_template_is_json_with_its_fields_in_the_order_of_scoops_guide() {
+    let text = scoop();
+    let path = repo().join("packaging/scoop/oryx.json");
+    let read = "import json, sys; json.load(open(sys.argv[1]))";
+    if let Some(result) = validate("python3", &["-c", read], &path) {
+        result.unwrap_or_else(|err| panic!("the template is not JSON:\n{err}"));
+    }
+    assert!(!text.contains('\t') && !text.contains('\r'));
+    assert!(text.starts_with("{\n") && text.ends_with("}\n"));
+    let fields: Vec<&str> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("    \""))
+        .filter_map(|line| line.split('"').next())
+        .collect();
+    assert_eq!(
+        fields,
+        [
+            "version",
+            "description",
+            "homepage",
+            "license",
+            "architecture",
+            "extract_dir",
+            "bin",
+            "shortcuts",
+            "persist",
+            "checkver",
+            "autoupdate",
+        ]
+    );
+}
+
+/// Scoop's own update reads four names of a release: the zip's name,
+/// its top folder, the `data` folder and `SHA256SUMS`. The first three
+/// are what the Makefile makes. A change of one needs a pull request on
+/// the manifest of the Extras bucket first.
+#[test]
+fn the_scoop_template_installs_the_portable_zip_and_keeps_its_data_folder() {
+    let text = scoop();
+    for line in [
+        "    \"version\": \"@VERSION@\",\n",
+        "    \"homepage\": \"https://github.com/wmahfoudh/oryx\",\n",
+        "    \"license\": \"GPL-3.0-only\",\n",
+        "            \"url\": \"https://github.com/wmahfoudh/oryx/releases/download/v@VERSION@/oryx-@VERSION@-windows-x86_64-portable.zip\",\n",
+        "            \"hash\": \"@SHA256@\"\n",
+        "    \"extract_dir\": \"oryx\",\n",
+        "    \"bin\": \"oryx.exe\",\n",
+        "    \"persist\": \"data\",\n",
+        "    \"checkver\": \"github\",\n",
+        "                \"url\": \"https://github.com/wmahfoudh/oryx/releases/download/v$version/oryx-$version-windows-x86_64-portable.zip\"\n",
+        "            \"url\": \"$baseurl/SHA256SUMS\"\n",
+    ] {
+        assert!(text.contains(line), "{line:?} missing");
+    }
+    let makefile = std::fs::read_to_string(repo().join("Makefile")).unwrap();
+    for line in [
+        "\tmkdir -p release/linux/oryx release/windows/oryx\n",
+        "\tmkdir release/windows/oryx/data\n",
+        "\tcd release/windows && zip -qr ../oryx-$(VERSION)-windows-x86_64-portable.zip oryx\n",
+    ] {
+        assert!(makefile.contains(line), "{line:?} is not in the Makefile");
+    }
+    let channels = packaging("channels.sh");
+    assert!(
+        channels.contains(
+            "sh \"$here/scoop.sh\" \"$VERSION\" \"$zip\" \"$here/scoop/bucket/oryx.json\""
+        ),
+        "channels.sh writes the manifest where the Extras bucket has it"
+    );
+}
+
+/// `scoop.sh <version> <zip> <out>` writes the manifest of a release:
+/// the version and the checksum of the zip, the update's address left
+/// with Scoop's own `$version`. It refuses a zip that is not what the
+/// manifest names.
+#[cfg(unix)]
+#[test]
+fn the_scoop_script_writes_the_version_and_the_checksum_of_the_zip() {
+    let dir = std::env::temp_dir().join(format!("oryx-scoop-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // A zip by python's zipfile, with the given entries.
+    let zip = |name: &str, entries: &str| -> Option<PathBuf> {
+        let path = dir.join(name);
+        let make = "import sys, zipfile\n\
+                    with zipfile.ZipFile(sys.argv[1], 'w') as z:\n    \
+                    [z.writestr(e, b'' if e.endswith('/') else b'x') for e in sys.argv[2].split(',')]\n";
+        match Command::new("python3")
+            .args(["-c", make])
+            .arg(&path)
+            .arg(entries)
+            .status()
+        {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+            status => {
+                assert!(status.unwrap().success());
+                Some(path)
+            }
+        }
+    };
+    let Some(good) = zip(
+        "oryx-9.9.9-windows-x86_64-portable.zip",
+        "oryx/oryx.exe,oryx/data/,oryx/themes/nord.toml",
+    ) else {
+        eprintln!("python3 is not installed, skipped");
+        return;
+    };
+    let run = |zip: &Path, out: &str| {
+        Command::new("sh")
+            .arg(repo().join("packaging/scoop.sh"))
+            .arg("9.9.9")
+            .arg(zip)
+            .arg(dir.join(out))
+            .output()
+            .unwrap()
+    };
+    let done = run(&good, "oryx.json");
+    let said = String::from_utf8_lossy(&done.stderr).into_owned();
+    assert!(done.status.success(), "{said}");
+    let sum = Command::new("sha256sum").arg(&good).output().unwrap();
+    let sum = String::from_utf8_lossy(&sum.stdout);
+    let sum = sum.split(' ').next().unwrap();
+    assert_eq!(sum.len(), 64);
+    let written = std::fs::read_to_string(dir.join("oryx.json")).unwrap();
+    for line in [
+        "    \"version\": \"9.9.9\",\n".to_string(),
+        "            \"url\": \"https://github.com/wmahfoudh/oryx/releases/download/v9.9.9/oryx-9.9.9-windows-x86_64-portable.zip\",\n".to_string(),
+        format!("            \"hash\": \"{sum}\"\n"),
+        "                \"url\": \"https://github.com/wmahfoudh/oryx/releases/download/v$version/oryx-$version-windows-x86_64-portable.zip\"\n".to_string(),
+    ] {
+        assert!(written.contains(&line), "{line:?} missing:\n{written}");
+    }
+    assert!(!written.contains('@'), "a placeholder is left:\n{written}");
+
+    std::fs::create_dir_all(dir.join("nodata")).unwrap();
+    let no_data = zip(
+        "nodata/oryx-9.9.9-windows-x86_64-portable.zip",
+        "oryx/oryx.exe,oryx/themes/nord.toml",
+    );
+    let refused = run(&no_data.unwrap(), "no-data.json");
+    assert!(!refused.status.success());
+    let said = String::from_utf8_lossy(&refused.stderr).into_owned();
+    assert!(said.contains("oryx/data/"), "{said}");
+    assert!(
+        !dir.join("no-data.json").exists(),
+        "no manifest for a refused zip"
+    );
+
+    let other = zip("oryx-9.9.9-windows-x86_64.zip", "oryx/oryx.exe,oryx/data/");
+    let refused = run(&other.unwrap(), "other.json");
+    assert!(!refused.status.success());
+    let said = String::from_utf8_lossy(&refused.stderr).into_owned();
+    assert!(
+        said.contains("oryx-9.9.9-windows-x86_64-portable.zip"),
+        "{said}"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}

@@ -1,6 +1,7 @@
 #!/bin/sh
 # Rewrites the recipes for a published release: the two AUR PKGBUILDs
-# and their .SRCINFO, and the winget manifests. Run after the tag is
+# and their .SRCINFO, the winget manifests and the Scoop manifest. Run
+# after the tag is
 # pushed and the release created with its files attached; running it
 # twice for a version changes nothing the second time, as long as the
 # templates did not change in between: a run for a past version writes
@@ -9,11 +10,13 @@
 # Usage: channels.sh <version>
 #
 # Needs the tag v<version> on GitHub (its tarball is downloaded and
-# hashed, since GitHub makes it), the MSI and the Linux tarball in
-# release/ as make release left them and as they were attached, msiinfo
-# (the ProductCode is read from the MSI) and makepkg. The winget
-# manifests are checked against Microsoft's schemas when python3 has
-# jsonschema and yaml; otherwise the check is skipped with a note.
+# hashed, since GitHub makes it), the MSI, the portable zip and the
+# Linux tarball in release/ as make release left them and as they were
+# attached, msiinfo (the ProductCode is read from the MSI) and makepkg.
+# The winget manifests are checked against Microsoft's schemas when
+# python3 has jsonschema and yaml, and the Scoop manifest against
+# Scoop's when it has jsonschema; otherwise the check is skipped with a
+# note.
 set -e
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/.." && pwd)"
@@ -41,7 +44,8 @@ git -C "$root" rev-parse --verify --quiet "$tag^{commit}" >/dev/null \
     || refuse "tag $tag is not in this checkout (git fetch --tags)"
 msi="$root/release/oryx-$VERSION-windows-x86_64.msi"
 linux="$root/release/oryx-$VERSION-linux-x86_64.tar.gz"
-for file in "$msi" "$linux"; do
+zip="$root/release/oryx-$VERSION-windows-x86_64-portable.zip"
+for file in "$msi" "$linux" "$zip"; do
     [ -f "$file" ] || refuse "$file is missing (make release, then attach the files)"
 done
 
@@ -138,6 +142,17 @@ PY
 else
     echo "channels.sh: winget schema check skipped, python3 has no jsonschema or yaml"
 fi
+
+# Scoop: one manifest, at the path it has in the Extras bucket.
+scoop_schema=
+if python3 -c 'import jsonschema' 2>/dev/null; then
+    scoop_schema="$work/scoop.schema.json"
+    curl -fsSL -o "$scoop_schema" https://raw.githubusercontent.com/ScoopInstaller/Scoop/master/schema.json \
+        || refuse "cannot download Scoop's schema"
+else
+    echo "channels.sh: Scoop schema check skipped, python3 has no jsonschema"
+fi
+sh "$here/scoop.sh" "$VERSION" "$zip" "$here/scoop/bucket/oryx.json" $scoop_schema
 
 echo "channels.sh: recipes written for $VERSION"
 echo "  tag tarball  $tag_sha"
