@@ -102,7 +102,7 @@ Oryx has no menus and no toolbars. Everything relies on keyboard and mouse using
 
 A few consistent rules apply across the app: `Escape` closes the active overlay (or quits Oryx when nothing is open), formatting shortcuts act as toggles, and arrow keys navigate and adjust values inside dialogs. Press `F1` to open a searchable reference of all shortcuts and supported Markdown syntax, or check [SHORTCUTS.md](SHORTCUTS.md) for the full list of shortcuts and CLI flags.
 
-<img src="images/editor-tricks.gif" alt="Editing markdown in Oryx with the keyboard only: lists, tasks, headings, links, pictures, moving lines and find and replace">
+<img src="images/editor-tricks.gif" alt="Writing markdown in Oryx with the keyboard only, then reading the page: headings, lists and tasks, bold, italic and highlight, a link, a pasted picture, aligned table columns, find and replace with groups, and lines moved and hidden">
 
 | Key | What it does |
 |---|---|
