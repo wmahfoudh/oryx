@@ -1,5 +1,7 @@
 # Changelog
 
+## v1.5.0
+
 ## v1.4.0
 
 This is a feature release focused on big files. Most of the rendering engine has been refactored for better performance and lower memory usage on big files. Oryx now stays responsive in a file of 200 MB: you can scroll, jump, search and type while it is still working on the file, and a small dot tells you when it is busy. Oryx now opens a file of one very long line, such as a big JSON file, in about a second. New in this release: you can type Chinese, Japanese and Korean with an input method, the Windows zip is a portable copy that you can carry on a USB stick, and a new page compares Oryx with other editors, with its strengths and its weaknesses. In books, text alignment and line breaks are now respected. Three crashes and several display bugs were fixed in markdown pages.
