@@ -2,6 +2,14 @@
 
 ## v1.5.0
 
+### New features
+
+#### Syntax colors
+
+- Oryx now colors code about four times faster, with the same colors. A Rust file of 50 MB has all its colors after 36 s. Before, it took 145 s.
+- After `Ctrl+E`, Oryx now colors the source of an 8 MB Markdown file in 3 s. Before, it took 84 s.
+- A key in the editor now costs 20 to 30 ms of work. Before, it cost 40 to 54 ms.
+
 ### Fixes
 
 #### Justified text

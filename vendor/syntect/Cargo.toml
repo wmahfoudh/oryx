@@ -1,0 +1,162 @@
+# Oryx's copy of syntect 5.3.0, built in place of the crate from
+# crates.io (`[patch.crates-io]` in the manifest of Oryx). `ORYX.md`
+# beside this file says what was changed and when the copy goes.
+#
+# This manifest is the published one, less the examples, the tests and
+# the benches, which are not copied, and with fancy-regex at 0.21.0.
+
+[package]
+edition = "2021"
+name = "syntect"
+version = "5.3.0"
+authors = ["Tristan Hume <tristan@thume.ca>"]
+build = false
+exclude = [
+    "testdata/*",
+    "/scripts/*",
+    "/Makefile",
+    "/codecov.yml",
+]
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = "library for high quality syntax highlighting and code intelligence using Sublime Text's grammars"
+documentation = "https://docs.rs/syntect"
+keywords = [
+    "syntax",
+    "highlighting",
+    "highlighter",
+    "colouring",
+    "parsing",
+]
+categories = [
+    "parser-implementations",
+    "parsing",
+    "text-processing",
+]
+license = "MIT"
+repository = "https://github.com/trishume/syntect"
+
+[features]
+default = ["default-onig"]
+default-fancy = [
+    "parsing",
+    "default-syntaxes",
+    "default-themes",
+    "html",
+    "plist-load",
+    "yaml-load",
+    "dump-load",
+    "dump-create",
+    "regex-fancy",
+]
+default-onig = [
+    "parsing",
+    "default-syntaxes",
+    "default-themes",
+    "html",
+    "plist-load",
+    "yaml-load",
+    "dump-load",
+    "dump-create",
+    "regex-onig",
+]
+default-syntaxes = [
+    "parsing",
+    "dump-load",
+]
+default-themes = ["dump-load"]
+dump-create = [
+    "flate2",
+    "bincode",
+]
+dump-load = [
+    "flate2",
+    "bincode",
+]
+html = ["parsing"]
+metadata = [
+    "parsing",
+    "plist-load",
+    "dep:serde_json",
+]
+parsing = [
+    "regex-syntax",
+    "fnv",
+    "dump-create",
+    "dump-load",
+]
+plist-load = [
+    "plist",
+    "dep:serde_json",
+]
+regex-fancy = ["fancy-regex"]
+regex-onig = ["onig"]
+yaml-load = [
+    "yaml-rust",
+    "parsing",
+]
+
+# Oryx: a lint of a newer compiler than this source was written for.
+# Registry crates are built with their warnings hidden, a copy is not.
+[lints.rust]
+mismatched_lifetime_syntaxes = "allow"
+
+[lib]
+name = "syntect"
+path = "src/lib.rs"
+bench = false
+
+[dependencies.bincode]
+version = "1.0"
+optional = true
+
+[dependencies.fancy-regex]
+version = "0.21.0"
+optional = true
+
+[dependencies.flate2]
+version = "1.0"
+optional = true
+
+[dependencies.fnv]
+version = "1.0"
+optional = true
+
+[dependencies.once_cell]
+version = "1.8"
+
+[dependencies.onig]
+version = "6.5.1"
+optional = true
+default-features = false
+
+[dependencies.plist]
+version = "1.3"
+optional = true
+
+[dependencies.regex-syntax]
+version = "0.8"
+optional = true
+
+[dependencies.serde]
+version = "1.0"
+
+[dependencies.serde_derive]
+version = "1.0"
+
+[dependencies.serde_json]
+version = "1.0"
+optional = true
+
+[dependencies.thiserror]
+version = "2.0.12"
+
+[dependencies.walkdir]
+version = "2.0"
+
+[dependencies.yaml-rust]
+version = "0.4.5"
+optional = true

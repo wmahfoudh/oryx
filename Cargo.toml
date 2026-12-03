@@ -1,5 +1,8 @@
 [workspace]
 members = ["noad", "palmbook", "rarball"]
+# Someone else's crate, copied: built as a dependency, not checked as
+# Oryx's own code.
+exclude = ["vendor/syntect"]
 
 [package]
 name = "oryx"
@@ -80,6 +83,11 @@ wayland-client = "0.31"
 # without it.
 [features]
 input-log = []
+
+# Syntect 5.3.0 with fancy-regex 0.21 under it, until syntect releases a
+# version that has it: `vendor/syntect/ORYX.md`.
+[patch.crates-io]
+syntect = { path = "vendor/syntect" }
 
 [profile.release]
 lto = true
