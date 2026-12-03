@@ -1226,8 +1226,7 @@ impl Buckets {
         if self.spans.len() <= b1 {
             self.spans.resize(b1 + 1, None);
         }
-        for bucket in b0..=b1 {
-            let entry = &mut self.spans[bucket];
+        for entry in &mut self.spans[b0..=b1] {
             *entry = Some(match *entry {
                 Some((first, last)) => (first.min(index), last.max(index)),
                 None => (index, index),

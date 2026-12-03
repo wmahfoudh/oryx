@@ -23,9 +23,6 @@ memchr = "2.8"
 html5ever = "0.39"
 markup5ever_rcdom = "0.39"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "rayon"] }
-# The X11 keyboard libraries, loaded before winit does, for a plain line
-# when one is missing.
-libloading = "0.8"
 # The records of the file dialog library, read to tell a dialog that could
 # not appear from a cancel; already in the tree through rfd.
 log = "0.4"
@@ -71,6 +68,9 @@ winreg = "0.56.0"
 # are already in the tree through winit, at the same versions. rustix
 # gives the drop thread its wait on two descriptors.
 [target.'cfg(target_os = "linux")'.dependencies]
+# The X11 keyboard libraries, loaded before winit does, for a plain line
+# when one is missing.
+libloading = "0.8"
 rustix = { version = "1.1", features = ["event"] }
 wayland-backend = { version = "0.3", features = ["client_system"] }
 wayland-client = "0.31"
