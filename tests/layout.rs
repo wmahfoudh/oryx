@@ -8266,3 +8266,42 @@ fn the_occurrences_of_a_long_line_in_chunks_are_those_of_its_held_start() {
         );
     }
 }
+
+#[test]
+fn a_dash_between_two_spaces_of_a_justified_right_to_left_line_is_a_run_alone() {
+    // With its space in its run, the dash was drawn at the wrong end of
+    // the run's box: against the next word, the whole gap on its other
+    // side. The same with a thin space, which a justified line widens
+    // too.
+    for space in [" ", "\u{2009}"] {
+        let sentence = format!(
+            "هذا نص عربي{space}—{space}طويل يستخدم لاختبار محاذاة الفقرات في الكتاب عند ضبط السطور "
+        );
+        let src = format!("{}\n", sentence.repeat(3));
+        let (doc, l) = lay_justified(&src, 700.0);
+        let dashes: Vec<&str> = l
+            .runs
+            .iter()
+            .map(|r| l.run_text(&doc, r))
+            .filter(|t| t.contains('—'))
+            .collect();
+        assert_eq!(dashes, ["—", "—", "—"], "with the space {space:?}");
+    }
+}
+
+#[test]
+fn a_justified_line_of_one_direction_keeps_each_space_in_its_word_s_run() {
+    // Where a word and its space are drawn in place as one run, they
+    // stay one run: no run of spaces alone, none that opens with a space.
+    let latin = "The quick brown fox jumps over the lazy dog and runs 12 miles - or more - before it stops, then it sleeps for a day and starts again at once.\n";
+    let arabic = "هذا نص عربي طويل يستخدم لاختبار محاذاة الفقرات في الكتاب عند ضبط السطور هذا نص عربي طويل يستخدم لاختبار محاذاة الفقرات في الكتاب\n";
+    for src in [latin, arabic] {
+        let (doc, l) = lay_justified(src, 600.0);
+        let words = src.split_whitespace().count();
+        assert_eq!(l.runs.len(), words, "a run for each word");
+        for r in &l.runs {
+            let text = l.run_text(&doc, r);
+            assert!(!text.starts_with(' '), "the run {text:?}");
+        }
+    }
+}

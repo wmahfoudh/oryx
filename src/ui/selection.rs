@@ -3253,4 +3253,34 @@ mod tests {
         .expect("a word");
         assert_eq!(plain_text(&sel, &doc).trim(), "أن");
     }
+
+    #[test]
+    fn a_selected_justified_rtl_line_with_a_dash_is_one_full_box() {
+        // The dash between two spaces is a run alone, and its space
+        // another: the boxes still join across them.
+        let source = format!("{}الغاية.\n", "اعلم أن فن — التاريخ فن عزيز ".repeat(8));
+        let doc = markdown::parse(source);
+        let mut fonts = FontStore::new();
+        let mut media = MediaCache::offline(PathBuf::from("."));
+        let l = layout(
+            &doc,
+            &Theme::default_dark(),
+            &mut fonts,
+            &mut media,
+            &ViewConfig {
+                justify: true,
+                ..ViewConfig::default()
+            },
+            600.0,
+        );
+        let sel = select_all(&doc);
+        let boxes = rects(&sel, &l, &doc, &mut fonts);
+        let mut ys: Vec<i32> = boxes.iter().map(|b| b.1.round() as i32).collect();
+        ys.dedup();
+        assert_eq!(
+            boxes.len(),
+            ys.len(),
+            "a fully selected justified line is one unbroken box: {boxes:?}"
+        );
+    }
 }

@@ -4,6 +4,11 @@
 
 ### Fixes
 
+#### Justified text
+
+- In a justified line of Arabic or Hebrew text, a dash or a slash between two spaces now has a space on each side. Before, it touched the next word, and the whole gap was on its other side. A bracket or a quotation mark between two spaces had the same fault.
+- In a justified line that mixes Arabic or Hebrew words with Latin words, the words are now evenly spaced. Before, some words were a few pixels off.
+
 #### Editor
 
 - A pasted picture is now named with a number, for example `notes-1796308453.png`. Before, the name had the date and the minute, `notes-20261203-1542.png`. The pictures already pasted are not renamed. Oryx no longer uses the date library, which is not maintained any more.
