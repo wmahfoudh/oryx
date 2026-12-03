@@ -8,6 +8,7 @@
 use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The folder beside the markdown file that holds its pictures.
 pub const FOLDER: &str = "images";
@@ -59,8 +60,17 @@ pub fn is_image(path: &Path) -> bool {
         .is_some_and(|ext| KNOWN.iter().any(|known| ext.eq_ignore_ascii_case(known)))
 }
 
-/// The name of a pasted picture: the file's own name and the minute,
-/// `notes-20260921-1542.png`, so the pictures of one file sort together
+/// The stamp in a pasted picture's name: the seconds since 1970, which
+/// need no calendar and no time zone. A clock set before 1970 gives `0`;
+/// `claim_name` keeps the name free either way.
+pub fn stamp(now: SystemTime) -> String {
+    now.duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+        .to_string()
+}
+
+/// The name of a pasted picture: the file's own name and the stamp,
+/// `notes-1796308453.png`, so the pictures of one file sort together
 /// in a folder several files share. The stem keeps letters, digits,
 /// dashes and underscores; anything else becomes a dash, so the link
 /// needs no escaping.
@@ -83,7 +93,7 @@ pub fn pasted_name(file: &Path, stamp: &str) -> String {
 }
 
 /// A name nothing in `dir` has yet: the name itself, else the name with
-/// `-2`, `-3` before its extension. Two pictures pasted in one minute
+/// `-2`, `-3` before its extension. Two pictures pasted in one second
 /// are the case.
 pub fn free_name(dir: &Path, name: &str) -> String {
     if !dir.join(name).exists() {
@@ -370,19 +380,33 @@ mod tests {
     }
 
     #[test]
-    fn a_pasted_picture_is_named_after_the_file_and_the_minute() {
+    fn the_stamp_is_the_seconds_since_1970() {
+        use std::time::{Duration, UNIX_EPOCH};
         assert_eq!(
-            pasted_name(Path::new("/notes/trip.md"), "20260921-1542"),
-            "trip-20260921-1542.png"
+            stamp(UNIX_EPOCH + Duration::from_millis(1_796_308_453_900)),
+            "1796308453"
         );
         assert_eq!(
-            pasted_name(Path::new("/notes/My trip (2026).md"), "20260921-1542"),
-            "My-trip--2026--20260921-1542.png",
+            stamp(UNIX_EPOCH - Duration::from_secs(60)),
+            "0",
+            "a clock set before 1970"
+        );
+    }
+
+    #[test]
+    fn a_pasted_picture_is_named_after_the_file_and_the_second() {
+        assert_eq!(
+            pasted_name(Path::new("/notes/trip.md"), "1796308453"),
+            "trip-1796308453.png"
+        );
+        assert_eq!(
+            pasted_name(Path::new("/notes/My trip (2026).md"), "1796308453"),
+            "My-trip--2026--1796308453.png",
             "nothing in the name needs escaping in a link"
         );
         assert_eq!(
-            pasted_name(Path::new("/notes/été_1.markdown"), "20260921-1542"),
-            "été_1-20260921-1542.png",
+            pasted_name(Path::new("/notes/été_1.markdown"), "1796308453"),
+            "été_1-1796308453.png",
             "letters of any script stay"
         );
     }
@@ -486,22 +510,19 @@ mod tests {
         let dir = scratch("paste");
         let file = dir.join("trip.md");
         let rgba: Vec<u8> = [255u8, 0, 0, 255].repeat(6);
-        let first = save_pasted(&file, "20260921-1542", 3, 2, &rgba, false).unwrap();
-        assert_eq!(
-            first.relative,
-            PathBuf::from("images/trip-20260921-1542.png")
-        );
+        let first = save_pasted(&file, "1796308453", 3, 2, &rgba, false).unwrap();
+        assert_eq!(first.relative, PathBuf::from("images/trip-1796308453.png"));
         assert_eq!(first.resized, None);
         let written = image::open(dir.join(&first.relative)).unwrap().to_rgba8();
         assert_eq!(written.dimensions(), (3, 2));
         assert_eq!(written.get_pixel(2, 1).0, [255, 0, 0, 255]);
-        let second = save_pasted(&file, "20260921-1542", 3, 2, &rgba, false).unwrap();
+        let second = save_pasted(&file, "1796308453", 3, 2, &rgba, false).unwrap();
         assert_eq!(
             second.relative,
-            PathBuf::from("images/trip-20260921-1542-2.png"),
-            "the same minute keeps both"
+            PathBuf::from("images/trip-1796308453-2.png"),
+            "the same second keeps both"
         );
-        assert!(save_pasted(&file, "20260921-1542", 3, 2, &rgba[..5], false).is_err());
+        assert!(save_pasted(&file, "1796308453", 3, 2, &rgba[..5], false).is_err());
     }
 
     #[test]
@@ -577,7 +598,7 @@ mod tests {
         let dir = scratch("paste-big");
         let file = dir.join("trip.md");
         let picture = wide(3000, 120);
-        let stamp = "20260921-1700";
+        let stamp = "1796312053";
         let reduced = save_pasted(&file, stamp, 3000, 120, picture.as_raw(), false).unwrap();
         assert_eq!(reduced.resized, Some(((3000, 120), (2560, 102))));
         assert_eq!(size_of(&dir.join(&reduced.relative)), (2560, 102));

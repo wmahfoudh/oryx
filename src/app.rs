@@ -5128,7 +5128,7 @@ impl App {
         let Some(file) = self.pictures_home() else {
             return;
         };
-        let stamp = chrono::Local::now().format("%Y%m%d-%H%M").to_string();
+        let stamp = edit::attach::stamp(std::time::SystemTime::now());
         let saved = edit::attach::save_pasted(
             &file,
             &stamp,

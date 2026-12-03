@@ -14,8 +14,6 @@ rust-version = "1.89"
 anyhow = "1"
 arboard = { version = "3", default-features = false, features = ["wayland-data-control", "image-data"] }
 base64 = "0.22"
-# The local time in a pasted picture's file name.
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
 cosmic-text = "0.17.0"
 directories = "6"
 fancy-regex = "0.16.2"
@@ -53,7 +51,9 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "rayon"] }
-lopdf = "0.44"
+# Without its default features, which bring three date libraries the
+# tests do not use.
+lopdf = { version = "0.44", default-features = false, features = ["rayon"] }
 proptest = { version = "1.12", default-features = false, features = ["std"] }
 
 [build-dependencies]
