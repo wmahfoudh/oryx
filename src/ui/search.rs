@@ -1070,13 +1070,27 @@ pub fn regex_matches(doc: &Document, pattern: &str) -> Option<Vec<Selection>> {
     if pattern.is_empty() {
         return Some(Vec::new());
     }
-    let regex = compile(pattern)?;
-    let hay = Haystack::build(doc);
-    let found = walk_page(doc, &hay, pattern, |text, pos| {
-        let found = regex.find_from_pos(text, pos).ok()?;
-        Some(found.map(|m| (m.start()..m.end(), ())))
+    let found = guarded(|| {
+        let regex = compile(pattern)?;
+        let hay = Haystack::build(doc);
+        walk_page(doc, &hay, pattern, |text, pos| {
+            let found = regex.find_from_pos(text, pos).ok()?;
+            Some(found.map(|m| (m.start()..m.end(), ())))
+        })
     })?;
     Some(found.into_iter().map(|(selection, ())| selection).collect())
+}
+
+/// What the regex engine answers, or `None` when it panics: a pattern
+/// the engine cannot stand is an invalid pattern to the bar, and not
+/// the end of Oryx with the text being edited. The engine of 1.4.0
+/// panicked on a group that refers to itself, `(?:(\1|a)b){2}`. The
+/// search reads the document and changes nothing, so nothing is left
+/// half done.
+fn guarded<T>(search: impl FnOnce() -> Option<T>) -> Option<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(search))
+        .ok()
+        .flatten()
 }
 
 /// The regex walk over the text a pattern reads. A pattern with a typed
@@ -1164,19 +1178,21 @@ pub fn regex_replacements(
     if pattern.is_empty() {
         return Some(Vec::new());
     }
-    let regex = compile(pattern)?;
-    let hay = Haystack::build(doc);
-    let template = unescape_template(template);
-    let expander = fancy_regex::Expander::default();
-    walk_page(doc, &hay, pattern, |text, pos| {
-        let captures = regex.captures_from_pos(text, pos).ok()?;
-        Some(captures.map(|captures| {
-            let found = captures.get(0).expect("a match always captures group 0");
-            (
-                found.start()..found.end(),
-                expander.expansion(&template, &captures),
-            )
-        }))
+    guarded(|| {
+        let regex = compile(pattern)?;
+        let hay = Haystack::build(doc);
+        let template = unescape_template(template);
+        let expander = fancy_regex::Expander::default();
+        walk_page(doc, &hay, pattern, |text, pos| {
+            let captures = regex.captures_from_pos(text, pos).ok()?;
+            Some(captures.map(|captures| {
+                let found = captures.get(0).expect("a match always captures group 0");
+                (
+                    found.start()..found.end(),
+                    expander.expansion(&template, &captures),
+                )
+            }))
+        })
     })
 }
 
@@ -2387,6 +2403,59 @@ mod tests {
     fn regex_backtrack_limit_reports_as_invalid() {
         let doc = markdown::parse("x".repeat(40));
         assert!(regex_matches(&doc, r"(?:(x+)\1)+y").is_none());
+    }
+
+    #[test]
+    fn a_panic_of_the_engine_reads_as_an_invalid_pattern() {
+        let quiet = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let answer: Option<u8> = guarded(|| panic!("the engine gave up"));
+        std::panic::set_hook(quiet);
+        assert_eq!(answer, None);
+        assert_eq!(guarded(|| Some(7)), Some(7));
+        assert_eq!(guarded(|| None::<u8>), None);
+    }
+
+    /// What the engine answers since fancy-regex 0.21, where 0.16
+    /// answered otherwise (Task 468).
+    #[test]
+    fn patterns_the_engine_of_before_failed_on() {
+        let found = |text: &str, pattern: &str| {
+            let doc = markdown::parse(text);
+            regex_matches(&doc, pattern).map(|found| {
+                found
+                    .iter()
+                    .map(|s| text[s.start.byte..s.end.byte].to_string())
+                    .collect::<Vec<_>>()
+            })
+        };
+        // A group that refers to itself: 0.16 panicked.
+        assert_eq!(
+            found("abab aab", r"(?:(\1|a)b){2}"),
+            Some(vec!["abab".to_string()])
+        );
+        // A lookbehind of any length: 0.16 refused the pattern.
+        assert_eq!(
+            found("aab ab b", r"(?<=a+)b"),
+            Some(vec!["b".to_string(), "b".to_string()])
+        );
+        // A flag set inside a group ends with the group: 0.16 let it
+        // reach the end of the pattern, and found XaBC too.
+        assert_eq!(
+            found("XaBC XaBc Xabc", r"X(a(?i)b)c"),
+            Some(vec!["XaBc".to_string(), "Xabc".to_string()])
+        );
+    }
+
+    /// A word edge no longer costs the engine its backtracking: a link
+    /// pattern is found in a long text, where 0.16 gave up and the bar
+    /// called the pattern invalid.
+    #[test]
+    fn a_word_edge_pattern_is_found_in_a_long_text() {
+        let text = "one two three https://example.com/a four\n".repeat(60_000);
+        let doc = crate::doc::load::text_document(&text);
+        let found = regex_matches(&doc, r"\bhttps?://\S+").expect("a valid pattern");
+        assert_eq!(found.len(), 60_000);
     }
 
     /// The exact search as it was written before it took the byte

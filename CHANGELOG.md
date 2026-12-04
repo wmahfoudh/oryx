@@ -13,7 +13,18 @@
 
 - A key in the editor now costs 14 to 21 ms of work at the pace of fast typing. Before, it cost 28 to 37 ms. Oryx now paints only the line you typed in, where it painted five screens, twice.
 
+#### Search
+
+- Regular expressions with a word boundary are now several times faster in a big file. On an 8 MB Markdown page, `\bthe\b` takes 55 ms and `\w+ing\b` 144 ms. Before, they took 230 ms and 962 ms.
+- A lookbehind can now have any length, as in `(?<=a+)b`. Before, it was an invalid pattern.
+
 ### Fixes
+
+#### Search
+
+- Oryx no longer crashes on a pattern where a group refers to itself, such as `(?:(\1|a)b){2}`. Before, it crashed as you typed the pattern.
+- A pattern such as `\bhttps?://\S+` is now found in an 8 MB file. Before, the search bar called it an invalid pattern there.
+- A flag set inside a group now ends with the group: `X(a(?i)b)c` no longer finds `XaBC`.
 
 #### Justified text
 

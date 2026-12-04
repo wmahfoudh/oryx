@@ -19,7 +19,7 @@ arboard = { version = "3", default-features = false, features = ["wayland-data-c
 base64 = "0.22"
 cosmic-text = "0.17.0"
 directories = "6"
-fancy-regex = "0.16.2"
+fancy-regex = "0.21.0"
 memchr = "2.8"
 html5ever = "0.39"
 markup5ever_rcdom = "0.39"

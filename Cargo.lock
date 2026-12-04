@@ -896,17 +896,6 @@ dependencies = [
 
 [[package]]
 name = "fancy-regex"
-version = "0.16.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "998b056554fbe42e03ae0e152895cd1a7e1002aec800fdc6635d20270260c46f"
-dependencies = [
- "bit-set",
- "regex-automata",
- "regex-syntax",
-]
-
-[[package]]
-name = "fancy-regex"
 version = "0.21.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f4c0c707940e9d2a4b631e00c38ca68e562893adadfb411ec81e4dad22e052f2"
@@ -2220,7 +2209,7 @@ dependencies = [
  "base64",
  "cosmic-text",
  "directories",
- "fancy-regex 0.16.2",
+ "fancy-regex",
  "html5ever",
  "ico",
  "image",
@@ -3461,7 +3450,7 @@ name = "syntect"
 version = "5.3.0"
 dependencies = [
  "bincode",
- "fancy-regex 0.21.0",
+ "fancy-regex",
  "flate2",
  "fnv",
  "once_cell",
