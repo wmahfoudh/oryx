@@ -357,6 +357,7 @@ pub fn run(
         mute_mouse_until: None,
         pinch_base: 1.0,
         band: None,
+        band_rows: Vec::new(),
         modifiers: ModifiersState::empty(),
         cursor: PhysicalPosition::new(0.0, 0.0),
         drag: None,
@@ -1533,6 +1534,11 @@ struct App {
     /// The reader zoom captured when a pinch began.
     pinch_base: f32,
     band: Option<BandCache>,
+    /// Rows of the band to paint again at the next frame: the lines an
+    /// edit or a recolor changed, where no row moved. The frame paints
+    /// them once the layout holds the band's rows again, which an edit
+    /// drops, and a band that cannot take them is dropped.
+    band_rows: Vec<std::ops::Range<DocY>>,
     modifiers: ModifiersState,
     cursor: PhysicalPosition<f64>,
     /// Pointer gesture on the app's own chrome, if any.
@@ -3282,6 +3288,14 @@ impl App {
                 // The model spliced; the layout follows in place, or a
                 // restart re-measures the already-correct model.
                 let lay = self.layout.as_mut().expect("settled layout");
+                // Where the edit's lines stood, read before the layout
+                // follows: the band keeps its place when they stand
+                // there still and no line came or went, since the
+                // numbers of the lines below would change.
+                let count = line_count(&self.document);
+                let same_lines = old_lines.len() == new_lines.len();
+                let stood = (lay.height, lay.code_rows(0, old_lines.clone(), count));
+                let edited = new_lines.clone();
                 let placed = layout::edit_code_lines(
                     lay,
                     &self.document,
@@ -3295,8 +3309,22 @@ impl App {
                 );
                 if placed {
                     // The next frame's window slide re-materializes the
-                    // band from the corrected table.
-                    self.band = None;
+                    // band's rows from the corrected table, and paints
+                    // the edit's rows into the band.
+                    let stand = lay.code_rows(0, edited, count);
+                    match stand {
+                        Some(rows)
+                            if same_lines
+                                && self.band.is_some()
+                                && stood == (lay.height, Some(rows.clone())) =>
+                        {
+                            self.band_rows.push(rows);
+                        }
+                        _ => {
+                            self.band = None;
+                            self.band_rows.clear();
+                        }
+                    }
                     self.pending_band_for = None;
                     self.pending_recolor.clear();
                     self.request_redraw();
@@ -7258,8 +7286,7 @@ impl App {
                     state.stale = true;
                 }
                 self.occurrences_moved();
-                self.band = None;
-                self.pending_band_for = None;
+                self.recolor_band(&patches);
             }
         }
         // Seeded jobs cloned the model before the fold; the reseed reads
@@ -7268,6 +7295,36 @@ impl App {
             pass.invalidate_pool();
         }
         self.request_redraw();
+    }
+
+    /// After a recolor, which moves no row: the band keeps its place,
+    /// and the rows of the recolored lines are painted into it at the
+    /// next frame. The band is dropped when a line has no rows to name,
+    /// and when the rows are taller than the view, where a whole paint
+    /// costs no more.
+    fn recolor_band(&mut self, patches: &[(usize, std::ops::Range<usize>)]) {
+        let lines_of = |block: usize| match self.document.blocks.get(block).map(|b| &b.kind) {
+            Some(BlockKind::CodeBlock { lines, .. }) => lines.len(),
+            _ => 0,
+        };
+        let rows: Option<Vec<std::ops::Range<DocY>>> = match (&self.band, &self.layout) {
+            (Some(_), Some(lay)) => patches
+                .iter()
+                .map(|(block, lines)| lay.code_rows(*block, lines.clone(), lines_of(*block)))
+                .collect(),
+            _ => None,
+        };
+        let limit = DocY::from(self.viewport_h());
+        match rows {
+            Some(rows) if rows.iter().map(|r| r.end - r.start).sum::<DocY>() <= limit => {
+                self.band_rows.extend(rows);
+            }
+            _ => {
+                self.band = None;
+                self.band_rows.clear();
+                self.pending_band_for = None;
+            }
+        }
     }
 
     fn request_redraw(&self) {
@@ -9685,6 +9742,29 @@ impl App {
         let thumb = self.thumb();
         let lay = self.layout.as_ref().expect("layout exists");
         let numbers = self.numbers_color();
+        // The rows an edit or a recolor changed are painted into the
+        // band, which then serves the frame as it stands. A band that
+        // cannot take them is dropped, and so is one whose rows the
+        // layout did not bring back: a live gesture fills the view alone.
+        if !self.band_rows.is_empty() {
+            let rows = std::mem::take(&mut self.band_rows);
+            let reach =
+                metrics::tallest_line(self.cfg.body_size, self.cfg.code_size, self.cfg.zoom);
+            let (document, theme) = (&self.document, &self.theme);
+            let (fonts, media) = (&mut self.fonts, &mut self.media);
+            let taken = !interactive
+                && self.band.as_mut().is_some_and(|band| {
+                    band.width == avail_px
+                        && band.height == size.height * 5
+                        && rows.into_iter().all(|rows| {
+                            band.patch(lay, document, theme, fonts, media, numbers, rows, reach)
+                        })
+                });
+            if !taken {
+                self.band = None;
+                self.pending_band_for = None;
+            }
+        }
         let band_usable = self.band.as_ref().is_some_and(|b| {
             b.width == avail_px
                 && b.height == size.height * 5

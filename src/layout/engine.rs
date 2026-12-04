@@ -1477,6 +1477,29 @@ impl LayoutDoc {
         self.code_seat_at(block, line, 0)
     }
 
+    /// The rows the lines `lines` of code block `block` take, from the
+    /// top of the first to the top of the line after the last, or to
+    /// the block's end when `lines` reaches the last of its `count`
+    /// lines. None before the pass places the block, for a block that
+    /// is not code, and for no line.
+    pub fn code_rows(
+        &self,
+        block: usize,
+        lines: Range<usize>,
+        count: usize,
+    ) -> Option<Range<DocY>> {
+        if lines.is_empty() || lines.start >= count {
+            return None;
+        }
+        let top = self.code_line_seat(block, lines.start)?.y;
+        let bottom = if lines.end < count {
+            self.code_line_seat(block, lines.end)?.y
+        } else {
+            self.block_span(block)?.end
+        };
+        Some(top..bottom.max(top))
+    }
+
     /// `code_line_seat` for a place inside a line: in a line longer
     /// than `LONG_LINE`, the first row of the piece holding byte `byte`
     /// of the line, the nearest row the table knows.
