@@ -173,7 +173,10 @@ fn blit_image(
     };
     let pw = pixmap.width() as i32;
     let ph = pixmap.height() as i32;
-    let (ox, oy) = (image.x as i32, (image.y - y_top) as i32);
+    // The floor, as in `blend_buffer`: an image that begins above the
+    // painted range is drawn on the same pixels as in a range painted
+    // from above it.
+    let (ox, oy) = (image.x as i32, (image.y - y_top).floor() as i32);
     let data = pixmap.data_mut();
     for sy in 0..th as i32 {
         let ty = oy + sy;
@@ -291,7 +294,11 @@ fn draw_run(
 }
 
 /// Blends a shaped buffer's glyphs onto the pixmap, the buffer's origin
-/// at (`origin_x`, `origin_y`), whole pixels taken by truncation.
+/// at (`origin_x`, `origin_y`). The whole pixel of the origin's height
+/// is its floor, not its truncation. A line that begins above the
+/// pixmap has an origin below zero: a truncation rounds it up, and the
+/// line is then drawn one pixel lower than in a pixmap painted from
+/// above it.
 pub(super) fn blend_buffer(
     pixmap: &mut Pixmap,
     fonts: &mut FontStore,
@@ -303,6 +310,7 @@ pub(super) fn blend_buffer(
     let width = pixmap.width() as i32;
     let height = pixmap.height() as i32;
     let data = pixmap.data_mut();
+    let whole_y = origin_y.floor() as i32;
     buffer.draw(
         &mut fonts.font_system,
         &mut fonts.swash,
@@ -315,7 +323,7 @@ pub(super) fn blend_buffer(
             for py in 0..h as i32 {
                 for px in 0..w as i32 {
                     let tx = origin_x as i32 + x + px;
-                    let ty = origin_y as i32 + y + py;
+                    let ty = whole_y + y + py;
                     if tx < 0 || ty < 0 || tx >= width || ty >= height {
                         continue;
                     }
@@ -546,6 +554,105 @@ mod tests {
             direct,
             cache.view(frame_offset(scroll), viewport),
             "the frame after a keystroke and the band frame after it paint the same pixels"
+        );
+    }
+
+    /// A line, a line number or an image that begins above the painted
+    /// range has a place below zero. It is drawn on the same pixels as
+    /// in a range painted from above it: a frame painted directly and
+    /// the band's frame after it show the same view.
+    #[test]
+    fn a_frame_painted_directly_equals_the_band_s_slice_at_each_zoom() {
+        use crate::paint::scroll::BandCache;
+        let theme = Theme::default_dark();
+        let mut fonts = FontStore::new();
+        let mut media = MediaCache::offline(PathBuf::from("."));
+        let code: String = (0..400)
+            .map(|i| format!("let value_{i} = {i}; // gÿ Ålpha\n"))
+            .collect();
+        let page: String = (0..60)
+            .map(|i| {
+                format!(
+                    "Paragraph {i} of the page, long enough to take two rows at this width \
+                     of the window.\n\n![picture](tests/fixtures/oryx-test.png)\n\n"
+                )
+            })
+            .collect();
+        let docs = [
+            ("a Rust file", load::code_document(Some("rust"), &code)),
+            ("a page with pictures", crate::doc::markdown::parse(page)),
+        ];
+        let (width, viewport) = (420u32, 180u32);
+        let gray = Rgba {
+            r: 128,
+            g: 128,
+            b: 128,
+            a: 255,
+        };
+        // The first frame that differs of each document, zoom and margin.
+        let mut apart: Vec<String> = Vec::new();
+        for (name, doc) in &docs {
+            for zoom in [1.0f32, 1.1, 1.25, 1.5, 2.0] {
+                let cfg = ViewConfig {
+                    zoom,
+                    ..ViewConfig::default()
+                };
+                let lay = layout(doc, &theme, &mut fonts, &mut media, &cfg, width as f32);
+                assert_eq!(
+                    lay.images.is_empty(),
+                    doc.code_file,
+                    "{name}: the page has its pictures"
+                );
+                for numbers in [None, Some(gray)] {
+                    for step in 0..24u32 {
+                        let scroll = DocY::from(2 * viewport) + 3.0 + 29.0 * DocY::from(step);
+                        assert!(
+                            scroll + DocY::from(3 * viewport) < lay.height,
+                            "{name}: a document too short for the test"
+                        );
+                        let direct = band_numbered(
+                            &lay,
+                            doc,
+                            &theme,
+                            &mut fonts,
+                            &mut media,
+                            &[],
+                            numbers,
+                            scroll,
+                            width,
+                            viewport,
+                        );
+                        let cache = BandCache::repaint(
+                            &lay,
+                            doc,
+                            &theme,
+                            &mut fonts,
+                            &mut media,
+                            &[],
+                            numbers,
+                            scroll,
+                            width,
+                            viewport,
+                        );
+                        let view = cache.view(scroll, viewport);
+                        let w = width as usize;
+                        let row = (0..viewport as usize)
+                            .find(|r| direct[r * w..(r + 1) * w] != view[r * w..(r + 1) * w]);
+                        if let Some(row) = row {
+                            apart.push(format!(
+                                "{name}, zoom {zoom}, numbers {}, scroll {scroll}: row {row}",
+                                numbers.is_some()
+                            ));
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            apart.is_empty(),
+            "a frame painted directly differs from the band's slice:\n{}",
+            apart.join("\n")
         );
     }
 

@@ -629,7 +629,7 @@ impl BandCache {
     /// false when the band cannot take it, and the band is then to be
     /// dropped: a band with rectangles over the document, one painted
     /// in part, a document whose height changed, a layout that holds
-    /// its window and cannot slide it, rows at the band's own top.
+    /// its window and cannot slide it.
     #[allow(clippy::too_many_arguments)]
     pub fn patch(
         &mut self,
@@ -659,17 +659,10 @@ impl BandCache {
             // The rows are outside the band.
             return true;
         }
-        // A line that begins above a painted range stands a pixel lower
-        // in it when its rows are not whole pixels: `draw_run` takes
-        // the whole pixels of a place by truncation. The first rows of
-        // a band that is not at the document's top can hold such a
-        // line, and a strip would give them another pixel. Rows that
-        // near to the top are left to a whole paint.
-        if self.y_top > 0.0 && first < self.y_top + reach {
-            return false;
-        }
         // Whole pixels from the band's own top, which is whole: the
-        // strip then stands on the pixels a whole paint gives its rows.
+        // strip is drawn on the pixels a whole paint gives its rows.
+        // That holds for a line the band's top cuts, since the painter
+        // takes the floor of a place.
         let top = (first - reach).max(0.0);
         let height = (last + reach - top) as u32;
         let strip = super::band_numbered(
@@ -1969,42 +1962,75 @@ mod tests {
             !plain.patch(&held, &doc, &theme, &mut fonts, &mut media, None, rows, 20.0),
             "a document that changed its height has moved rows"
         );
-        // Rows at the top of a band that begins inside the document.
-        let low = BandCache::repaint(
-            &lay,
-            &doc,
-            &theme,
-            &mut fonts,
-            &mut media,
-            &[],
-            None,
-            lay.height,
-            420,
-            100,
-        );
-        assert!(low.y_top > 0.0);
-        let mut low = low;
-        let top = low.y_top;
-        assert!(!low.patch(
-            &lay,
-            &doc,
-            &theme,
-            &mut fonts,
-            &mut media,
-            None,
-            top..top + 5.0,
-            20.0
-        ));
-        assert!(low.patch(
-            &lay,
-            &doc,
-            &theme,
-            &mut fonts,
-            &mut media,
-            None,
-            top + 60.0..top + 80.0,
-            20.0
-        ));
+    }
+
+    /// A line that the top of a band cuts, the band beginning inside
+    /// the document: its rows are painted again as any others, and the
+    /// band equals the band painted whole. The band's top is put above
+    /// the line, inside it and under it, at zooms where a row is not a
+    /// whole number of pixels. `fuzz_band_patch` does it at random.
+    #[test]
+    fn a_patch_at_the_band_s_top_equals_a_band_painted_whole() {
+        let lines = rust_lines(120);
+        let before = lines.join("\n") + "\n";
+        let theme = Theme::default_dark();
+        let mut fonts = FontStore::new();
+        let mut media = MediaCache::offline(PathBuf::from("."));
+        let mut compared = 0;
+        for (line, zoom, numbers) in [(22usize, 1.1f32, false), (23, 1.25, true), (27, 1.5, false)]
+        {
+            let mut edited = lines.clone();
+            edited[line] = match line % 5 {
+                2 => edited[line].replacen("comment", "cÉmment", 1),
+                3 => edited[line].replacen("Some", "None", 1),
+                _ => edited[line].replacen('}', ")", 1),
+            };
+            assert_ne!(edited[line], lines[line]);
+            let after = edited.join("\n") + "\n";
+            let cfg = ViewConfig {
+                zoom,
+                ..ViewConfig::default()
+            };
+            let doc = colored("rust", &before);
+            let lay = layout(&doc, &theme, &mut fonts, &mut media, &cfg, 420.0);
+            let rows = lay
+                .code_rows(0, line..line + 1, 120)
+                .expect("a placed line");
+            // The view is 100 pixels: the band begins two views above it.
+            let (first, last) = (rows.start.floor(), rows.end.floor());
+            let tops = [
+                first - 3.0,
+                first + 1.0,
+                ((first + last) / 2.0).floor(),
+                last - 1.0,
+                last + 2.0,
+            ];
+            for (index, top) in tops.into_iter().enumerate() {
+                let windowed = index % 2 == 0;
+                let Some(pairs) = patched_and_whole(
+                    "rust",
+                    &before,
+                    &after,
+                    line..line + 1,
+                    zoom,
+                    numbers,
+                    top + 200.0,
+                    (420, 100),
+                    windowed,
+                    &mut fonts,
+                ) else {
+                    panic!("line {line}, zoom {zoom}, the band's top at {top}: the patch was not taken");
+                };
+                for (step, (patched, whole)) in pairs.iter().enumerate() {
+                    assert!(
+                        patched == whole,
+                        "line {line}, zoom {zoom}, numbers {numbers}, the band's top at {top}, windowed {windowed}, step {step}: pixels differ"
+                    );
+                }
+                compared += 1;
+            }
+        }
+        assert_eq!(compared, 15, "each case compared");
     }
 
     #[test]

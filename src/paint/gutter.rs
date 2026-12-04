@@ -128,7 +128,8 @@ pub struct Strip {
 
 /// The strip of line `line` of code block `block`, None before the pass
 /// places the block. Its number lands on the pixels the band gave it:
-/// both paint from a whole-pixel top, so the truncation agrees.
+/// both paint from a whole-pixel top, and `blend_buffer` takes the
+/// floor of a place.
 pub fn strip(
     fonts: &mut FontStore,
     layout: &LayoutDoc,
@@ -165,7 +166,7 @@ pub fn strip(
     // lies below theirs, by more as the size grows.
     let middle = ink_rows(fonts, &mut digits).map_or(
         relative_y(seat.y, y) + seat.height / 2.0,
-        |(first, last)| origin_y.trunc() + (first + last + 1) as f32 / 2.0,
+        |(first, last)| origin_y.floor() + (first + last + 1) as f32 / 2.0,
     );
     let top = (middle - box_h / 2.0).clamp(0.0, height as f32 - box_h);
     let left = right - digits_w - pad;
