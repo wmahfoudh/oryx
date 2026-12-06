@@ -8526,3 +8526,243 @@ fn a_justified_line_of_one_direction_keeps_each_space_in_its_word_s_run() {
         }
     }
 }
+
+/// The frontier of a code file's colors.
+fn frontier(doc: &Document) -> usize {
+    match &doc.blocks[0].kind {
+        BlockKind::CodeBlock { exact, .. } => *exact,
+        _ => panic!("a code file is one code block"),
+    }
+}
+
+/// The worker in miniature: the sweep resumed from the frontier, each
+/// chunk folded into the model and its lines shaped again in the window,
+/// as a flush of the owed recolors does.
+fn sweep_and_recolor(
+    doc: &mut Document,
+    table: &mut oryx::style::seams::Table,
+    lay: &mut LayoutDoc,
+    cuts: &[usize],
+) {
+    let (lines, language) = match &doc.blocks[0].kind {
+        BlockKind::CodeBlock {
+            lines, language, ..
+        } => (lines.clone(), language.clone()),
+        _ => panic!("a code file is one code block"),
+    };
+    let resume = table.resume(frontier(doc), cuts);
+    let source = std::sync::Arc::clone(&doc.source);
+    let mut chunks = Vec::new();
+    highlight::spans_chunked(
+        &source,
+        &lines,
+        language.as_deref(),
+        4,
+        Duration::MAX,
+        Some(&resume),
+        || true,
+        |c| {
+            chunks.push(c);
+            true
+        },
+    );
+    let mut store = fonts();
+    for c in chunks {
+        let named = c.start_line..c.start_line + c.spans.len();
+        table.fold(
+            doc,
+            &Arrival {
+                block: 0,
+                start_line: c.start_line,
+                spans: c.spans,
+                seam: Some(c.seam),
+                converged: c.converged,
+                reach: c.reach,
+                speculative: false,
+                slow: c.slow,
+            },
+        );
+        recolor_code_lines(lay, doc, &theme(), &mut store, &cfg(), 0, named);
+    }
+    lay.index_more();
+}
+
+/// One key as the app applies it, its colors too: the model's splice,
+/// the key's walk, the layout's splice, the lines that the walk
+/// recolored above the key shaped again when the window was kept, then
+/// the window of the next frame. Answers the key's lines and what the
+/// layout did.
+fn key_with_colors(
+    doc: &mut Document,
+    table: &mut oryx::style::seams::Table,
+    lay: &mut LayoutDoc,
+    range: std::ops::Range<usize>,
+    text: &str,
+    viewport: f32,
+) -> (std::ops::Range<usize>, oryx::layout::KeySplice) {
+    let removed = doc.source[range.clone()].matches('\n').count();
+    let start_line = doc.source[..range.start].matches('\n').count();
+    assert_eq!(removed, 0, "a key inside one line");
+    let new_touched = start_line..start_line + text.matches('\n').count() + 1;
+    let mut current = doc.source.to_string();
+    current.replace_range(range.clone(), text);
+    let edit = range.start..range.start + text.len();
+    let exact0 = frontier(doc);
+    let (old_lines, new_lines) =
+        oryx::edit::splice_document(doc, &current, range, new_touched).expect("it splices");
+    let source = std::sync::Arc::clone(&doc.source);
+    let colors = {
+        let BlockKind::CodeBlock {
+            language,
+            lines,
+            highlights,
+            exact,
+        } = &mut doc.blocks[0].kind
+        else {
+            panic!("a code file is one code block")
+        };
+        table.on_key(
+            &source,
+            lines,
+            language.as_deref(),
+            highlights,
+            exact,
+            exact0,
+            &old_lines,
+            &new_lines,
+            Duration::MAX,
+            || true,
+        )
+    };
+    let mut store = fonts();
+    let spliced = oryx::layout::edit_code_lines(
+        lay,
+        doc,
+        &theme(),
+        &mut store,
+        &cfg(),
+        0,
+        old_lines,
+        new_lines.clone(),
+        edit,
+    );
+    assert_ne!(spliced, oryx::layout::KeySplice::Declined);
+    if spliced == oryx::layout::KeySplice::InPlace && !colors.above.is_empty() {
+        recolor_code_lines(lay, doc, &theme(), &mut store, &cfg(), 0, colors.above);
+    }
+    let mut media = MediaCache::offline(PathBuf::from("."));
+    window_to(
+        doc,
+        &theme(),
+        &mut store,
+        &mut media,
+        &cfg(),
+        lay,
+        None,
+        0.0,
+        viewport,
+        true,
+    );
+    lay.index_more();
+    (new_lines, spliced)
+}
+
+/// Two keys before the worker comes: the first opens a comment, the
+/// second is three lines lower. Its walk colors the lines between the
+/// two as the comment, and the window shows them so. No arrival names
+/// those lines: the worker resumes below the second key.
+#[test]
+fn the_window_after_two_keys_before_the_worker_is_a_fill() {
+    use oryx::layout::KeySplice::InPlace;
+    let source: String = (0..16)
+        .map(|i| format!("let value_{i} = compute({i});\n"))
+        .collect();
+    let path = std::env::temp_dir().join("oryx_two_keys_before_the_worker.rs");
+    std::fs::write(&path, &source).unwrap();
+    let mut doc = load::open(&path, None).unwrap().document;
+    std::fs::remove_file(&path).ok();
+    let mut table = oryx::style::seams::Table::default();
+    let (width, viewport) = (900.0, 600.0);
+    let mut lay = windowed(&doc, width, 0.0, viewport);
+    sweep_and_recolor(&mut doc, &mut table, &mut lay, &[0, 0]);
+    let fresh = windowed(&doc, width, 0.0, viewport);
+    assert_same_window(&lay, &doc, &fresh, &doc, "the file colored");
+    let at = doc.source.find("let value_3").unwrap();
+    let (_, spliced) = key_with_colors(&mut doc, &mut table, &mut lay, at..at, "/*", viewport);
+    assert_eq!(spliced, InPlace);
+    let fresh = windowed(&doc, width, 0.0, viewport);
+    assert_same_window(&lay, &doc, &fresh, &doc, "the comment opened");
+    let at = doc.source.find("let value_6").unwrap();
+    let (lines, spliced) = key_with_colors(&mut doc, &mut table, &mut lay, at..at, "x", viewport);
+    assert_eq!(spliced, InPlace);
+    let fresh = windowed(&doc, width, 0.0, viewport);
+    assert_same_window(&lay, &doc, &fresh, &doc, "a key three lines lower");
+    sweep_and_recolor(&mut doc, &mut table, &mut lay, &[lines.start, lines.end]);
+    let fresh = windowed(&doc, width, 0.0, viewport);
+    assert_same_window(&lay, &doc, &fresh, &doc, "the worker came");
+    assert_eq!(frontier(&doc), 16);
+}
+
+/// Random keys inside a line of a Rust file, some of which open or close
+/// a string or a comment, with the worker coming after a key or not:
+/// after each key and each sweep the window is what a fill makes of the
+/// model, colors included.
+#[test]
+#[ignore]
+fn fuzz_keys_and_their_colors_in_the_window() {
+    use proptest::prelude::*;
+    const LINES: [&str; 8] = [
+        "fn main() {",
+        "    let text = \"a string\";",
+        "",
+        "    // a note",
+        "    let value = compute(1); /* a block */",
+        "x",
+        "    call(value, text.len());",
+        "}",
+    ];
+    const TEXTS: [&str; 8] = ["x", " ", "\"", "/*", "*/", "//", "'a'", "r#\""];
+    let config = ProptestConfig {
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    };
+    let recolored_above = std::cell::Cell::new(0usize);
+    proptest!(config, |(
+        keys in prop::collection::vec((0usize..24, 0usize..60, 0usize..8, any::<bool>()), 1..10),
+    )| {
+        let source: String = (0..24).map(|i| format!("{}\n", LINES[i % 8])).collect();
+        let path = std::env::temp_dir().join(format!("{}_oryx_fuzz_keys_colors.rs", std::process::id()));
+        std::fs::write(&path, &source).unwrap();
+        let mut doc = load::open(&path, None).unwrap().document;
+        std::fs::remove_file(&path).ok();
+        let mut table = oryx::style::seams::Table::default();
+        let (width, viewport) = (900.0, 600.0);
+        let mut lay = windowed(&doc, width, 0.0, viewport);
+        sweep_and_recolor(&mut doc, &mut table, &mut lay, &[0, 0]);
+        for (step, (line, column, text, worker)) in keys.into_iter().enumerate() {
+            let start_of: Vec<usize> = std::iter::once(0)
+                .chain(doc.source.match_indices('\n').map(|(i, _)| i + 1))
+                .collect();
+            let length = start_of[line + 1] - 1 - start_of[line];
+            let at = start_of[line] + column % (length + 1);
+            let before = frontier(&doc);
+            let (lines, spliced) =
+                key_with_colors(&mut doc, &mut table, &mut lay, at..at, TEXTS[text], viewport);
+            if before < lines.start {
+                recolored_above.set(recolored_above.get() + 1);
+            }
+            let name = format!("step {step}, line {line}, byte {at}, {:?}, {spliced:?}", TEXTS[text]);
+            let fresh = windowed(&doc, width, 0.0, viewport);
+            assert_same_window(&lay, &doc, &fresh, &doc, &name);
+            if worker {
+                sweep_and_recolor(&mut doc, &mut table, &mut lay, &[lines.start, lines.end]);
+                let fresh = windowed(&doc, width, 0.0, viewport);
+                assert_same_window(&lay, &doc, &fresh, &doc, &format!("{name}, then the worker"));
+            }
+        }
+    });
+    assert!(
+        recolored_above.get() > 0,
+        "no key was typed below the frontier"
+    );
+}

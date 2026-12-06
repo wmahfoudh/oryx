@@ -30,6 +30,17 @@ pub struct Table {
     slow: Vec<usize>,
 }
 
+/// What the coloring of a key leaves to others.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyColors {
+    /// Whether the lines below are owed a re-coloring by the worker.
+    pub owed: bool,
+    /// The lines above the key whose colors the walk changed, from the
+    /// first of them to the last, empty when it changed none. No arrival
+    /// names them, and the layout shaped them with the colors of before.
+    pub above: Range<usize>,
+}
+
 impl Table {
     pub fn seams(&self) -> &[Filed] {
         &self.seams
@@ -203,8 +214,8 @@ impl Table {
     /// filed chained only when it equals the state stored there before
     /// the edit and that seam was chained. The lines the walk found slow
     /// are marked. The frontier follows (`frontier_after_key`). A block
-    /// with no grammar is shifted and nothing else. Answers whether the
-    /// lines below are owed a re-coloring by the worker.
+    /// with no grammar is shifted and nothing else. Answers what the key
+    /// leaves to others (`KeyColors`).
     #[allow(clippy::too_many_arguments)]
     pub fn on_key(
         &mut self,
@@ -218,7 +229,7 @@ impl Table {
         new: &Range<usize>,
         budget: Duration,
         alive: impl FnMut() -> bool,
-    ) -> bool {
+    ) -> KeyColors {
         let end_before = self.at(old.end).map(|i| self.seams[i].clone());
         self.shift(old, new);
         if language.is_none() {
@@ -227,7 +238,10 @@ impl Table {
                 lines.len(),
                 "a block with no grammar keeps its frontier at its line count"
             );
-            return false;
+            return KeyColors {
+                owed: false,
+                above: new.start..new.start,
+            };
         }
         let (start, seam) = self.start_at(*exact);
         let walked = walk(
@@ -236,8 +250,13 @@ impl Table {
         if highlights.len() < walked.reached {
             highlights.resize(walked.reached, Vec::new());
         }
+        let mut above = new.start..new.start;
         for (offset, spans) in walked.spans.into_iter().enumerate() {
-            highlights[start + offset] = spans;
+            let line = start + offset;
+            if line < new.start && highlights[line] != spans {
+                above = above.start.min(line)..line + 1;
+            }
+            highlights[line] = spans;
         }
         self.drop_within(start..walked.reached);
         self.chain(start);
@@ -255,7 +274,10 @@ impl Table {
         }
         *exact = frontier_after_key(exact0, old, new, walked.reached, end_matched);
         self.check(*exact, highlights.len(), lines.len());
-        *exact < lines.len()
+        KeyColors {
+            owed: *exact < lines.len(),
+            above,
+        }
     }
 
     /// Folds an arrival into its block. A chunk of the exact sweep
@@ -506,6 +528,18 @@ mod tests {
         insert: &str,
         alive: impl FnMut() -> bool,
     ) -> bool {
+        key_colors(doc, table, pos, del, insert, alive).owed
+    }
+
+    /// `key`, with all that the coloring of the key answers.
+    fn key_colors(
+        doc: &mut Document,
+        table: &mut Table,
+        pos: usize,
+        del: usize,
+        insert: &str,
+        alive: impl FnMut() -> bool,
+    ) -> KeyColors {
         let exact0 = parts(doc).3;
         let mut ledger = Ledger::new(Arc::clone(&doc.source), Vec::new());
         let touched = ledger.edit(pos..pos + del, insert);
@@ -616,6 +650,57 @@ mod tests {
         let pos = offset_of(&doc, 42);
         assert!(key(&mut doc, &mut table, pos, 0, "y", || true));
         settle(&mut doc, &mut table, 10, "three keys in one batch");
+    }
+
+    /// A key's walk starts at the seam before the frontier. The lines it
+    /// colors above the key are named when their colors changed: after a
+    /// key that opened a comment and before the worker came, a second key
+    /// lower down turns the lines between the two into the comment. The
+    /// same lines written again with the colors they had are not named.
+    #[test]
+    fn a_key_names_the_lines_above_it_that_its_walk_recolored() {
+        let mut doc = rust_doc(&let_lines(40));
+        let mut table = Table::default();
+        sweep(&mut doc, &mut table, 10, None, None);
+        let pos = offset_of(&doc, 13);
+        let first = key_colors(&mut doc, &mut table, pos, 0, "/*", || true);
+        assert_eq!(
+            first,
+            KeyColors {
+                owed: true,
+                above: 13..13
+            },
+            "the walk from line 10 wrote lines 10 to 12 as they were"
+        );
+        let pos = offset_of(&doc, 17);
+        let second = key_colors(&mut doc, &mut table, pos, 0, "x", || true);
+        assert_eq!(
+            second,
+            KeyColors {
+                owed: true,
+                above: 14..17
+            },
+            "lines 14 to 16 are in the comment now"
+        );
+        let want = full(&doc);
+        let (_, _, highlights, _) = parts(&doc);
+        assert_eq!(highlights[14..18], want[14..18]);
+        // A walk cut before the key's line names what it reached.
+        let mut doc = rust_doc(&let_lines(40));
+        let mut table = Table::default();
+        sweep(&mut doc, &mut table, 10, None, None);
+        let pos = offset_of(&doc, 13);
+        key_colors(&mut doc, &mut table, pos, 0, "/*", || true);
+        let pos = offset_of(&doc, 17);
+        let mut left = 2;
+        let cut = key_colors(&mut doc, &mut table, pos, 0, "x", move || {
+            left -= 1;
+            left >= 0
+        });
+        assert!(
+            cut.above.start == 14 && cut.above.end < 17,
+            "the walk stopped before line 17: {cut:?}"
+        );
     }
 
     /// Claim 23: a block with no grammar is shifted and nothing else.

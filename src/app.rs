@@ -953,6 +953,50 @@ fn line_count(doc: &Document) -> usize {
     }
 }
 
+/// The lines that a key leaves on screen with colors older than the
+/// model's, beside its own lines.
+#[derive(Debug, PartialEq)]
+struct StaleAfterKey {
+    /// Shaped again in the window at the next flush.
+    owed: Vec<(usize, std::ops::Range<usize>)>,
+    /// Their rows are painted again in a band that is kept.
+    band: Vec<(usize, std::ops::Range<usize>)>,
+    /// Whether the flush is made at the key.
+    flush: bool,
+}
+
+/// What a key that the layout took leaves to repaint beside its own
+/// lines: the recolors still `owed`, and the lines `above` the key
+/// that its walk recolored. A window kept still has their old runs:
+/// they are owed, and when the key itself recolored some the flush is
+/// made at once, since no arrival will name them. A window cleared is
+/// filled again from the model, so they are owed nothing there, and
+/// only a band that is kept has their old pixels.
+fn stale_after_key(
+    window_kept: bool,
+    owed: Vec<(usize, std::ops::Range<usize>)>,
+    above: std::ops::Range<usize>,
+) -> StaleAfterKey {
+    let walked = !above.is_empty();
+    let mut lines = owed;
+    if walked {
+        lines.push((0, above));
+    }
+    if window_kept {
+        StaleAfterKey {
+            owed: lines,
+            band: Vec::new(),
+            flush: walked,
+        }
+    } else {
+        StaleAfterKey {
+            owed: Vec::new(),
+            band: lines,
+            flush: false,
+        }
+    }
+}
+
 /// Whether the first chunk of a resumed sweep has landed: an exact
 /// chunk whose rows reach the end of the key's lines. The chunks above
 /// it, from a walk that fell short, and a caret seam landing first do
@@ -3284,7 +3328,7 @@ impl App {
         let owed = match spliced {
             Some((old_lines, new_lines)) => {
                 self.key_lines = new_lines.clone();
-                let owed = self.color_on_key(exact0, &old_lines, &new_lines);
+                let colors = self.color_on_key(exact0, &old_lines, &new_lines);
                 // The model spliced; the layout follows in place, or a
                 // restart re-measures the already-correct model.
                 let lay = self.layout.as_mut().expect("settled layout");
@@ -3327,18 +3371,23 @@ impl App {
                         }
                     }
                     self.pending_band_for = None;
-                    // A window filled again takes each line's colors
-                    // from the model, the owed ones too. A window kept
-                    // has the edit's lines alone shaped again: the
-                    // recolors still owed stay owed.
-                    if placed == layout::KeySplice::Cleared {
-                        self.pending_recolor.clear();
+                    let stale = stale_after_key(
+                        placed == layout::KeySplice::InPlace,
+                        std::mem::take(&mut self.pending_recolor),
+                        colors.above.clone(),
+                    );
+                    self.pending_recolor = stale.owed;
+                    if self.band.is_some() && !stale.band.is_empty() {
+                        self.recolor_band(&stale.band);
+                    }
+                    if stale.flush {
+                        self.flush_recolor();
                     }
                     self.request_redraw();
                 } else {
                     self.restart_layout();
                 }
-                owed
+                colors.owed
             }
             None => {
                 let old_len = line_count(&self.document);
@@ -4483,7 +4532,7 @@ impl App {
         exact0: usize,
         old: &std::ops::Range<usize>,
         new: &std::ops::Range<usize>,
-    ) -> bool {
+    ) -> oryx::style::seams::KeyColors {
         let source = Arc::clone(&self.document.source);
         let Some(BlockKind::CodeBlock {
             language,
@@ -4492,7 +4541,10 @@ impl App {
             exact,
         }) = self.document.blocks.first_mut().map(|b| &mut b.kind)
         else {
-            return false;
+            return oryx::style::seams::KeyColors {
+                owed: false,
+                above: new.start..new.start,
+            };
         };
         self.seams.entry(0).or_default().on_key(
             &source,
@@ -11134,6 +11186,61 @@ mod tests {
         assert!(
             first_flush_due(&[arrival(601, 50, false)], &key),
             "a chunk from the key's end"
+        );
+    }
+
+    /// After a key, the lines whose colors on screen are older than the
+    /// model's reach the layout or the band, whichever still has them.
+    /// The readers of Phase 42 found two ways they were lost: the lines
+    /// a key's walk recolored above it, and the recolors still owed at
+    /// a key that cleared the window and kept the band.
+    #[test]
+    fn a_key_leaves_no_line_with_colors_older_than_the_model_s() {
+        use super::{stale_after_key, StaleAfterKey};
+        let nothing = || StaleAfterKey {
+            owed: Vec::new(),
+            band: Vec::new(),
+            flush: false,
+        };
+        for window_kept in [true, false] {
+            assert_eq!(
+                stale_after_key(window_kept, Vec::new(), 7..7),
+                nothing(),
+                "a key alone"
+            );
+        }
+        assert_eq!(
+            stale_after_key(true, vec![(0, 40..60)], 7..7),
+            StaleAfterKey {
+                owed: vec![(0, 40..60)],
+                ..nothing()
+            },
+            "a window kept: the owed lines stay owed, for the wave"
+        );
+        assert_eq!(
+            stale_after_key(true, vec![(0, 40..60)], 4..7),
+            StaleAfterKey {
+                owed: vec![(0, 40..60), (0, 4..7)],
+                band: Vec::new(),
+                flush: true,
+            },
+            "a window kept: the lines the key recolored are shaped at once"
+        );
+        assert_eq!(
+            stale_after_key(false, vec![(0, 40..60)], 7..7),
+            StaleAfterKey {
+                band: vec![(0, 40..60)],
+                ..nothing()
+            },
+            "a window cleared: the owed lines are painted again in the band"
+        );
+        assert_eq!(
+            stale_after_key(false, Vec::new(), 4..7),
+            StaleAfterKey {
+                band: vec![(0, 4..7)],
+                ..nothing()
+            },
+            "a window cleared: so are the lines the key recolored"
         );
     }
 
