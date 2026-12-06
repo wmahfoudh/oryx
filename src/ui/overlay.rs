@@ -106,11 +106,13 @@ impl PanelDrag {
 
     /// The panel's top-left from its centred seat and the accumulated
     /// offset, clamped so a dragged panel always keeps a grabbable
-    /// edge on screen.
+    /// edge on screen. A window under 80 px wide or under 36 px high
+    /// has its low bound above its high one, which `clamp` refuses
+    /// with a panic: the low bound holds the panel there.
     pub fn place(&self, center: (f32, f32), panel_w: f32, w: f32, h: f32) -> (f32, f32) {
         (
-            (center.0 + self.offset.0).clamp(60.0 - panel_w, w - 60.0),
-            (center.1 + self.offset.1).clamp(-8.0, h - HEADER_H),
+            (center.0 + self.offset.0).min(w - 60.0).max(60.0 - panel_w),
+            (center.1 + self.offset.1).min(h - HEADER_H).max(-8.0),
         )
     }
 }
@@ -301,6 +303,71 @@ mod tests {
         assert_eq!(guide(c), Rgba { a: 45, ..c });
         assert_eq!(soft(c), Rgba { a: 178, ..c });
         assert_eq!(dim(c), Rgba { a: 140, ..c });
+    }
+
+    fn dragged(offset: (f32, f32)) -> PanelDrag {
+        PanelDrag {
+            offset,
+            ..PanelDrag::default()
+        }
+    }
+
+    fn centered(panel: (f32, f32), w: f32, h: f32) -> (f32, f32) {
+        (((w - panel.0) / 2.0).floor(), ((h - panel.1) / 2.0).floor())
+    }
+
+    const OFFSETS: [(f32, f32); 4] = [
+        (0.0, 0.0),
+        (-5000.0, -5000.0),
+        (5000.0, 5000.0),
+        (37.0, -12.0),
+    ];
+
+    /// In a window with room for them, the two bounds of each axis
+    /// hold a dragged panel: 60 px of it stay in the window on each
+    /// side, and its header stays in reach.
+    #[test]
+    fn a_dragged_panel_keeps_a_part_in_the_window() {
+        for w in [80.0_f32, 120.0, 400.0, 1000.0, 2560.0] {
+            for h in [36.0, 44.0, 200.0, 600.0, 1440.0] {
+                for panel_w in [420.0_f32.min(w - 40.0), 420.0, 660.0] {
+                    let center = centered((panel_w, 476.0), w, h);
+                    for offset in OFFSETS {
+                        let (x, y) = dragged(offset).place(center, panel_w, w, h);
+                        let held = (
+                            (center.0 + offset.0).clamp(60.0 - panel_w, w - 60.0),
+                            (center.1 + offset.1).clamp(-8.0, h - HEADER_H),
+                        );
+                        assert_eq!((x, y), held, "{w} by {h}, a panel {panel_w} wide");
+                    }
+                }
+            }
+        }
+    }
+
+    /// A window too small for the two bounds of an axis still gets a
+    /// place for the panel, where the low bound holds it: `clamp`
+    /// refuses a low bound above the high one, and Oryx crashed when a
+    /// dialog opened in a window under 80 px wide or under 36 px high.
+    #[test]
+    fn a_panel_has_a_place_in_a_window_too_small_for_its_bounds() {
+        for w in [0.0_f32, 1.0, 5.0, 20.0, 40.0, 70.0, 79.0, 300.0] {
+            for h in [0.0_f32, 1.0, 10.0, 30.0, 35.0, 300.0] {
+                for panel_w in [420.0_f32.min(w - 40.0), 400.0, 420.0, 660.0] {
+                    let center = centered((panel_w, 476.0), w, h);
+                    for offset in OFFSETS {
+                        let (x, y) = dragged(offset).place(center, panel_w, w, h);
+                        let at = format!("{w} by {h}, a panel {panel_w} wide, {offset:?}");
+                        assert!(x.is_finite() && y.is_finite(), "{at}");
+                        assert!(x >= 60.0 - panel_w, "{at}: x {x}");
+                        assert!(y >= -8.0, "{at}: y {y}");
+                        if h < 36.0 {
+                            assert_eq!(y, -8.0, "{at}");
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // Distinct roles pass through; colliding roles soften toward the

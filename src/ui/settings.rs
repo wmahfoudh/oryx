@@ -1654,7 +1654,7 @@ mod tests {
                 1 => (0.0f32..1.0, 0.0f32..1.0).prop_map(|(x, y)| Step::Drag(x, y)),
                 1 => Just(Step::Release),
                 1 => (-5.0f32..5.0).prop_map(Step::Wheel),
-                1 => (200.0f32..1400.0, 150.0f32..900.0).prop_map(|(w, h)| Step::Resize(w, h)),
+                1 => (0.0f32..1400.0, 0.0f32..900.0).prop_map(|(w, h)| Step::Resize(w, h)),
             ]
         }
 
