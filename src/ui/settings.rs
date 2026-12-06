@@ -1,7 +1,7 @@
-//! Settings overlay: body and code font families and sizes, the on/off
-//! rows and the autosave pause, applied live and persisted by the app.
-//! Zoom stepping helpers live here too; zoom is session state and never
-//! saved.
+//! Settings overlay: the rows of the settings in tabs, the body and
+//! code font families and sizes, the on/off rows and the autosave
+//! pause, applied live and persisted by the app. Zoom stepping helpers
+//! live here too; zoom is session state and never saved.
 
 use winit::keyboard::{Key, NamedKey};
 
@@ -15,7 +15,19 @@ const ROW_H: f32 = 40.0;
 const LIST_ROW_H: f32 = 28.0;
 const PAD: f32 = 14.0;
 const HEADER_H: f32 = 44.0;
+/// The row of tabs, under the header.
+const TABS_H: f32 = 36.0;
+/// The line under the font list.
 const FOOTER_H: f32 = 30.0;
+/// The two lines under the rows: what the selected row applies to,
+/// then the keys of that row.
+const LINES_H: f32 = 48.0;
+/// The size of the lines under the rows and under the font list.
+const LINE_TEXT: f32 = 12.0;
+const TAB_TEXT: f32 = 14.0;
+/// The room between the labels of two tabs. A click on a tab counts
+/// from half of it before the label to half of it after.
+const TAB_GAP: f32 = 22.0;
 
 // The list's rows are drawn whole and the panel's own color is painted
 // back over what reaches past the list; the bands above and below the
@@ -27,33 +39,137 @@ const PANEL_W: f32 = 420.0;
 const VALUE_COLUMN: f32 = 0.46;
 const RADIUS: f32 = 8.0;
 
-const ROWS: [&str; 10] = [
-    "Body font",
-    "Code font",
-    "Body size",
-    "Code size",
-    "Interface scale",
-    "Line numbers",
-    "Word count",
-    "Input method",
-    "Save on focus loss",
-    "Save after a pause",
-];
+/// A tab of the dialog, named by where its rows apply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    General,
+    Reader,
+    Editor,
+}
 
-/// The on/off rows' places in `ROWS`.
-const LINE_NUMBERS_ROW: usize = 5;
-const WORD_COUNT_ROW: usize = 6;
-const INPUT_METHOD_ROW: usize = 7;
-const SAVE_FOCUS_ROW: usize = 8;
-/// The pause row steps through `autosave::PAUSES`.
-const SAVE_PAUSE_ROW: usize = 9;
+/// The tabs, in the order of the dialog.
+const TABS: [Tab; 3] = [Tab::General, Tab::Reader, Tab::Editor];
 
-/// The line under the rows: the keys, or what the selected row is for.
-fn hint(row: usize) -> &'static str {
-    match row {
-        INPUT_METHOD_ROW => "to type Chinese, Japanese or Korean",
-        _ => "enter: change font \u{00B7} \u{2190}/\u{2192}: adjust \u{00B7} esc: close",
+/// A row of the dialog: one setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Row {
+    BodyFont,
+    CodeFont,
+    BodySize,
+    CodeSize,
+    InterfaceScale,
+    LineNumbers,
+    WordCount,
+    InputMethod,
+    SaveOnFocusLoss,
+    SaveAfterPause,
+}
+
+impl Tab {
+    fn label(self) -> &'static str {
+        match self {
+            Tab::General => "General",
+            Tab::Reader => "Reader",
+            Tab::Editor => "Editor",
+        }
     }
+
+    /// The rows of the tab, in the order of the dialog. A row is in
+    /// one tab. A tab with no row is not shown.
+    fn rows(self) -> &'static [Row] {
+        match self {
+            Tab::General => &[
+                Row::BodyFont,
+                Row::CodeFont,
+                Row::BodySize,
+                Row::CodeSize,
+                Row::InterfaceScale,
+                Row::LineNumbers,
+                Row::WordCount,
+                Row::InputMethod,
+            ],
+            Tab::Reader => &[],
+            Tab::Editor => &[Row::SaveOnFocusLoss, Row::SaveAfterPause],
+        }
+    }
+}
+
+impl Row {
+    fn label(self) -> &'static str {
+        match self {
+            Row::BodyFont => "Body font",
+            Row::CodeFont => "Code font",
+            Row::BodySize => "Body size",
+            Row::CodeSize => "Code size",
+            Row::InterfaceScale => "Interface scale",
+            Row::LineNumbers => "Line numbers",
+            Row::WordCount => "Word count",
+            Row::InputMethod => "Input method",
+            Row::SaveOnFocusLoss => "Save on focus loss",
+            Row::SaveAfterPause => "Save after a pause",
+        }
+    }
+
+    /// The first line under the rows: what the row applies to, or what
+    /// it is for.
+    fn applies_to(self) -> &'static str {
+        match self {
+            Row::BodyFont | Row::BodySize => "markdown pages, books and text files",
+            Row::CodeFont | Row::CodeSize => "code files, code in a page and the markdown editor",
+            Row::InterfaceScale => "the page, the sidebar and the dialogs",
+            Row::LineNumbers => "code files, text files and the markdown editor",
+            Row::WordCount => "words, characters and lines in the bottom right corner",
+            Row::InputMethod => "to type Chinese, Japanese or Korean",
+            Row::SaveOnFocusLoss => "saves the file when you switch to another window",
+            Row::SaveAfterPause => "saves the file once you stop typing",
+        }
+    }
+
+    /// Whether the row chooses a font family, from a list that Enter
+    /// opens.
+    fn is_font(self) -> bool {
+        matches!(self, Row::BodyFont | Row::CodeFont)
+    }
+
+    /// The second line under the rows: the keys that act on the row.
+    fn keys(self) -> &'static str {
+        if self.is_font() {
+            "enter: change font \u{00B7} tab: next tab \u{00B7} esc: close"
+        } else {
+            "\u{2190}/\u{2192}: adjust \u{00B7} tab: next tab \u{00B7} esc: close"
+        }
+    }
+}
+
+/// The tabs that have a row, in the order of the dialog.
+fn shown_tabs() -> Vec<Tab> {
+    TABS.into_iter()
+        .filter(|tab| !tab.rows().is_empty())
+        .collect()
+}
+
+/// The most rows a tab has.
+fn most_rows() -> usize {
+    TABS.iter().map(|tab| tab.rows().len()).max().unwrap_or(0)
+}
+
+/// The height of the panel while it shows the rows: sized for the tab
+/// with the most rows, so that the panel is the same on each tab.
+fn rows_panel_h() -> f32 {
+    HEADER_H + TABS_H + PAD + most_rows() as f32 * ROW_H + PAD + LINES_H
+}
+
+/// Where the label of each shown tab starts and ends, from the left
+/// edge of the first one. `widths` has each label's width in bold, the
+/// widest it gets, so that no label moves when another tab is selected.
+fn tab_spans(left: f32, widths: &[f32]) -> [(f32, f32); TABS.len()] {
+    let mut spans = [(0.0, 0.0); TABS.len()];
+    let mut x = left;
+    for (span, width) in spans.iter_mut().zip(widths) {
+        *span = (x, x + width);
+        x += width + TAB_GAP;
+    }
+    spans
 }
 
 /// Font size bounds for both families.
@@ -96,15 +212,26 @@ pub fn ui_scale_label(scale: f32) -> String {
 
 /// Family list open for one of the two font rows.
 struct Pick {
-    row: usize,
+    row: Row,
     selected: usize,
     scroll: f32,
+}
+
+/// What a row shows beside its label.
+enum Shown<'a> {
+    /// A font family, drawn in its own face.
+    Family(&'a str),
+    /// A value between two arrows.
+    Stepped(String),
 }
 
 #[derive(Default, Clone, Copy)]
 struct Geometry {
     panel: (f32, f32, f32, f32),
     center: (f32, f32),
+    tabs_top: f32,
+    /// The label of each shown tab, in the order of `Settings::tabs`.
+    tab_spans: [(f32, f32); TABS.len()],
     rows_top: f32,
     value_x: f32,
     list_top: f32,
@@ -123,6 +250,10 @@ pub struct Settings {
     input_method: bool,
     save_on_focus_loss: bool,
     save_after_pause: u32,
+    /// The tabs the dialog shows: those that have a row.
+    tabs: Vec<Tab>,
+    tab: Tab,
+    /// The selected row's place among the rows of `tab`.
     row: usize,
     pick: Option<Pick>,
     drag: PanelDrag,
@@ -157,6 +288,8 @@ impl Settings {
             save_on_focus_loss,
             save_after_pause,
         } = values;
+        let tabs = shown_tabs();
+        let tab = tabs.first().copied().unwrap_or(Tab::General);
         Settings {
             families,
             body_family,
@@ -169,10 +302,78 @@ impl Settings {
             input_method,
             save_on_focus_loss,
             save_after_pause,
+            tabs,
+            tab,
             row: 0,
             pick: None,
             drag: PanelDrag::default(),
             geometry: Geometry::default(),
+        }
+    }
+
+    /// The selected row. None on a tab with no row.
+    fn current(&self) -> Option<Row> {
+        self.tab.rows().get(self.row).copied()
+    }
+
+    /// Opens a tab on its first row. The tab that is open stays as it
+    /// is.
+    fn select_tab(&mut self, tab: Tab) {
+        debug_assert!(self.tabs.contains(&tab), "{tab:?} is not shown");
+        if tab != self.tab {
+            self.tab = tab;
+            self.row = 0;
+        }
+    }
+
+    /// Goes `by` tabs forward among the shown ones, backward when
+    /// negative, and around at each end.
+    fn step_tab(&mut self, by: isize) {
+        let count = self.tabs.len() as isize;
+        if count == 0 {
+            return;
+        }
+        let at = self.tabs.iter().position(|tab| *tab == self.tab);
+        let next = (at.unwrap_or(0) as isize + by).rem_euclid(count) as usize;
+        self.select_tab(self.tabs[next]);
+    }
+
+    /// The tab whose label a point of the row of tabs is on.
+    fn tab_at(&self, x: f32, y: f32) -> Option<Tab> {
+        let top = self.geometry.tabs_top;
+        if !(top..top + TABS_H).contains(&y) {
+            return None;
+        }
+        let half = TAB_GAP / 2.0;
+        self.tabs
+            .iter()
+            .zip(self.geometry.tab_spans)
+            .find(|(_, (x0, x1))| x1 > x0 && (x0 - half..x1 + half).contains(&x))
+            .map(|(tab, _)| *tab)
+    }
+
+    /// The family a font row holds. None for a row that is not one.
+    fn family(&self, row: Row) -> Option<&String> {
+        match row {
+            Row::BodyFont => Some(&self.body_family),
+            Row::CodeFont => Some(&self.code_family),
+            _ => None,
+        }
+    }
+
+    fn shown(&self, row: Row) -> Shown<'_> {
+        let on_off = |on: bool| Shown::Stepped(if on { "on" } else { "off" }.to_string());
+        match row {
+            Row::BodyFont => Shown::Family(&self.body_family),
+            Row::CodeFont => Shown::Family(&self.code_family),
+            Row::BodySize => Shown::Stepped(format!("{}", self.body_size as i32)),
+            Row::CodeSize => Shown::Stepped(format!("{}", self.code_size as i32)),
+            Row::InterfaceScale => Shown::Stepped(format!("{}%", ui_scale_label(self.ui_scale))),
+            Row::LineNumbers => on_off(self.line_numbers),
+            Row::WordCount => on_off(self.word_count),
+            Row::InputMethod => on_off(self.input_method),
+            Row::SaveOnFocusLoss => on_off(self.save_on_focus_loss),
+            Row::SaveAfterPause => Shown::Stepped(autosave::pause_label(self.save_after_pause)),
         }
     }
 
@@ -186,15 +387,18 @@ impl Settings {
         })
     }
 
+    /// Opens the list of families on the selected row, when it is a
+    /// font row.
     fn open_pick(&mut self) {
-        let current = if self.row == 0 {
-            &self.body_family
-        } else {
-            &self.code_family
+        let Some(row) = self.current() else {
+            return;
+        };
+        let Some(current) = self.family(row) else {
+            return;
         };
         let selected = self.families.iter().position(|f| f == current).unwrap_or(0);
         self.pick = Some(Pick {
-            row: self.row,
+            row,
             selected,
             scroll: selected as f32 * LIST_ROW_H,
         });
@@ -208,10 +412,10 @@ impl Settings {
         let Some(family) = self.families.get(index) else {
             return OverlayResult::Open;
         };
-        if pick.row == 0 {
-            self.body_family = family.clone();
-        } else {
-            self.code_family = family.clone();
+        match pick.row {
+            Row::BodyFont => self.body_family = family.clone(),
+            Row::CodeFont => self.code_family = family.clone(),
+            _ => return OverlayResult::Open,
         }
         self.view_change()
     }
@@ -219,45 +423,50 @@ impl Settings {
     /// An on/off row answers either arrow, Space and Enter the same
     /// way: it flips. None for a row that is not one.
     fn flip(&mut self) -> Option<OverlayResult> {
-        match self.row {
-            LINE_NUMBERS_ROW => {
+        let action = match self.current()? {
+            Row::LineNumbers => {
                 self.line_numbers = !self.line_numbers;
-                Some(OverlayResult::Apply(Action::SetLineNumbers(
-                    self.line_numbers,
-                )))
+                Action::SetLineNumbers(self.line_numbers)
             }
-            WORD_COUNT_ROW => {
+            Row::WordCount => {
                 self.word_count = !self.word_count;
-                Some(OverlayResult::Apply(Action::SetWordCount(self.word_count)))
+                Action::SetWordCount(self.word_count)
             }
-            INPUT_METHOD_ROW => {
+            Row::InputMethod => {
                 self.input_method = !self.input_method;
-                Some(OverlayResult::Apply(Action::SetInputMethod(
-                    self.input_method,
-                )))
+                Action::SetInputMethod(self.input_method)
             }
-            SAVE_FOCUS_ROW => {
+            Row::SaveOnFocusLoss => {
                 self.save_on_focus_loss = !self.save_on_focus_loss;
-                Some(OverlayResult::Apply(Action::SetSaveOnFocusLoss(
-                    self.save_on_focus_loss,
-                )))
+                Action::SetSaveOnFocusLoss(self.save_on_focus_loss)
             }
-            _ => None,
-        }
+            Row::BodyFont
+            | Row::CodeFont
+            | Row::BodySize
+            | Row::CodeSize
+            | Row::InterfaceScale
+            | Row::SaveAfterPause => return None,
+        };
+        Some(OverlayResult::Apply(action))
     }
 
     fn step_row(&mut self, delta: f32) -> OverlayResult {
         if let Some(flipped) = self.flip() {
             return flipped;
         }
-        if self.row == SAVE_PAUSE_ROW {
-            self.save_after_pause = autosave::step_pause(self.save_after_pause, delta as i32);
-            return OverlayResult::Apply(Action::SetSaveAfterPause(self.save_after_pause));
-        }
-        match self.row {
-            2 => self.body_size = step_size(self.body_size, delta),
-            3 => self.code_size = step_size(self.code_size, delta),
-            4 => self.ui_scale = step_ui_scale(self.ui_scale, delta * UI_SCALE_STEP),
+        match self.current() {
+            Some(Row::BodySize) => self.body_size = step_size(self.body_size, delta),
+            Some(Row::CodeSize) => self.code_size = step_size(self.code_size, delta),
+            Some(Row::InterfaceScale) => {
+                self.ui_scale = step_ui_scale(self.ui_scale, delta * UI_SCALE_STEP);
+            }
+            // The pause row steps through `autosave::PAUSES`.
+            Some(Row::SaveAfterPause) => {
+                self.save_after_pause = autosave::step_pause(self.save_after_pause, delta as i32);
+                return OverlayResult::Apply(Action::SetSaveAfterPause(self.save_after_pause));
+            }
+            // A font row changes in its list, and an on/off row has
+            // flipped above.
             _ => return OverlayResult::Open,
         }
         self.view_change()
@@ -301,30 +510,52 @@ impl Settings {
     fn max_list_scroll(&self) -> f32 {
         (self.families.len() as f32 * LIST_ROW_H - self.geometry.list_h).max(0.0)
     }
+
+    /// Places the panel in a window of `w` by `h` and records where
+    /// its parts are, for the frame and for the clicks after it.
+    /// `widths` has the width in bold of the label of each shown tab.
+    fn seat(&mut self, w: f32, h: f32, widths: &[f32]) {
+        let panel_w = PANEL_W.min(w - 40.0);
+        let panel_h = match &self.pick {
+            Some(_) => (h * 0.7).max(HEADER_H + 4.0 * LIST_ROW_H + FOOTER_H),
+            None => rows_panel_h(),
+        };
+        let center = (((w - panel_w) / 2.0).floor(), ((h - panel_h) / 2.0).floor());
+        let (px, py) = self.drag.place(center, panel_w, w, h);
+        let tabs_top = py + HEADER_H;
+        self.geometry = Geometry {
+            panel: (px, py, panel_w, panel_h),
+            center,
+            tabs_top,
+            tab_spans: tab_spans(px + PAD, widths),
+            rows_top: tabs_top + TABS_H + PAD,
+            value_x: px + panel_w * VALUE_COLUMN,
+            list_top: py + HEADER_H + PAD / 2.0,
+            list_h: panel_h - HEADER_H - FOOTER_H - PAD,
+        };
+    }
 }
 
 impl Overlay for Settings {
     fn draw(&mut self, painter: &mut Painter, theme: &Theme, _caret_lit: bool) {
         let (w, h) = (painter.width(), painter.height());
         let ui = &theme.ui;
-        let panel_w = PANEL_W.min(w - 40.0);
-        let panel_h = match &self.pick {
-            Some(_) => (h * 0.7).max(HEADER_H + 4.0 * LIST_ROW_H + FOOTER_H),
-            None => HEADER_H + PAD + ROWS.len() as f32 * ROW_H + PAD + FOOTER_H,
-        };
-        let center = (((w - panel_w) / 2.0).floor(), ((h - panel_h) / 2.0).floor());
-        let (px, py) = self.drag.place(center, panel_w, w, h);
-        let rows_top = py + HEADER_H + PAD;
-        let list_top = py + HEADER_H + PAD / 2.0;
-        let list_h = panel_h - HEADER_H - FOOTER_H - PAD;
-        self.geometry = Geometry {
+        let mut widths = [0.0; TABS.len()];
+        for (width, tab) in widths.iter_mut().zip(&self.tabs) {
+            *width = painter.measure(tab.label(), BODY_FAMILY, TAB_TEXT, 700);
+        }
+        let count = self.tabs.len().min(widths.len());
+        self.seat(w, h, &widths[..count]);
+        let Geometry {
             panel: (px, py, panel_w, panel_h),
-            center,
+            tabs_top,
+            tab_spans,
             rows_top,
-            value_x: px + panel_w * VALUE_COLUMN,
+            value_x,
             list_top,
             list_h,
-        };
+            ..
+        } = self.geometry;
 
         overlay::panel_shadow(painter, px, py, panel_w, panel_h, RADIUS);
         painter.fill(px, py, panel_w, panel_h, RADIUS, ui.overlay_bg);
@@ -359,7 +590,7 @@ impl Overlay for Settings {
                         px + PAD,
                         ry + 4.0,
                         &self.families[index],
-                        &self.families[index].clone(),
+                        &self.families[index],
                         15.0,
                         if index == pick.selected { 700 } else { 400 },
                         ui.overlay_fg,
@@ -375,7 +606,7 @@ impl Overlay for Settings {
                     ui.overlay_bg,
                 );
                 overlay::panel_header(painter, px, py, panel_w, HEADER_H, RADIUS, theme);
-                let title = ROWS[pick.row];
+                let title = pick.row.label();
                 let title_w = painter.measure(title, BODY_FAMILY, 17.0, 700);
                 painter.text(
                     px + (panel_w - title_w) / 2.0,
@@ -391,7 +622,7 @@ impl Overlay for Settings {
                     py + panel_h - FOOTER_H + 6.0,
                     "enter: choose \u{00B7} esc: back",
                     BODY_FAMILY,
-                    12.0,
+                    LINE_TEXT,
                     400,
                     theme.blocks.frontmatter_fg,
                 );
@@ -408,7 +639,44 @@ impl Overlay for Settings {
                     700,
                     ui.overlay_fg,
                 );
-                for (index, label) in ROWS.iter().enumerate() {
+                // The row of tabs, in the look of the sidebar's
+                // captions: the selected one in bold over a line.
+                painter.fill(
+                    px,
+                    tabs_top + TABS_H - 1.0,
+                    panel_w,
+                    1.0,
+                    0.0,
+                    overlay::guide(ui.overlay_fg),
+                );
+                for (tab, (x0, x1)) in self.tabs.iter().zip(tab_spans) {
+                    let selected = *tab == self.tab;
+                    let (weight, color) = if selected {
+                        (700, ui.overlay_fg)
+                    } else {
+                        (400, overlay::dim(ui.overlay_fg))
+                    };
+                    painter.text(
+                        x0,
+                        tabs_top + 9.0,
+                        tab.label(),
+                        BODY_FAMILY,
+                        TAB_TEXT,
+                        weight,
+                        color,
+                    );
+                    if selected {
+                        painter.fill(
+                            x0,
+                            tabs_top + TABS_H - 2.0,
+                            x1 - x0,
+                            2.0,
+                            1.0,
+                            ui.overlay_fg,
+                        );
+                    }
+                }
+                for (index, row) in self.tab.rows().iter().enumerate() {
                     let ry = rows_top + index as f32 * ROW_H;
                     if index == self.row {
                         painter.fill(
@@ -423,47 +691,25 @@ impl Overlay for Settings {
                     painter.text(
                         px + PAD,
                         ry + 8.0,
-                        label,
+                        row.label(),
                         BODY_FAMILY,
                         15.0,
                         if index == self.row { 700 } else { 400 },
                         ui.overlay_fg,
                     );
-                    let value_x = self.geometry.value_x;
-                    match index {
-                        0 | 1 => {
-                            let family = if index == 0 {
-                                &self.body_family
-                            } else {
-                                &self.code_family
-                            };
+                    match self.shown(*row) {
+                        Shown::Family(family) => {
                             painter.text(
                                 value_x,
                                 ry + 8.0,
-                                &family.clone(),
-                                &family.clone(),
+                                family,
+                                family,
                                 15.0,
                                 400,
                                 ui.overlay_fg,
                             );
                         }
-                        _ => {
-                            let value = match index {
-                                2 => format!("{}", self.body_size as i32),
-                                3 => format!("{}", self.code_size as i32),
-                                LINE_NUMBERS_ROW | WORD_COUNT_ROW | INPUT_METHOD_ROW
-                                | SAVE_FOCUS_ROW => {
-                                    let on = match index {
-                                        LINE_NUMBERS_ROW => self.line_numbers,
-                                        WORD_COUNT_ROW => self.word_count,
-                                        INPUT_METHOD_ROW => self.input_method,
-                                        _ => self.save_on_focus_loss,
-                                    };
-                                    if on { "on" } else { "off" }.to_string()
-                                }
-                                SAVE_PAUSE_ROW => autosave::pause_label(self.save_after_pause),
-                                _ => format!("{}%", ui_scale_label(self.ui_scale)),
-                            };
+                        Shown::Stepped(value) => {
                             let text = format!("\u{2039}  {value}  \u{203A}");
                             painter.text(
                                 value_x,
@@ -477,15 +723,20 @@ impl Overlay for Settings {
                         }
                     }
                 }
-                painter.text(
-                    px + PAD,
-                    py + panel_h - FOOTER_H + 6.0,
-                    hint(self.row),
-                    BODY_FAMILY,
-                    12.0,
-                    400,
-                    theme.blocks.frontmatter_fg,
-                );
+                if let Some(row) = self.current() {
+                    let lines = [(LINES_H, row.applies_to()), (FOOTER_H, row.keys())];
+                    for (from_bottom, line) in lines {
+                        painter.text(
+                            px + PAD,
+                            py + panel_h - from_bottom + 6.0,
+                            line,
+                            BODY_FAMILY,
+                            LINE_TEXT,
+                            400,
+                            theme.blocks.frontmatter_fg,
+                        );
+                    }
+                }
             }
         }
         painter.stroke(
@@ -499,18 +750,22 @@ impl Overlay for Settings {
         );
     }
 
-    fn key(&mut self, key: &Key, ctrl: bool, _shift: bool) -> OverlayResult {
+    fn key(&mut self, key: &Key, ctrl: bool, shift: bool) -> OverlayResult {
         if ctrl {
             return OverlayResult::Open;
         }
         if self.pick.is_some() {
             return self.pick_key(key);
         }
+        let last = self.tab.rows().len().saturating_sub(1);
         match key {
             Key::Named(NamedKey::Escape) => return OverlayResult::Close,
-            Key::Named(NamedKey::ArrowDown) => self.row = (self.row + 1).min(ROWS.len() - 1),
+            Key::Named(NamedKey::Tab) => self.step_tab(if shift { -1 } else { 1 }),
+            Key::Named(NamedKey::ArrowDown) => self.row = (self.row + 1).min(last),
             Key::Named(NamedKey::ArrowUp) => self.row = self.row.saturating_sub(1),
-            Key::Named(NamedKey::Enter) if self.row < 2 => self.open_pick(),
+            Key::Named(NamedKey::Enter) if self.current().is_some_and(Row::is_font) => {
+                self.open_pick();
+            }
             Key::Named(NamedKey::Enter | NamedKey::Space) => {
                 if let Some(flipped) = self.flip() {
                     return flipped;
@@ -546,31 +801,31 @@ impl Overlay for Settings {
             }
             return OverlayResult::Open;
         }
+        if let Some(tab) = self.tab_at(x, y) {
+            self.select_tab(tab);
+            return OverlayResult::Open;
+        }
+        // The panel is sized for the tab with the most rows: under the
+        // last row of a shorter tab there is no row.
+        let rows = self.tab.rows();
         let index = ((y - self.geometry.rows_top) / ROW_H).floor();
-        if index < 0.0 || index as usize >= ROWS.len() {
+        if index < 0.0 || index as usize >= rows.len() {
             return OverlayResult::Open;
         }
         self.row = index as usize;
-        match self.row {
-            0 | 1 => {
-                if x >= self.geometry.value_x {
-                    self.open_pick();
-                }
-                OverlayResult::Open
-            }
-            _ => {
-                if x >= self.geometry.value_x {
-                    let delta = if x < self.geometry.value_x + 30.0 {
-                        -1.0
-                    } else {
-                        1.0
-                    };
-                    self.step_row(delta)
-                } else {
-                    OverlayResult::Open
-                }
-            }
+        if x < self.geometry.value_x {
+            return OverlayResult::Open;
         }
+        if rows[self.row].is_font() {
+            self.open_pick();
+            return OverlayResult::Open;
+        }
+        let delta = if x < self.geometry.value_x + 30.0 {
+            -1.0
+        } else {
+            1.0
+        };
+        self.step_row(delta)
     }
 
     fn drag(&mut self, x: f32, y: f32) -> OverlayResult {
@@ -594,7 +849,9 @@ impl Overlay for Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::style::fonts::FontStore;
     use crate::ui::overlay::Action;
+    use tiny_skia::Pixmap;
 
     fn near(a: f32, b: f32) -> bool {
         (a - b).abs() < 1e-4
@@ -615,6 +872,21 @@ mod tests {
         assert!(near(step_size(8.0, -1.0), 8.0));
     }
 
+    fn values() -> Values {
+        Values {
+            body_family: "DejaVu Sans".to_string(),
+            code_family: "Courier Prime".to_string(),
+            body_size: 22.0,
+            code_size: 20.0,
+            ui_scale: 1.0,
+            line_numbers: false,
+            word_count: false,
+            input_method: false,
+            save_on_focus_loss: false,
+            save_after_pause: 0,
+        }
+    }
+
     fn settings() -> Settings {
         Settings::new(
             vec![
@@ -622,23 +894,325 @@ mod tests {
                 "DejaVu Sans".to_string(),
                 "Other Font".to_string(),
             ],
-            Values {
-                body_family: "DejaVu Sans".to_string(),
-                code_family: "Courier Prime".to_string(),
-                body_size: 22.0,
-                code_size: 20.0,
-                ui_scale: 1.0,
-                line_numbers: false,
-                word_count: false,
-                input_method: false,
-                save_on_focus_loss: false,
-                save_after_pause: 0,
-            },
+            values(),
         )
     }
 
     fn press(s: &mut Settings, key: NamedKey) -> OverlayResult {
         s.key(&Key::Named(key), false, false)
+    }
+
+    fn shift_tab(s: &mut Settings) -> OverlayResult {
+        s.key(&Key::Named(NamedKey::Tab), false, true)
+    }
+
+    /// Goes to a row with the keys: Tab to its tab, then Down to it.
+    fn select(s: &mut Settings, row: Row) {
+        for _ in 0..TABS.len() {
+            if s.tab.rows().contains(&row) {
+                break;
+            }
+            press(s, NamedKey::Tab);
+        }
+        for _ in 0..most_rows() {
+            press(s, NamedKey::ArrowUp);
+        }
+        let place = s.tab.rows().iter().position(|r| *r == row);
+        for _ in 0..place.expect("a row of a shown tab") {
+            press(s, NamedKey::ArrowDown);
+        }
+        assert_eq!(s.current(), Some(row));
+    }
+
+    /// Places the dialog in a window of 1000 by 600, each tab's label
+    /// 60 wide, as a frame does before a click.
+    fn seated(s: &mut Settings) {
+        let widths = vec![60.0; s.tabs.len()];
+        s.seat(1000.0, 600.0, &widths);
+    }
+
+    /// The values the dialog holds.
+    fn held(s: &Settings) -> Values {
+        Values {
+            body_family: s.body_family.clone(),
+            code_family: s.code_family.clone(),
+            body_size: s.body_size,
+            code_size: s.code_size,
+            ui_scale: s.ui_scale,
+            line_numbers: s.line_numbers,
+            word_count: s.word_count,
+            input_method: s.input_method,
+            save_on_focus_loss: s.save_on_focus_loss,
+            save_after_pause: s.save_after_pause,
+        }
+    }
+
+    /// The rows whose value differs between two states of the dialog.
+    fn changed(before: &Values, s: &Settings) -> Vec<Row> {
+        let now = held(s);
+        let pairs = [
+            (Row::BodyFont, before.body_family != now.body_family),
+            (Row::CodeFont, before.code_family != now.code_family),
+            (Row::BodySize, before.body_size != now.body_size),
+            (Row::CodeSize, before.code_size != now.code_size),
+            (Row::InterfaceScale, before.ui_scale != now.ui_scale),
+            (Row::LineNumbers, before.line_numbers != now.line_numbers),
+            (Row::WordCount, before.word_count != now.word_count),
+            (Row::InputMethod, before.input_method != now.input_method),
+            (
+                Row::SaveOnFocusLoss,
+                before.save_on_focus_loss != now.save_on_focus_loss,
+            ),
+            (
+                Row::SaveAfterPause,
+                before.save_after_pause != now.save_after_pause,
+            ),
+        ];
+        pairs
+            .into_iter()
+            .filter(|(_, differs)| *differs)
+            .map(|(row, _)| row)
+            .collect()
+    }
+
+    /// Whether an action is one the row gives, with the value the
+    /// dialog now holds.
+    fn action_of(row: Row, action: &Action, s: &Settings) -> bool {
+        match (row, action) {
+            (
+                Row::BodyFont | Row::CodeFont | Row::BodySize | Row::CodeSize | Row::InterfaceScale,
+                Action::SetView {
+                    body_family,
+                    code_family,
+                    body_size,
+                    code_size,
+                    ui_scale,
+                },
+            ) => {
+                *body_family == s.body_family
+                    && *code_family == s.code_family
+                    && *body_size == s.body_size
+                    && *code_size == s.code_size
+                    && *ui_scale == s.ui_scale
+            }
+            (Row::LineNumbers, Action::SetLineNumbers(on)) => *on == s.line_numbers,
+            (Row::WordCount, Action::SetWordCount(on)) => *on == s.word_count,
+            (Row::InputMethod, Action::SetInputMethod(on)) => *on == s.input_method,
+            (Row::SaveOnFocusLoss, Action::SetSaveOnFocusLoss(on)) => *on == s.save_on_focus_loss,
+            (Row::SaveAfterPause, Action::SetSaveAfterPause(seconds)) => {
+                *seconds == s.save_after_pause
+            }
+            _ => false,
+        }
+    }
+
+    #[test]
+    fn the_dialog_opens_on_the_first_tab_and_its_first_row() {
+        let s = settings();
+        assert_eq!(s.tab, Tab::General);
+        assert_eq!(s.current(), Some(Row::BodyFont));
+        assert!(s.pick.is_none());
+    }
+
+    #[test]
+    fn tab_goes_to_the_next_tab_and_shift_tab_to_the_previous_and_both_wrap() {
+        let mut s = settings();
+        s.tabs = TABS.to_vec();
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            assert!(matches!(press(&mut s, NamedKey::Tab), OverlayResult::Open));
+            seen.push(s.tab);
+        }
+        assert_eq!(
+            seen,
+            [Tab::Reader, Tab::Editor, Tab::General, Tab::Reader],
+            "Tab"
+        );
+        let mut back = Vec::new();
+        for _ in 0..4 {
+            assert!(matches!(shift_tab(&mut s), OverlayResult::Open));
+            back.push(s.tab);
+        }
+        assert_eq!(
+            back,
+            [Tab::General, Tab::Editor, Tab::Reader, Tab::General],
+            "Shift+Tab"
+        );
+    }
+
+    /// A tab with no row is not shown, so the keys never stop on one.
+    /// General comes first: the older recipes open the dialog and count
+    /// its rows from there.
+    #[test]
+    fn the_keys_stop_on_tabs_that_have_a_row() {
+        let shown = shown_tabs();
+        assert_eq!(shown.first(), Some(&Tab::General));
+        assert!(shown.len() >= 2, "{shown:?}");
+        let mut s = settings();
+        assert_eq!(s.tabs, shown);
+        let mut seen = Vec::new();
+        for _ in 0..2 * TABS.len() {
+            press(&mut s, NamedKey::Tab);
+            assert!(s.current().is_some(), "{:?} has a row", s.tab);
+            seen.push(s.tab);
+        }
+        for tab in TABS {
+            assert_eq!(seen.contains(&tab), !tab.rows().is_empty(), "{tab:?}");
+        }
+        for _ in 0..2 * TABS.len() {
+            shift_tab(&mut s);
+            assert!(s.current().is_some(), "{:?} has a row", s.tab);
+        }
+    }
+
+    /// A tab shown with no row takes each key and changes nothing.
+    #[test]
+    fn the_keys_change_nothing_where_no_row_is_selected() {
+        let mut s = settings();
+        s.tabs = TABS.to_vec();
+        let start = values();
+        for _ in 0..TABS.len() {
+            press(&mut s, NamedKey::Tab);
+            if s.current().is_some() {
+                continue;
+            }
+            for key in [
+                NamedKey::ArrowDown,
+                NamedKey::ArrowUp,
+                NamedKey::ArrowRight,
+                NamedKey::ArrowLeft,
+                NamedKey::Enter,
+                NamedKey::Space,
+            ] {
+                assert!(
+                    matches!(press(&mut s, key), OverlayResult::Open),
+                    "{key:?} on {:?}",
+                    s.tab
+                );
+            }
+            seated(&mut s);
+            let g = s.geometry;
+            assert!(matches!(
+                s.click(g.value_x + 60.0, g.rows_top + ROW_H / 2.0),
+                OverlayResult::Open
+            ));
+            assert!(s.pick.is_none() && s.current().is_none());
+        }
+        assert!(changed(&start, &s).is_empty());
+    }
+
+    #[test]
+    fn a_tab_opens_on_its_first_row() {
+        let mut s = settings();
+        press(&mut s, NamedKey::ArrowDown);
+        press(&mut s, NamedKey::ArrowDown);
+        assert_eq!(s.row, 2);
+        press(&mut s, NamedKey::Tab);
+        assert_ne!(s.tab, Tab::General);
+        assert_eq!(s.current(), s.tab.rows().first().copied());
+        press(&mut s, NamedKey::ArrowDown);
+        shift_tab(&mut s);
+        assert_eq!(s.current(), Some(Row::BodyFont));
+    }
+
+    #[test]
+    fn down_stops_at_the_last_row_of_the_tab_and_up_at_the_first() {
+        let mut s = settings();
+        for tab in shown_tabs() {
+            assert_eq!(s.tab, tab);
+            for _ in 0..20 {
+                press(&mut s, NamedKey::ArrowDown);
+            }
+            assert_eq!(s.current(), tab.rows().last().copied(), "{tab:?}");
+            for _ in 0..20 {
+                press(&mut s, NamedKey::ArrowUp);
+            }
+            assert_eq!(s.current(), tab.rows().first().copied(), "{tab:?}");
+            press(&mut s, NamedKey::Tab);
+        }
+    }
+
+    #[test]
+    fn each_row_is_in_one_tab() {
+        let mut seen: Vec<Row> = Vec::new();
+        for tab in TABS {
+            for row in tab.rows() {
+                assert!(!seen.contains(row), "{row:?} is in two tabs");
+                seen.push(*row);
+            }
+        }
+    }
+
+    /// `419-setting.sh` opens the dialog and presses Down seven times
+    /// for "Input method".
+    #[test]
+    fn general_has_the_rows_the_older_recipes_count() {
+        let rows = Tab::General.rows();
+        assert_eq!(rows.first(), Some(&Row::BodyFont));
+        assert_eq!(rows.get(7), Some(&Row::InputMethod));
+    }
+
+    #[test]
+    fn the_autosave_rows_stand_last_in_the_editors_tab() {
+        let rows = Tab::Editor.rows();
+        assert_eq!(
+            rows[rows.len().saturating_sub(2)..],
+            [Row::SaveOnFocusLoss, Row::SaveAfterPause]
+        );
+    }
+
+    /// The right arrow on a row changes the setting the row names and
+    /// no other, and the action says so. A font row leaves the arrows.
+    #[test]
+    fn the_right_arrow_changes_the_setting_of_its_row_alone() {
+        for tab in shown_tabs() {
+            for &row in tab.rows() {
+                let mut s = settings();
+                select(&mut s, row);
+                let before = held(&s);
+                let result = press(&mut s, NamedKey::ArrowRight);
+                if row.is_font() {
+                    assert!(matches!(result, OverlayResult::Open), "{row:?}");
+                    assert!(changed(&before, &s).is_empty(), "{row:?}");
+                    continue;
+                }
+                assert_eq!(changed(&before, &s), [row]);
+                let OverlayResult::Apply(action) = result else {
+                    panic!("{row:?} gives an action");
+                };
+                assert!(action_of(row, &action, &s), "{row:?}");
+            }
+        }
+    }
+
+    /// Enter on a font row opens the list of families under the row's
+    /// name, and the family chosen there is the row's.
+    #[test]
+    fn a_font_row_opens_its_list_and_sets_its_family() {
+        for row in [Row::BodyFont, Row::CodeFont] {
+            let mut s = settings();
+            select(&mut s, row);
+            let before = held(&s);
+            press(&mut s, NamedKey::Enter);
+            let pick = s.pick.as_ref().expect("the font list is open");
+            assert_eq!(pick.row, row);
+            assert_eq!(s.families[pick.selected], *s.family(row).unwrap());
+            // Tab is the list's key while it is open, and it does nothing.
+            press(&mut s, NamedKey::Tab);
+            assert!(s.pick.is_some());
+            assert_eq!(s.current(), Some(row));
+            for _ in 0..5 {
+                press(&mut s, NamedKey::ArrowDown);
+            }
+            let result = press(&mut s, NamedKey::Enter);
+            let OverlayResult::Apply(action) = result else {
+                panic!("{row:?} gives a view change");
+            };
+            assert!(s.pick.is_none());
+            assert_eq!(changed(&before, &s), [row]);
+            assert_eq!(s.family(row).map(String::as_str), Some("Other Font"));
+            assert!(action_of(row, &action, &s), "{row:?}");
+        }
     }
 
     #[test]
@@ -649,14 +1223,7 @@ mod tests {
             Values {
                 body_family: "Family 03".to_string(),
                 code_family: "Family 04".to_string(),
-                body_size: 22.0,
-                code_size: 20.0,
-                ui_scale: 1.0,
-                line_numbers: false,
-                word_count: false,
-                input_method: false,
-                save_on_focus_loss: false,
-                save_after_pause: 0,
+                ..values()
             },
         );
         press(&mut s, NamedKey::Enter);
@@ -698,8 +1265,7 @@ mod tests {
     #[test]
     fn size_row_steps_and_emits_view_change() {
         let mut s = settings();
-        press(&mut s, NamedKey::ArrowDown);
-        press(&mut s, NamedKey::ArrowDown);
+        select(&mut s, Row::BodySize);
         let result = press(&mut s, NamedKey::ArrowRight);
         let OverlayResult::Apply(Action::SetView { body_size, .. }) = result else {
             panic!("expected a view change");
@@ -725,114 +1291,46 @@ mod tests {
         ));
     }
 
+    /// An on/off row flips with either arrow, Space and Enter.
     #[test]
-    fn the_line_numbers_row_flips_with_the_arrows_space_and_enter() {
-        let mut s = settings();
-        for _ in 0..LINE_NUMBERS_ROW {
-            press(&mut s, NamedKey::ArrowDown);
-        }
-        let mut seen = Vec::new();
-        for key in [
-            NamedKey::ArrowRight,
-            NamedKey::ArrowLeft,
-            NamedKey::Space,
-            NamedKey::Enter,
+    fn an_on_off_row_flips_with_the_arrows_space_and_enter() {
+        for row in [
+            Row::LineNumbers,
+            Row::WordCount,
+            Row::InputMethod,
+            Row::SaveOnFocusLoss,
         ] {
-            let OverlayResult::Apply(Action::SetLineNumbers(on)) = press(&mut s, key) else {
-                panic!("{key:?} flips the row");
-            };
-            seen.push(on);
-        }
-        assert_eq!(seen, [true, false, true, false]);
-    }
-
-    #[test]
-    fn the_word_count_row_flips_with_the_arrows_space_and_enter() {
-        let mut s = settings();
-        for _ in 0..WORD_COUNT_ROW {
-            press(&mut s, NamedKey::ArrowDown);
-        }
-        let mut seen = Vec::new();
-        for key in [
-            NamedKey::ArrowRight,
-            NamedKey::ArrowLeft,
-            NamedKey::Space,
-            NamedKey::Enter,
-        ] {
-            let OverlayResult::Apply(Action::SetWordCount(on)) = press(&mut s, key) else {
-                panic!("{key:?} flips the row");
-            };
-            seen.push(on);
-        }
-        assert_eq!(seen, [true, false, true, false]);
-    }
-
-    #[test]
-    fn the_focus_save_row_flips_with_the_arrows_space_and_enter() {
-        let mut s = settings();
-        for _ in 0..SAVE_FOCUS_ROW {
-            press(&mut s, NamedKey::ArrowDown);
-        }
-        let mut seen = Vec::new();
-        for key in [
-            NamedKey::ArrowRight,
-            NamedKey::ArrowLeft,
-            NamedKey::Space,
-            NamedKey::Enter,
-        ] {
-            let OverlayResult::Apply(Action::SetSaveOnFocusLoss(on)) = press(&mut s, key) else {
-                panic!("{key:?} flips the row");
-            };
-            seen.push(on);
-        }
-        assert_eq!(seen, [true, false, true, false]);
-    }
-
-    #[test]
-    fn the_input_method_row_flips_with_the_arrows_space_and_enter() {
-        let mut s = settings();
-        for _ in 0..INPUT_METHOD_ROW {
-            press(&mut s, NamedKey::ArrowDown);
-        }
-        assert_eq!(ROWS[s.row], "Input method");
-        let mut seen = Vec::new();
-        for key in [
-            NamedKey::ArrowRight,
-            NamedKey::ArrowLeft,
-            NamedKey::Space,
-            NamedKey::Enter,
-        ] {
-            let OverlayResult::Apply(Action::SetInputMethod(on)) = press(&mut s, key) else {
-                panic!("{key:?} flips the row");
-            };
-            seen.push(on);
-        }
-        assert_eq!(seen, [true, false, true, false]);
-    }
-
-    #[test]
-    fn the_hint_under_the_rows_says_what_the_input_method_row_is_for() {
-        let keys = hint(0);
-        for (row, label) in ROWS.iter().enumerate() {
-            if row == INPUT_METHOD_ROW {
-                assert_eq!(hint(row), "to type Chinese, Japanese or Korean");
-                assert!(
-                    hint(row).chars().count() <= keys.chars().count(),
-                    "no longer than the keys' line, which fits a narrow dialog"
-                );
-            } else {
-                assert_eq!(hint(row), keys, "{label}");
+            let mut s = settings();
+            select(&mut s, row);
+            let mut seen = Vec::new();
+            for key in [
+                NamedKey::ArrowRight,
+                NamedKey::ArrowLeft,
+                NamedKey::Space,
+                NamedKey::Enter,
+            ] {
+                let before = held(&s);
+                let OverlayResult::Apply(action) = press(&mut s, key) else {
+                    panic!("{key:?} flips {row:?}");
+                };
+                assert!(action_of(row, &action, &s), "{key:?} on {row:?}");
+                assert_eq!(changed(&before, &s), [row]);
+                seen.push(match action {
+                    Action::SetLineNumbers(on)
+                    | Action::SetWordCount(on)
+                    | Action::SetInputMethod(on)
+                    | Action::SetSaveOnFocusLoss(on) => on,
+                    _ => panic!("{row:?} gives an on or an off"),
+                });
             }
+            assert_eq!(seen, [true, false, true, false], "{row:?}");
         }
     }
 
     #[test]
     fn the_pause_row_steps_through_its_choices_from_off() {
         let mut s = settings();
-        for _ in 0..20 {
-            press(&mut s, NamedKey::ArrowDown);
-        }
-        assert_eq!(s.row, SAVE_PAUSE_ROW, "the last row, and Down stops there");
+        select(&mut s, Row::SaveAfterPause);
         let mut seen = Vec::new();
         for key in [
             NamedKey::ArrowLeft,
@@ -854,19 +1352,19 @@ mod tests {
     }
 
     #[test]
-    fn each_row_starts_with_a_capital_letter_and_has_no_other() {
-        for label in ROWS {
-            let mut letters = label.chars();
-            assert!(letters.next().is_some_and(char::is_uppercase), "{label}");
-            assert!(letters.all(|c| !c.is_uppercase()), "{label}");
-        }
-    }
-
-    #[test]
-    fn the_autosave_rows_stand_last() {
-        assert_eq!(ROWS.len(), SAVE_PAUSE_ROW + 1);
-        assert_eq!(ROWS.get(SAVE_FOCUS_ROW), Some(&"Save on focus loss"));
-        assert_eq!(ROWS.get(SAVE_PAUSE_ROW), Some(&"Save after a pause"));
+    fn scale_row_steps_and_emits_view_change() {
+        let mut s = settings();
+        select(&mut s, Row::InterfaceScale);
+        let result = press(&mut s, NamedKey::ArrowRight);
+        let OverlayResult::Apply(Action::SetView { ui_scale, .. }) = result else {
+            panic!("expected a view change");
+        };
+        assert!(near(ui_scale, 1.05));
+        let result = press(&mut s, NamedKey::ArrowLeft);
+        let OverlayResult::Apply(Action::SetView { ui_scale, .. }) = result else {
+            panic!("expected a view change");
+        };
+        assert!(near(ui_scale, 1.0));
     }
 
     #[test]
@@ -878,20 +1376,357 @@ mod tests {
     }
 
     #[test]
-    fn scale_row_steps_and_emits_view_change() {
+    fn a_click_on_a_tab_selects_it_and_a_click_beside_the_labels_does_not() {
         let mut s = settings();
-        for _ in 0..4 {
+        press(&mut s, NamedKey::ArrowDown);
+        seated(&mut s);
+        let g = s.geometry;
+        let y = g.tabs_top + TABS_H / 2.0;
+        let middle = |slot: usize| (g.tab_spans[slot].0 + g.tab_spans[slot].1) / 2.0;
+        // The selected tab keeps its row.
+        assert!(matches!(s.click(middle(0), y), OverlayResult::Open));
+        assert_eq!((s.tab, s.row), (Tab::General, 1));
+        // Past the last label, the row of tabs is empty.
+        let last = g.tab_spans[s.tabs.len() - 1].1;
+        assert!(matches!(s.click(last + TAB_GAP, y), OverlayResult::Open));
+        assert_eq!((s.tab, s.row), (Tab::General, 1));
+        // The second tab opens on its first row, by its label or by
+        // the half gap on each side of it.
+        let second = s.tabs[1];
+        for x in [
+            middle(1),
+            g.tab_spans[1].0 - TAB_GAP / 2.0 + 1.0,
+            g.tab_spans[1].1 + TAB_GAP / 2.0 - 1.0,
+        ] {
+            let mut s = settings();
             press(&mut s, NamedKey::ArrowDown);
+            seated(&mut s);
+            assert!(matches!(s.click(x, y), OverlayResult::Open), "{x}");
+            assert_eq!((s.tab, s.row), (second, 0), "{x}");
         }
-        let result = press(&mut s, NamedKey::ArrowRight);
-        let OverlayResult::Apply(Action::SetView { ui_scale, .. }) = result else {
-            panic!("expected a view change");
-        };
-        assert!(near(ui_scale, 1.05));
-        let result = press(&mut s, NamedKey::ArrowLeft);
-        let OverlayResult::Apply(Action::SetView { ui_scale, .. }) = result else {
-            panic!("expected a view change");
-        };
-        assert!(near(ui_scale, 1.0));
+        // Under the row of tabs the same x is a row, not a tab.
+        let mut s = settings();
+        seated(&mut s);
+        s.click(middle(1), g.rows_top + ROW_H * 2.5);
+        assert_eq!((s.tab, s.row), (Tab::General, 2));
+        // Above it, the header moves the panel.
+        s.click(middle(1), g.tabs_top - 2.0);
+        assert_eq!((s.tab, s.row), (Tab::General, 2));
+    }
+
+    /// The panel is sized for the tab with the most rows: under the
+    /// last row of a shorter tab a click changes nothing.
+    #[test]
+    fn a_click_under_the_last_row_of_a_short_tab_changes_nothing() {
+        let mut s = settings();
+        select(&mut s, Row::SaveOnFocusLoss);
+        let before = held(&s);
+        seated(&mut s);
+        let g = s.geometry;
+        let rows = s.tab.rows().len();
+        assert!(rows < most_rows(), "the editor's tab is not the tallest");
+        for place in rows..most_rows() {
+            let y = g.rows_top + (place as f32 + 0.5) * ROW_H;
+            for x in [g.value_x - 40.0, g.value_x + 10.0, g.value_x + 60.0] {
+                assert!(
+                    matches!(s.click(x, y), OverlayResult::Open),
+                    "place {place}, x {x}"
+                );
+            }
+        }
+        assert_eq!(s.current(), Some(Row::SaveOnFocusLoss));
+        assert!(changed(&before, &s).is_empty());
+    }
+
+    #[test]
+    fn a_click_on_a_value_steps_the_row_of_the_open_tab() {
+        let mut s = settings();
+        select(&mut s, Row::SaveOnFocusLoss);
+        seated(&mut s);
+        let g = s.geometry;
+        let place = Tab::Editor
+            .rows()
+            .iter()
+            .position(|row| *row == Row::SaveAfterPause)
+            .unwrap();
+        let y = g.rows_top + (place as f32 + 0.5) * ROW_H;
+        let mut seen = Vec::new();
+        for x in [g.value_x + 60.0, g.value_x + 10.0] {
+            let OverlayResult::Apply(Action::SetSaveAfterPause(seconds)) = s.click(x, y) else {
+                panic!("a click at x {x} steps the pause");
+            };
+            seen.push(seconds);
+        }
+        assert_eq!(seen, [5, 0], "the right arrow, then the left one");
+        assert_eq!(s.current(), Some(Row::SaveAfterPause));
+        // A click on a label selects its row and changes nothing.
+        let before = held(&s);
+        let first = g.rows_top + ROW_H / 2.0;
+        assert!(matches!(
+            s.click(g.panel.0 + PAD + 5.0, first),
+            OverlayResult::Open
+        ));
+        assert_eq!(s.current(), Tab::Editor.rows().first().copied());
+        assert!(changed(&before, &s).is_empty());
+    }
+
+    #[test]
+    fn the_panel_has_one_height_on_each_tab_and_room_for_its_rows() {
+        let mut s = settings();
+        s.tabs = TABS.to_vec();
+        let mut heights = Vec::new();
+        for _ in 0..TABS.len() {
+            seated(&mut s);
+            let g = s.geometry;
+            let (_, py, _, ph) = g.panel;
+            heights.push(ph);
+            let rows_bottom = g.rows_top + s.tab.rows().len() as f32 * ROW_H;
+            assert!(
+                rows_bottom + PAD <= py + ph - LINES_H,
+                "{:?}: the rows end above the two lines",
+                s.tab
+            );
+            assert!(g.tabs_top + TABS_H <= g.rows_top);
+            press(&mut s, NamedKey::Tab);
+        }
+        assert!(
+            heights.windows(2).all(|pair| pair[0] == pair[1]),
+            "{heights:?}"
+        );
+        assert!(heights[0] <= 600.0 - 100.0, "inside the first window");
+    }
+
+    /// The read of Task 419 found a line that ran past the border of
+    /// the dialog in a window 400 px wide, where the panel is 360.
+    #[test]
+    fn the_lines_and_the_tabs_fit_the_dialog_of_a_window_400_wide() {
+        let mut fonts = FontStore::new();
+        let mut pixmap = Pixmap::new(8, 8).unwrap();
+        let mut painter = Painter::new(&mut pixmap, &mut fonts, None, 1.0);
+        let room = PANEL_W.min(400.0 - 40.0) - 2.0 * PAD;
+        let mut wide = Vec::new();
+        for tab in TABS {
+            for row in tab.rows() {
+                for line in [row.applies_to(), row.keys()] {
+                    let width = painter.measure(line, BODY_FAMILY, LINE_TEXT, 400);
+                    if width > room {
+                        wide.push((line, width));
+                    }
+                }
+            }
+        }
+        assert!(wide.is_empty(), "wider than {room}: {wide:?}");
+        let labels: f32 = TABS
+            .iter()
+            .map(|tab| painter.measure(tab.label(), BODY_FAMILY, TAB_TEXT, 700))
+            .sum();
+        let tabs = labels + TAB_GAP * (TABS.len() - 1) as f32;
+        assert!(tabs <= room, "the tabs are {tabs} wide in {room}");
+    }
+
+    #[test]
+    fn each_label_in_bold_ends_before_its_value() {
+        let mut fonts = FontStore::new();
+        let mut pixmap = Pixmap::new(8, 8).unwrap();
+        let mut painter = Painter::new(&mut pixmap, &mut fonts, None, 1.0);
+        for tab in TABS {
+            for row in tab.rows() {
+                let end = PAD + painter.measure(row.label(), BODY_FAMILY, 15.0, 700);
+                assert!(
+                    end < PANEL_W * VALUE_COLUMN,
+                    "{:?} ends at {end}",
+                    row.label()
+                );
+            }
+        }
+    }
+
+    /// The selected tab has a line under its label, in the color of
+    /// the dialog's text, and no other tab has one.
+    #[test]
+    fn the_selected_tab_alone_has_a_line_under_its_label() {
+        let mut fonts = FontStore::new();
+        let theme = Theme::default_dark();
+        let fg = theme.ui.overlay_fg;
+        let mut s = settings();
+        s.tabs = TABS.to_vec();
+        let mut lines = Vec::new();
+        for _ in 0..TABS.len() {
+            let mut pixmap = Pixmap::new(1000, 600).unwrap();
+            let mut painter = Painter::new(&mut pixmap, &mut fonts, None, 1.0);
+            s.draw(&mut painter, &theme, false);
+            drop(painter);
+            let g = s.geometry;
+            let y = (g.tabs_top + TABS_H - 2.0) as u32;
+            let under: Vec<bool> = (0..s.tabs.len())
+                .map(|slot| {
+                    let (x0, x1) = g.tab_spans[slot];
+                    assert!(x1 > x0, "the label of tab {slot} has a width");
+                    let pixel = pixmap.pixel(((x0 + x1) / 2.0) as u32, y).unwrap();
+                    (pixel.red(), pixel.green(), pixel.blue()) == (fg.r, fg.g, fg.b)
+                })
+                .collect();
+            lines.push(under);
+            press(&mut s, NamedKey::Tab);
+        }
+        assert_eq!(
+            lines,
+            [
+                [true, false, false],
+                [false, true, false],
+                [false, false, true]
+            ]
+        );
+    }
+
+    #[test]
+    fn each_label_starts_with_a_capital_letter_and_has_no_other() {
+        let rows = TABS
+            .iter()
+            .flat_map(|tab| tab.rows())
+            .map(|row| row.label());
+        let tabs = TABS.iter().map(|tab| tab.label());
+        for label in rows.chain(tabs) {
+            let mut letters = label.chars();
+            assert!(letters.next().is_some_and(char::is_uppercase), "{label}");
+            assert!(letters.all(|c| !c.is_uppercase()), "{label}");
+        }
+    }
+
+    /// The first line under the rows says what the selected row applies
+    /// to, and the second one names the keys that act on that row.
+    #[test]
+    fn the_lines_under_the_rows_are_those_of_the_selected_row() {
+        assert_eq!(
+            Row::InputMethod.applies_to(),
+            "to type Chinese, Japanese or Korean"
+        );
+        assert_eq!(Row::BodyFont.applies_to(), Row::BodySize.applies_to());
+        assert_eq!(Row::CodeFont.applies_to(), Row::CodeSize.applies_to());
+        assert_ne!(Row::BodySize.applies_to(), Row::CodeSize.applies_to());
+        for tab in TABS {
+            for row in tab.rows() {
+                assert!(!row.applies_to().is_empty(), "{row:?}");
+                let keys = row.keys();
+                assert!(keys.contains("tab: next tab"), "{row:?}");
+                assert!(keys.contains("esc: close"), "{row:?}");
+                assert_eq!(keys.contains("enter: change font"), row.is_font());
+                assert_eq!(keys.contains("adjust"), !row.is_font(), "{row:?}");
+            }
+        }
+    }
+
+    /// Any order of keys, clicks, drags and wheel steps leaves the
+    /// dialog on a row of a shown tab and an open font list on its font
+    /// row. What an event changes is the value of the selected row and
+    /// no other, and its action is that row's.
+    #[test]
+    #[ignore]
+    fn fuzz_settings() {
+        use proptest::prelude::*;
+
+        #[derive(Debug, Clone)]
+        enum Step {
+            Key(NamedKey, bool, bool),
+            Click(f32, f32),
+            Drag(f32, f32),
+            Release,
+            Wheel(f32),
+            Resize(f32, f32),
+        }
+
+        fn step() -> impl Strategy<Value = Step> {
+            let key = prop::sample::select(vec![
+                NamedKey::Tab,
+                NamedKey::ArrowDown,
+                NamedKey::ArrowUp,
+                NamedKey::ArrowLeft,
+                NamedKey::ArrowRight,
+                NamedKey::Enter,
+                NamedKey::Space,
+                NamedKey::Escape,
+                NamedKey::Home,
+            ]);
+            prop_oneof![
+                6 => (key, any::<bool>(), prop::bool::weighted(0.05))
+                    .prop_map(|(key, shift, ctrl)| Step::Key(key, shift, ctrl)),
+                4 => (0.0f32..1.0, 0.0f32..1.0).prop_map(|(x, y)| Step::Click(x, y)),
+                1 => (0.0f32..1.0, 0.0f32..1.0).prop_map(|(x, y)| Step::Drag(x, y)),
+                1 => Just(Step::Release),
+                1 => (-5.0f32..5.0).prop_map(Step::Wheel),
+                1 => (200.0f32..1400.0, 150.0f32..900.0).prop_map(|(w, h)| Step::Resize(w, h)),
+            ]
+        }
+
+        proptest!(|(steps in prop::collection::vec(step(), 1..80))| {
+            let mut s = settings();
+            let (mut w, mut h) = (1000.0, 600.0);
+            for step in steps {
+                // A frame comes before each event, as in the window.
+                let widths = vec![60.0; s.tabs.len()];
+                s.seat(w, h, &widths);
+                let (px, py, pw, ph) = s.geometry.panel;
+                // A point of the unit square, over the panel and the
+                // 20 px around it.
+                let at = |fx: f32, fy: f32| {
+                    (px - 20.0 + fx * (pw + 40.0), py - 20.0 + fy * (ph + 40.0))
+                };
+                let before = held(&s);
+                let escape = matches!(step, Step::Key(NamedKey::Escape, _, false));
+                let click = matches!(step, Step::Click(..));
+                let listed = s.pick.is_some();
+                let result = match step {
+                    Step::Key(key, shift, ctrl) => s.key(&Key::Named(key), ctrl, shift),
+                    Step::Click(fx, fy) => {
+                        let (x, y) = at(fx, fy);
+                        s.click(x, y)
+                    }
+                    Step::Drag(fx, fy) => {
+                        let (x, y) = at(fx, fy);
+                        s.drag(x, y)
+                    }
+                    Step::Release => {
+                        s.release();
+                        OverlayResult::Open
+                    }
+                    Step::Wheel(lines) => s.scroll(lines),
+                    Step::Resize(nw, nh) => {
+                        w = nw;
+                        h = nh;
+                        OverlayResult::Open
+                    }
+                };
+                prop_assert!(s.tabs.contains(&s.tab));
+                let row = s.current();
+                prop_assert!(row.is_some(), "no row is selected in {:?}", s.tab);
+                let row = row.unwrap();
+                if let Some(pick) = &s.pick {
+                    prop_assert_eq!(pick.row, row);
+                    prop_assert!(row.is_font());
+                    prop_assert!(pick.selected < s.families.len());
+                }
+                let now = changed(&before, &s);
+                prop_assert!(
+                    now.iter().all(|changed| *changed == row),
+                    "{:?} changed on {:?}", now, row
+                );
+                prop_assert!((SIZE_MIN..=SIZE_MAX).contains(&s.body_size));
+                prop_assert!((SIZE_MIN..=SIZE_MAX).contains(&s.code_size));
+                prop_assert!((UI_SCALE_MIN..=UI_SCALE_MAX).contains(&s.ui_scale));
+                match result {
+                    OverlayResult::Open => prop_assert!(now.is_empty()),
+                    OverlayResult::Apply(action) => {
+                        prop_assert!(action_of(row, &action, &s), "on {:?}", row);
+                    }
+                    OverlayResult::Close => {
+                        // Escape with no list open, or a click off the panel.
+                        prop_assert!((escape && !listed) || click);
+                        prop_assert!(now.is_empty());
+                        break;
+                    }
+                    OverlayResult::ApplyAndClose(_) => prop_assert!(false, "the dialog closes on no action"),
+                }
+            }
+        });
     }
 }
