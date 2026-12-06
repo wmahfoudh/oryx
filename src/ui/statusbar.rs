@@ -451,7 +451,8 @@ mod tests {
     /// An icon and the capitals of a text have the same middle row,
     /// within a pixel, at each scale. A text placed from the row's top
     /// was up to 2 px above the icons: seen at a display scale of 1.25
-    /// with the interface 5% smaller.
+    /// with an interface scale a hair under 1, where a size rounds a
+    /// pixel down.
     #[test]
     fn the_texts_are_level_with_the_icons_at_each_scale() {
         use crate::style::fonts::FontStore;
@@ -478,7 +479,16 @@ mod tests {
             count_scope: None,
             dot: false,
         };
-        for scale in [1.0_f32, 1.1, 1.1875, 1.25, 1.5, 1.75, 2.0] {
+        for scale in [
+            1.0_f32,
+            1.1,
+            1.1875,
+            1.25 * 0.999_999_94,
+            1.25,
+            1.5,
+            1.75,
+            2.0,
+        ] {
             let mut kept = Kept::default();
             // The bar's top is on a whole pixel, as in a window.
             let top_px = (40.0 * scale).round();
