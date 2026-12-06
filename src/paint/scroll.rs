@@ -2033,6 +2033,82 @@ mod tests {
         assert_eq!(compared, 15, "each case compared");
     }
 
+    /// On a page, the strip of a patch can begin under the top of a
+    /// plain box: the last lines of a long code block inside a quote,
+    /// under the top of the quote's panel and of its bar. The panel
+    /// and the bar end on the rows a whole paint gives them. The round
+    /// corners of the code panel can differ by a few levels of a
+    /// channel between a strip and a whole paint, never by a pixel.
+    #[test]
+    fn a_patch_under_the_top_of_a_quote_equals_a_band_painted_whole() {
+        let theme = Theme::default_dark();
+        let mut fonts = FontStore::new();
+        let mut media = MediaCache::offline(PathBuf::from("."));
+        let mut page = String::from("Intro.\n\n> Quote.\n>\n> ```rust\n");
+        for i in 0..30 {
+            page.push_str(&format!("> let value_{i} = {i};\n"));
+        }
+        page.push_str("> ```\n\nAfter.\n");
+        let doc = crate::doc::markdown::parse(page);
+        let block = doc
+            .blocks
+            .iter()
+            .position(|b| matches!(b.kind, BlockKind::CodeBlock { .. }))
+            .expect("a code block");
+        for zoom in [1.0f32, 1.1, 1.25, 1.5, 2.0] {
+            let cfg = ViewConfig {
+                zoom,
+                ..ViewConfig::default()
+            };
+            let lay = layout(&doc, &theme, &mut fonts, &mut media, &cfg, 600.0);
+            let rows = lay.code_rows(block, 28..30, 30).expect("placed lines");
+            let reach = metrics::tallest_line(cfg.body_size, cfg.code_size, zoom);
+            let bar = lay
+                .rects
+                .iter()
+                .find(|r| {
+                    r.color == theme.blocks.quote_bar
+                        && r.y < rows.start
+                        && r.y + r.height > rows.start
+                })
+                .expect("the bar of the quote around the code block");
+            assert!(
+                bar.y < rows.start - 3.0 * DocY::from(reach),
+                "zoom {zoom}: the strip begins under the bar's top"
+            );
+            let mut band = BandCache::repaint(
+                &lay,
+                &doc,
+                &theme,
+                &mut fonts,
+                &mut media,
+                &[],
+                None,
+                0.0,
+                600,
+                400,
+            );
+            let whole = band.pixels.clone();
+            assert!(
+                band.patch(&lay, &doc, &theme, &mut fonts, &mut media, None, rows, reach),
+                "zoom {zoom}: the patch was not taken"
+            );
+            let widest = band
+                .pixels
+                .iter()
+                .zip(&whole)
+                .flat_map(|(a, b)| {
+                    [0, 8, 16].map(|shift| ((a >> shift) & 0xFF).abs_diff((b >> shift) & 0xFF))
+                })
+                .max()
+                .unwrap_or(0);
+            assert!(
+                widest <= 9,
+                "zoom {zoom}: a pixel of the patched band is {widest} levels from the whole paint"
+            );
+        }
+    }
+
     #[test]
     fn the_rows_of_lines_follow_each_other_to_the_block_s_end() {
         let lines = rust_lines(30);

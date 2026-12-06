@@ -81,8 +81,7 @@ pub fn band_numbered(
         let smooth = rounded || rect.anti_alias;
         paint.anti_alias = smooth;
         if !smooth && rect.stroke == 0.0 {
-            let (y, h) = band_span(rect.y, rect.height, y_top, band_h);
-            if let Some(r) = Rect::from_xywh(rect.x, y, rect.width.max(0.5), h.max(0.5)) {
+            if let Some(r) = whole_box(rect, y_top, pixmap.width(), pixmap.height()) {
                 pixmap.fill_rect(r, &paint, Transform::identity(), None);
             }
             continue;
@@ -202,12 +201,37 @@ fn blit_image(
     }
 }
 
-/// A rectangle's top and height in a band of `band_h` pixels whose top
-/// is `y_top`. A rectangle that reaches more than a margin past the band
-/// is clipped to it first, in `DocY`, so that a code panel that starts
-/// far above the band keeps its bottom edge exact. The margin is wider
-/// than any corner radius or stroke, so a cut edge is not painted. A
-/// rectangle inside the margin keeps its own height.
+/// The whole pixels a plain box fills in a picture of `width` by
+/// `height` pixels whose top is `y_top`: from the floor of its top and
+/// of its left edge, the floor of its height and of its width, a pixel
+/// at least, cut to the picture. None for a box outside it.
+///
+/// tiny-skia takes the whole pixels of a rectangle by rules that depend
+/// on its place: a top below zero goes a row lower, a height at a top
+/// with a part of a pixel can lose a row in f32, and a picture over
+/// 8191 rows fills a rectangle as a path. Each rule fills whole numbers
+/// inside the picture as given. A box then fills the same pixels of the
+/// document in a frame painted directly, in the band and in a strip of
+/// the band.
+fn whole_box(rect: &DecoRect, y_top: DocY, width: u32, height: u32) -> Option<Rect> {
+    let top = (rect.y - y_top).floor();
+    let bottom = (top + rect.height.floor().max(1.0)).min(DocY::from(height));
+    let top = top.max(0.0);
+    let left = rect.x.floor();
+    let right = (left + rect.width.floor().max(1.0)).min(width as f32);
+    let left = left.max(0.0);
+    if top >= bottom || left >= right {
+        return None;
+    }
+    Rect::from_ltrb(left, top as f32, right, bottom as f32)
+}
+
+/// The top and the height of a box drawn as a path, in a band of
+/// `band_h` pixels whose top is `y_top`. A box that reaches more than a
+/// margin past the band is cut to it first, in `DocY`, so that a code
+/// panel that starts far above the band keeps its bottom edge exact.
+/// The margin is wider than any corner radius or stroke, so a cut edge
+/// is not painted. A box inside the margin keeps its own height.
 fn band_span(top: DocY, height: DocY, y_top: DocY, band_h: DocY) -> (f32, f32) {
     const MARGIN: DocY = 256.0;
     let bottom = top + height;
@@ -557,10 +581,10 @@ mod tests {
         );
     }
 
-    /// A line, a line number or an image that begins above the painted
-    /// range has a place below zero. It is drawn on the same pixels as
-    /// in a range painted from above it: a frame painted directly and
-    /// the band's frame after it show the same view.
+    /// A line, a line number, an image or a plain box that begins above
+    /// the painted range has a place below zero. It is drawn on the
+    /// same pixels as in a range painted from above it: a frame painted
+    /// directly and the band's frame after it show the same view.
     #[test]
     fn a_frame_painted_directly_equals_the_band_s_slice_at_each_zoom() {
         use crate::paint::scroll::BandCache;
@@ -578,9 +602,58 @@ mod tests {
                 )
             })
             .collect();
+        // Quotes that hold rules alone, short and tall, a rule between
+        // them and a quote inside a quote. The page has no text and no
+        // rounded box: a line of text a hair under a whole pixel can
+        // still be a pixel apart between the two frames, and a round
+        // corner a few levels of a channel.
+        let quotes: String = (0..40)
+            .map(|i| {
+                let tall = "> ***\n>\n".repeat(2 + 10 * usize::from(i % 4 == 0));
+                format!("{tall}\n***\n\n> > ***\n\n***\n\n")
+            })
+            .collect();
+        struct Case {
+            name: &'static str,
+            doc: Document,
+            /// The layout places pictures.
+            pictures: bool,
+            /// The layout makes boxes, plain ones alone.
+            boxes: bool,
+            /// The frame boxes each line, as a selection does.
+            selection: bool,
+        }
+        let case = |name, doc, pictures, boxes, selection| Case {
+            name,
+            doc,
+            pictures,
+            boxes,
+            selection,
+        };
+        let rust = || load::code_document(Some("rust"), &code);
         let docs = [
-            ("a Rust file", load::code_document(Some("rust"), &code)),
-            ("a page with pictures", crate::doc::markdown::parse(page)),
+            case("a Rust file", rust(), false, false, false),
+            case(
+                "a Rust file with a selection over its lines",
+                rust(),
+                false,
+                false,
+                true,
+            ),
+            case(
+                "a page with pictures",
+                crate::doc::markdown::parse(page),
+                true,
+                false,
+                false,
+            ),
+            case(
+                "a page of quotes and rules",
+                crate::doc::markdown::parse(quotes),
+                false,
+                true,
+                false,
+            ),
         ];
         let (width, viewport) = (420u32, 180u32);
         let gray = Rgba {
@@ -591,7 +664,8 @@ mod tests {
         };
         // The first frame that differs of each document, zoom and margin.
         let mut apart: Vec<String> = Vec::new();
-        for (name, doc) in &docs {
+        for case in &docs {
+            let (name, doc) = (case.name, &case.doc);
             for zoom in [1.0f32, 1.1, 1.25, 1.5, 2.0] {
                 let cfg = ViewConfig {
                     zoom,
@@ -600,8 +674,23 @@ mod tests {
                 let lay = layout(doc, &theme, &mut fonts, &mut media, &cfg, width as f32);
                 assert_eq!(
                     lay.images.is_empty(),
-                    doc.code_file,
+                    !case.pictures,
                     "{name}: the page has its pictures"
+                );
+                let plain = |r: &&DecoRect| {
+                    r.radius_top == 0.0
+                        && r.radius_bottom == 0.0
+                        && r.stroke == 0.0
+                        && !r.anti_alias
+                };
+                assert_eq!(
+                    !lay.rects.is_empty(),
+                    case.boxes,
+                    "{name}: the page has its boxes"
+                );
+                assert!(
+                    lay.rects.iter().all(|r| plain(&r)),
+                    "{name}: each box of the page is plain"
                 );
                 for numbers in [None, Some(gray)] {
                     for step in 0..24u32 {
@@ -610,29 +699,36 @@ mod tests {
                             scroll + DocY::from(3 * viewport) < lay.height,
                             "{name}: a document too short for the test"
                         );
+                        let extra: Vec<DecoRect> = if case.selection {
+                            let lo = scroll - 4.0 * DocY::from(viewport);
+                            let hi = scroll + 5.0 * DocY::from(viewport);
+                            crate::layout::code_lines_in(&lay, doc, lo..hi)
+                                .into_iter()
+                                .flat_map(|(block, lines)| {
+                                    lines
+                                        .filter_map(|line| lay.code_line_seat(block, line))
+                                        .map(|seat| {
+                                            DecoRect::fill(
+                                                seat.x,
+                                                seat.y,
+                                                200.0,
+                                                DocY::from(seat.height),
+                                                theme.ui.selection_bg,
+                                            )
+                                        })
+                                        .collect::<Vec<_>>()
+                                })
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
                         let direct = band_numbered(
-                            &lay,
-                            doc,
-                            &theme,
-                            &mut fonts,
-                            &mut media,
-                            &[],
-                            numbers,
-                            scroll,
-                            width,
-                            viewport,
+                            &lay, doc, &theme, &mut fonts, &mut media, &extra, numbers, scroll,
+                            width, viewport,
                         );
                         let cache = BandCache::repaint(
-                            &lay,
-                            doc,
-                            &theme,
-                            &mut fonts,
-                            &mut media,
-                            &[],
-                            numbers,
-                            scroll,
-                            width,
-                            viewport,
+                            &lay, doc, &theme, &mut fonts, &mut media, &extra, numbers, scroll,
+                            width, viewport,
                         );
                         let view = cache.view(scroll, viewport);
                         let w = width as usize;
@@ -652,6 +748,146 @@ mod tests {
         assert!(
             apart.is_empty(),
             "a frame painted directly differs from the band's slice:\n{}",
+            apart.join("\n")
+        );
+    }
+
+    /// The rule of `whole_box`, a line per place a box can have in a
+    /// picture of 100 by 600 pixels.
+    #[test]
+    fn a_plain_box_takes_its_whole_pixels_by_floor() {
+        let gray = Rgba {
+            r: 128,
+            g: 128,
+            b: 128,
+            a: 255,
+        };
+        let rows = |y: DocY, height: DocY, y_top: DocY| {
+            whole_box(&DecoRect::fill(0.0, y, 10.0, height, gray), y_top, 100, 600)
+                .map(|r| (r.top(), r.bottom()))
+        };
+        // Inside the picture: the floor of the top, the floor of the height.
+        assert_eq!(rows(1020.6, 33.0, 1000.0), Some((20.0, 53.0)));
+        assert_eq!(rows(1020.6, 33.9, 1000.0), Some((20.0, 53.0)));
+        // Above its top, by a part of a pixel and by whole pixels: the
+        // same rows of the document, cut at the picture's top.
+        assert_eq!(rows(980.6, 53.0, 1000.0), Some((0.0, 33.0)));
+        assert_eq!(rows(996.0, 10.0, 1000.0), Some((0.0, 6.0)));
+        // Far above and far below.
+        assert_eq!(rows(0.0, 10_000.0, 5_000.0), Some((0.0, 600.0)));
+        assert_eq!(rows(100.7, 5_000.5, 5_000.0), Some((0.0, 100.0)));
+        assert_eq!(rows(1599.9, 20.0, 1000.0), Some((599.0, 600.0)));
+        // A height under a pixel fills one row.
+        assert_eq!(rows(1020.6, 0.3, 1000.0), Some((20.0, 21.0)));
+        assert_eq!(rows(1020.6, 0.0, 1000.0), Some((20.0, 21.0)));
+        // Outside the picture.
+        assert_eq!(rows(900.0, 99.5, 1000.0), None);
+        assert_eq!(rows(1600.0, 20.0, 1000.0), None);
+
+        let columns = |x: f32, width: f32| {
+            whole_box(&DecoRect::fill(x, 0.0, width, 10.0, gray), 0.0, 100, 600)
+                .map(|r| (r.left(), r.right()))
+        };
+        // A whole width at a part of a pixel keeps each column.
+        assert_eq!(columns(61.0071, 32.0), Some((61.0, 93.0)));
+        assert_eq!(columns(10.7, 3.3), Some((10.0, 13.0)));
+        assert_eq!(columns(10.7, 0.4), Some((10.0, 11.0)));
+        assert_eq!(columns(-2.5, 10.0), Some((0.0, 7.0)));
+        assert_eq!(columns(95.2, 10.0), Some((95.0, 100.0)));
+        assert_eq!(columns(100.0, 10.0), None);
+        assert_eq!(columns(-20.0, 10.0), None);
+    }
+
+    /// Plain boxes from `base` down, at places and of sizes with a part
+    /// of a pixel: one that begins above a view at `base + 220`, a whole
+    /// height at a part of a pixel, one that reaches past the margin on
+    /// both sides, two thin lines, then a column of small boxes.
+    fn plain_boxes(base: DocY, color: Rgba) -> Vec<DecoRect> {
+        let mut boxes = vec![
+            DecoRect::fill(10.3, base + 180.2, 40.25, 250.9, color),
+            DecoRect::fill(60.0, base + 700.44, 30.0, 66.0, color),
+            DecoRect::fill(100.5, base - 500.0, 3.3, 3000.7, color),
+            DecoRect::fill(120.7, base + 290.4, 50.0, 1.1, color),
+            DecoRect::fill(120.7, base + 340.9, 50.0, 1.5, color),
+        ];
+        boxes.extend((0..40u8).map(|i| {
+            let step = f32::from(i);
+            DecoRect::fill(
+                200.0 + 6.37 * step,
+                base + 23.37 * DocY::from(i),
+                if i % 2 == 0 { 5.0 } else { 4.6 },
+                if i % 3 == 0 { 66.0 } else { 41.7 },
+                color,
+            )
+        }));
+        boxes
+    }
+
+    /// The first row by which a view painted from `scroll` differs from
+    /// the same rows of a picture of `tall` rows painted from `above`.
+    fn first_row_apart(boxes: &[DecoRect], scroll: DocY, above: DocY, tall: u32) -> Option<usize> {
+        let theme = Theme::default_dark();
+        let mut fonts = FontStore::new();
+        let mut media = MediaCache::offline(PathBuf::from("."));
+        let doc = load::plain_document("\n");
+        let (width, viewport) = (480u32, 300u32);
+        let lay = layout(
+            &doc,
+            &theme,
+            &mut fonts,
+            &mut media,
+            &ViewConfig::default(),
+            width as f32,
+        );
+        let direct = band(
+            &lay, &doc, &theme, &mut fonts, &mut media, boxes, scroll, width, viewport,
+        );
+        let whole = band(
+            &lay, &doc, &theme, &mut fonts, &mut media, boxes, above, width, tall,
+        );
+        let w = width as usize;
+        let skip = (scroll - above) as usize;
+        (0..viewport as usize)
+            .find(|r| direct[r * w..(r + 1) * w] != whole[(skip + r) * w..(skip + r + 1) * w])
+    }
+
+    /// A plain box fills the same pixels of the document from each
+    /// whole top: the view's own, where the box begins above the
+    /// picture, and a top above it, where the box is inside.
+    #[test]
+    fn a_plain_box_fills_the_same_pixels_from_the_view_s_top_and_from_above_it() {
+        let theme = Theme::default_dark();
+        let boxes = plain_boxes(800.0, theme.ui.selection_bg);
+        let apart: Vec<String> = (0..12u32)
+            .filter_map(|step| {
+                let scroll = 1020.0 + 37.0 * DocY::from(step);
+                first_row_apart(&boxes, scroll, scroll - 700.0, 1500)
+                    .map(|row| format!("scroll {scroll}: row {row}"))
+            })
+            .collect();
+        assert!(
+            apart.is_empty(),
+            "a view differs from the picture painted from above it:\n{}",
+            apart.join("\n")
+        );
+    }
+
+    /// The same in a picture over 8191 rows, which tiny-skia fills by
+    /// another rule: the band of a view over 1638 rows high.
+    #[test]
+    fn a_plain_box_fills_the_same_pixels_in_a_picture_over_8191_rows() {
+        let theme = Theme::default_dark();
+        let boxes = plain_boxes(4300.0, theme.ui.selection_bg);
+        let apart: Vec<String> = [4520.0, 4557.0, 4816.0]
+            .into_iter()
+            .filter_map(|scroll| {
+                first_row_apart(&boxes, scroll, scroll - 4000.0, 8400)
+                    .map(|row| format!("scroll {scroll}: row {row}"))
+            })
+            .collect();
+        assert!(
+            apart.is_empty(),
+            "a view differs from the picture over 8191 rows:\n{}",
             apart.join("\n")
         );
     }
