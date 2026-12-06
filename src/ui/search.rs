@@ -1081,12 +1081,12 @@ pub fn regex_matches(doc: &Document, pattern: &str) -> Option<Vec<Selection>> {
     Some(found.into_iter().map(|(selection, ())| selection).collect())
 }
 
-/// What the regex engine answers, or `None` when it panics: a pattern
-/// the engine cannot stand is an invalid pattern to the bar, and not
-/// the end of Oryx with the text being edited. The engine of 1.4.0
-/// panicked on a group that refers to itself, `(?:(\1|a)b){2}`. The
-/// search reads the document and changes nothing, so nothing is left
-/// half done.
+/// What a regex search answers, or `None` when it panics: the bar then
+/// calls the pattern invalid, and Oryx does not end with the text being
+/// edited. The guard covers the engine and Oryx's own walk of the page
+/// alike. The engine of 1.4.0 panicked on a group that refers to
+/// itself, `(?:(\1|a)b){2}`. The search reads the document and changes
+/// nothing, so nothing is left half done.
 fn guarded<T>(search: impl FnOnce() -> Option<T>) -> Option<T> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(search))
         .ok()
@@ -1226,15 +1226,27 @@ fn unescape_template(template: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
+/// The most instructions a compiled pattern may have. The engine copies
+/// a called group at each call (`\g<1>`), so a group that calls itself
+/// twice doubles at each level: with no limit it asks for gigabytes and
+/// the window stops answering, which no guard catches. At this limit
+/// the engine refuses such a pattern in about 10 ms, and a pattern
+/// typed by hand is under a tenth of it.
+const MAX_PATTERN_SIZE: usize = 100_000;
+
 /// The pattern with the standing flags: anchors match per line, and
-/// smart case adds insensitivity.
+/// smart case adds insensitivity. `None` for a pattern the engine
+/// refuses, one over `MAX_PATTERN_SIZE` among them.
 fn compile(pattern: &str) -> Option<fancy_regex::Regex> {
     let flags = if regex_case_sensitive(pattern) {
         "(?m)"
     } else {
         "(?mi)"
     };
-    fancy_regex::Regex::new(&format!("{flags}{pattern}")).ok()
+    fancy_regex::RegexBuilder::new(&format!("{flags}{pattern}"))
+        .max_prog_size(MAX_PATTERN_SIZE)
+        .build()
+        .ok()
 }
 
 /// Smart case for a pattern: a capital letter typed literally makes it
@@ -2448,14 +2460,29 @@ mod tests {
     }
 
     /// A word edge no longer costs the engine its backtracking: a link
-    /// pattern is found in a long text, where 0.16 gave up and the bar
-    /// called the pattern invalid.
+    /// pattern reads a long text with no link down to its last line,
+    /// where 0.16 gave up and the bar called the pattern invalid.
     #[test]
     fn a_word_edge_pattern_is_found_in_a_long_text() {
-        let text = "one two three https://example.com/a four\n".repeat(60_000);
+        let mut text = "one two three four five six seven eight\n".repeat(60_000);
+        text.push_str("see https://example.com/a here\n");
         let doc = crate::doc::load::text_document(&text);
         let found = regex_matches(&doc, r"\bhttps?://\S+").expect("a valid pattern");
-        assert_eq!(found.len(), 60_000);
+        assert_eq!(found.len(), 1);
+    }
+
+    /// A group that calls itself twice is copied at each level of the
+    /// call, and a chain of groups that each call the one before twice
+    /// doubles at each group. Over `MAX_PATTERN_SIZE` the pattern is
+    /// invalid. A call that stays small is still found.
+    #[test]
+    fn a_pattern_that_grows_at_each_call_is_invalid() {
+        let doc = markdown::parse("abaa");
+        assert!(regex_matches(&doc, r"(a|b\g<1>\g<1>)").is_none());
+        let chain: String = (1..20).map(|i| format!(r"(\g<{i}>\g<{i}>)")).collect();
+        assert!(regex_matches(&doc, &format!("(a){chain}")).is_none());
+        let found = regex_matches(&doc, r"(a|b\g<1>)").expect("a valid pattern");
+        assert!(!found.is_empty());
     }
 
     /// The exact search as it was written before it took the byte
