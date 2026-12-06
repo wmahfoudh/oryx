@@ -18,6 +18,15 @@
 - Regular expressions with a word boundary are now several times faster in a big file. On an 8 MB Markdown page, `\bthe\b` takes 55 ms and `\w+ing\b` 144 ms. Before, they took 230 ms and 962 ms.
 - A lookbehind can now have any length, as in `(?<=a+)b`. Before, it was an invalid pattern.
 
+#### Status bar
+
+- You can now turn on a status bar in the settings (`Ctrl+,`). It is a row at the bottom of the window with the path of the file, the line and the column of the caret, the zoom, and the words, characters, lines and reading time. Icons show what has the keys, the mode, unsaved changes and the direction you set. Before, the settings had a word count alone, in the bottom right corner.
+
+#### Settings
+
+- The settings dialog (`Ctrl+,`) now has tabs. `Tab` goes to the next tab and `Shift+Tab` to the previous one. Before, it was one list of ten rows.
+- A line under the rows now says what the selected row applies to. For `Body size` it says "markdown pages, books and text files". Before, nothing said that the body size does not apply to a code file.
+
 ### Fixes
 
 #### Search
@@ -40,6 +49,10 @@
 
 - The first line of the window, its line number and a picture cut by the top of the window no longer move by one pixel when you stop dragging the scrollbar or a selection. Before, they could be one pixel lower during the drag.
 - The background of a quote, the rows of a table and the boxes of a selection no longer move by one pixel when you stop dragging the scrollbar or a selection. Before, their lower edge could be one pixel lower during the drag.
+
+#### Dialogs
+
+- Oryx no longer crashes when a dialog is open in a very small window, under 80 px wide or under 36 px high. Before, it crashed as the dialog opened.
 
 ## v1.4.0
 
