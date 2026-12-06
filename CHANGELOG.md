@@ -29,6 +29,7 @@
 #### Justified text
 
 - In a justified line of Arabic or Hebrew text, a dash or a slash between two spaces now has a space on each side. Before, it touched the next word, and the whole gap was on its other side. A bracket or a quotation mark between two spaces had the same fault.
+- In a justified line of Arabic or Persian text, a digit alone between two spaces, such as `٣`, now has a space on each side. Before, it touched the next word. An Arabic comma between two spaces had the same fault.
 - In a justified line that mixes Arabic or Hebrew words with Latin words, the words are now evenly spaced. Before, some words were a few pixels off.
 
 #### Editor

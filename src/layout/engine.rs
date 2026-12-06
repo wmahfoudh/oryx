@@ -8308,13 +8308,24 @@ fn group_of(meta: usize, glyphs: &[cosmic_text::LayoutGlyph]) -> GlyphGroup {
     let start = glyphs.iter().map(|gl| gl.start).min().expect("a glyph");
     let stop = glyphs.iter().map(|gl| gl.end).max().expect("a glyph");
     let left = glyphs.iter().map(|gl| gl.x).fold(f32::MAX, f32::min);
-    let right = glyphs.iter().map(|gl| gl.x + gl.w).fold(f32::MIN, f32::max);
     GlyphGroup {
         meta,
         bytes: start..stop,
         x: left,
-        width: right - left,
+        width: right_edge(glyphs) - left,
     }
+}
+
+/// The right edge of some glyphs: the farthest end of one of them.
+fn right_edge(glyphs: &[cosmic_text::LayoutGlyph]) -> f32 {
+    glyphs.iter().map(|gl| gl.x + gl.w).fold(f32::MIN, f32::max)
+}
+
+/// Whether a text shaped alone reads right to left: its first letter
+/// decides, as the shaper decides it for the readers of a run (the
+/// base direction of the bidi rules, left to right with no letter).
+fn reads_right_to_left(text: &str) -> bool {
+    unicode_bidi::get_base_direction(text) == unicode_bidi::Direction::Rtl
 }
 
 /// A justified group of a word and its space as two groups, in the
@@ -8332,8 +8343,10 @@ fn group_of(meta: usize, glyphs: &[cosmic_text::LayoutGlyph]) -> GlyphGroup {
 /// inside a right-to-left line, which a reader draws after a space of
 /// the natural width. Cut in two, each group has its exact box.
 ///
-/// `strong_rtl` stands for the shaper's reading of a text's direction.
-/// Where the two differ, a group is cut for nothing or kept as it was.
+/// The direction a group reads in is asked of the bidi library as the
+/// shaper asks it (`reads_right_to_left`): a digit or a mark of an
+/// Arabic block is not a letter, and alone with its space it reads left
+/// to right.
 fn word_and_space(
     glyphs: &[cosmic_text::LayoutGlyph],
     line_text: &str,
@@ -8349,14 +8362,11 @@ fn word_and_space(
     }
     let word = group_of(whole.meta, &glyphs[..ink]);
     let space_first = glyphs[ink].start < word.bytes.start;
-    let reads_rtl = line_text[whole.bytes.clone()]
-        .chars()
-        .find_map(crate::style::fonts::strong_rtl)
-        .unwrap_or(false);
-    // The extents are the same sums on both sides, so they compare
-    // exactly.
-    let in_place = if reads_rtl {
-        word.x + word.width == whole.x + whole.width
+    // Each edge is one glyph's own figure on both sides, so the two
+    // compare exactly. An edge rebuilt from an extent's start and its
+    // width can differ from it in its last place.
+    let in_place = if reads_right_to_left(&line_text[whole.bytes.clone()]) {
+        right_edge(&glyphs[..ink]) == right_edge(glyphs)
     } else {
         word.x == whole.x
     };
@@ -9913,7 +9923,7 @@ mod tests {
 
     /// Justified lines of one piece: right-to-left text with marks
     /// between spaces, with Latin words and with numbers, and the mirror.
-    const JUSTIFIED_LINES: [(&str, &str); 9] = [
+    const JUSTIFIED_LINES: [(&str, &str); 13] = [
         ("a dash and a slash", "هذا نص عربي — طويل يستخدم لاختبار محاذاة / الفقرات في الكتاب عند ضبط السطور هذا نص عربي — طويل يستخدم لاختبار محاذاة / الفقرات في الكتاب عند ضبط السطور"),
         ("a dash between thin spaces", "هذا نص عربي\u{2009}—\u{2009}طويل يستخدم لاختبار محاذاة الفقرات في الكتاب عند ضبط السطور هذا نص عربي\u{2009}—\u{2009}طويل يستخدم لاختبار محاذاة"),
         ("brackets and marks", "هذا نص عربي ( طويل ) يستخدم ?! لاختبار … محاذاة « الفقرات » في الكتاب عند ضبط السطور هذا نص عربي ( طويل ) يستخدم لاختبار محاذاة"),
@@ -9923,7 +9933,50 @@ mod tests {
         ("Arabic words in a Latin line", "This is a long line of text with عربي — طويل and نص 2024 عربي words inside it, to see where the dash goes when the line is justified here."),
         ("numbers", "هذا نص عربي عام 2024 طويل يستخدم لاختبار ١٥ محاذاة الفقرات في الكتاب عند ضبط السطور هذا نص عربي عام ٢٠٢٤ طويل يستخدم لاختبار محاذاة الفقرات"),
         ("Latin alone", "The quick brown fox jumps over the lazy dog and runs 12 miles - or more - before it stops, then it sleeps for a day ( or two ) and starts again."),
+        ("a lone Arabic-Indic digit", "هذا نص عربي ٣ طويل يستخدم لاختبار محاذاة الفقرات في الكتاب عند ضبط السطور هذا نص عربي ٥ طويل يستخدم لاختبار محاذاة الفقرات في الكتاب عند ضبط السطور"),
+        ("a lone Persian digit", "هذا نص عربي ۳ طويل يستخدم لاختبار محاذاة الفقرات في الكتاب عند ضبط السطور هذا نص عربي ۵ طويل يستخدم لاختبار محاذاة الفقرات في الكتاب عند ضبط السطور"),
+        ("Arabic marks alone", "هذا نص عربي ، طويل يستخدم لاختبار محاذاة الفقرات في الكتاب عند ضبط السطور هذا نص عربي ؟ طويل يستخدم لاختبار محاذاة الفقرات في الكتاب عند ضبط السطور"),
+        ("an Arabic mark and a digit in a Latin line", "This is a long line of text with a mark ؟ alone and a digit ٣ alone inside it, to see where each goes when the line is justified here."),
     ];
+
+    /// The text size of the justified line tests.
+    const JUSTIFIED_SIZE: f32 = 16.0;
+
+    /// A paragraph justified at a width and a text size: the text and
+    /// the glyphs of each of its visual lines.
+    fn justified_lines(
+        fonts: &mut FontStore,
+        text: &str,
+        width: f32,
+        size: f32,
+    ) -> Vec<(String, Vec<cosmic_text::LayoutGlyph>)> {
+        let mut buffer = Buffer::new(
+            &mut fonts.font_system,
+            Metrics::new(size, metrics::LINE_HEIGHT * size),
+        );
+        buffer.set_size(&mut fonts.font_system, Some(width), None);
+        let attrs = Attrs::new().family(Family::Name(BODY_FAMILY)).metadata(0);
+        buffer.set_text(
+            &mut fonts.font_system,
+            text,
+            &attrs,
+            Shaping::Advanced,
+            None,
+        );
+        for line in buffer.lines.iter_mut() {
+            line.set_align(Some(Align::Justified));
+        }
+        buffer.shape_until_scroll(&mut fonts.font_system, false);
+        buffer
+            .layout_runs()
+            .map(|run| {
+                (
+                    buffer.lines[run.line_i].text().to_string(),
+                    run.glyphs.to_vec(),
+                )
+            })
+            .collect()
+    }
 
     /// The left and right edges of the glyphs that draw something, the
     /// spaces left out. None when there is none.
@@ -9947,33 +10000,8 @@ mod tests {
     /// `boundary` in the selection, `x_of` for the caret, the pool for
     /// the export).
     fn runs_drawn_off(fonts: &mut FontStore, text: &str, width: f32) -> Vec<(String, f32)> {
-        let size = 16.0;
-        let mut buffer = Buffer::new(
-            &mut fonts.font_system,
-            Metrics::new(size, metrics::LINE_HEIGHT * size),
-        );
-        buffer.set_size(&mut fonts.font_system, Some(width), None);
-        let attrs = Attrs::new().family(Family::Name(BODY_FAMILY)).metadata(0);
-        buffer.set_text(
-            &mut fonts.font_system,
-            text,
-            &attrs,
-            Shaping::Advanced,
-            None,
-        );
-        for line in buffer.lines.iter_mut() {
-            line.set_align(Some(Align::Justified));
-        }
-        buffer.shape_until_scroll(&mut fonts.font_system, false);
-        let lines: Vec<(String, Vec<cosmic_text::LayoutGlyph>)> = buffer
-            .layout_runs()
-            .map(|run| {
-                (
-                    buffer.lines[run.line_i].text().to_string(),
-                    run.glyphs.to_vec(),
-                )
-            })
-            .collect();
+        let size = JUSTIFIED_SIZE;
+        let lines = justified_lines(fonts, text, width, size);
         let mut off = Vec::new();
         for (line_text, glyphs) in &lines {
             let glyphs = trim_trailing_spaces(glyphs, line_text);
@@ -10026,10 +10054,40 @@ mod tests {
         }
     }
 
+    /// A word that paint draws in place stays one group with its space,
+    /// at each width: the two right edges are the same glyph's sum, where
+    /// an edge rebuilt from an extent's start and its width can differ
+    /// from it in its last place.
+    #[test]
+    fn a_word_in_place_is_not_cut_from_its_space() {
+        let mut fonts = FontStore::new();
+        let text = "هذا نص عربي طويل يستخدم لاختبار محاذاة الفقرات في الكتاب عند ضبط السطور هذا نص عربي طويل يستخدم لاختبار محاذاة الفقرات في الكتاب";
+        let words = text.split_whitespace().count();
+        let mut cut = Vec::new();
+        for size in [16.0, 22.0] {
+            for width in 300..=900 {
+                let groups: usize = justified_lines(&mut fonts, text, width as f32, size)
+                    .iter()
+                    .map(|(line_text, glyphs)| {
+                        let glyphs = trim_trailing_spaces(glyphs, line_text);
+                        glyph_groups(glyphs, line_text, true, &[]).count()
+                    })
+                    .sum();
+                if groups != words {
+                    cut.push((size, width, groups));
+                }
+            }
+        }
+        assert!(
+            cut.is_empty(),
+            "{words} words, the size, the width and the groups: {cut:?}"
+        );
+    }
+
     /// Random justified paragraphs of one piece: the words of one
     /// right-to-left script, Arabic or Hebrew, mixed with Latin words,
-    /// numbers, marks with no letter and several kinds of space, under
-    /// either direction. Each run is drawn where the line put it
+    /// numbers, marks with no letter, lone digits and marks of the Arabic
+    /// blocks and several kinds of space, under either direction. Each run is drawn where the line put it
     /// (`runs_drawn_off`). Arabic and Hebrew are not mixed: the shaper
     /// gives an Arabic word other letter forms after a Hebrew word and
     /// a thin space than a reader gets from the word alone.
@@ -10060,12 +10118,16 @@ mod tests {
         const LATIN: [&str; 8] = ["hello", "big", "world", "of", "text", "a", "This", "lines"];
         const NUMBERS: [&str; 8] = ["2024", "15", "٢٠٢٤", "3.5", "10%", "1/2", "7", "1,000"];
         const MARKS: [&str; 8] = ["—", "/", "-", "(", ")", "?!", "…", "«"];
+        // Digits and marks of the Arabic blocks, each alone between two
+        // spaces: none is a letter, and two of the marks read right to
+        // left all the same.
+        const ALONE: [&str; 8] = ["٣", "۳", "،", "؟", "٥", "۵", "؛", "٪"];
         let config = ProptestConfig {
             failure_persistence: None,
             ..ProptestConfig::default()
         };
         // Half of the words in the right-to-left script, the rest shared.
-        let kind = prop::sample::select(vec![0usize, 0, 0, 0, 1, 1, 2, 3]);
+        let kind = prop::sample::select(vec![0usize, 0, 0, 0, 1, 1, 2, 3, 4]);
         let space = prop::sample::select(vec![
             " ", " ", " ", " ", " ", "  ", "\u{2009}", "\u{200a}", "\u{a0}", "\u{2003}", "\u{3000}",
         ]);
@@ -10084,7 +10146,10 @@ mod tests {
                     0 => script[*at],
                     1 => LATIN[*at],
                     2 => NUMBERS[*at],
-                    _ => MARKS[*at],
+                    3 => MARKS[*at],
+                    // With Hebrew words they would mix two scripts.
+                    _ if hebrew => MARKS[*at],
+                    _ => ALONE[*at],
                 });
             }
             let off = runs_drawn_off(&mut fonts.borrow_mut(), &text, width);

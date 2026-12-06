@@ -2237,6 +2237,7 @@ dependencies = [
  "tiny-skia",
  "toml",
  "ttf-parser",
+ "unicode-bidi",
  "unicode-linebreak",
  "unicode-properties",
  "ureq",

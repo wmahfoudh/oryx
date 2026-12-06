@@ -44,6 +44,9 @@ syntect = { version = "5.3.0", default-features = false, features = ["default-fa
 tiny-skia = "0.11"
 toml = "0.8"
 ttf-parser = "0.25"
+# The direction a text reads in, asked the way the shaper asks it, for
+# the runs of a justified line; already in the tree through cosmic-text.
+unicode-bidi = "0.3.18"
 # The combining marks that belong to a word, for the caret, the double
 # click and the case key; already in the tree through resvg.
 unicode-properties = { version = "0.1.4", default-features = false, features = ["general-category"] }
