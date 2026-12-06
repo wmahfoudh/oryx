@@ -8,8 +8,8 @@ Syntect 5.3.0 asks for fancy-regex 0.16. With fancy-regex 0.21 the same grammars
 
 ## What was changed
 
-- `Cargo.toml`: fancy-regex is at 0.21.0. The examples, the tests and the benches are not copied, so their sections are gone, with the development dependencies.
-- `src/parsing/regex.rs`: the expression is built with `seek(true)`, as syntect's main branch does. The lines are marked `Oryx:`.
+- `Cargo.toml`: fancy-regex is at 0.21.0. The examples, the tests and the benches are not copied, so their sections are gone, with the development dependencies, the `readme` line, the settings of docs.rs and the profiles of the development build. A `[lints.rust]` table allows one lint of a newer compiler, since a copy is built with its warnings shown.
+- `src/parsing/regex.rs`: two changes, each marked `Oryx:`. The expression is built with `seek(true)`, as syntect's main branch does. `init_from_captures` takes `Captures<str>`, since the captures name the type of their text from fancy-regex 0.19.
 
 The rest of `src/` and `assets/` is the published source, byte for byte.
 
