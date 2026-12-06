@@ -555,7 +555,7 @@ pub const TIPS: &[Tip] = &[
     Tip {
         kind: TipKind::Tip,
         area: Area::Editing,
-        text: r#"To turn on the status bar, open the settings with `Ctrl+,`. A row under the page shows the path of the file, the line and the column of the caret, and the words, characters, lines and reading time. Select some text to count only that part."#,
+        text: r#"To turn on the status bar, open the settings with `Ctrl+,`. A row at the bottom of the window shows the path of the file, the line and the column of the caret, and the words, characters, lines and reading time. Select some text to count only that part."#,
     },
     Tip {
         kind: TipKind::Tip,

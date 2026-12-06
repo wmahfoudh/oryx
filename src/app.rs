@@ -51,7 +51,6 @@ use oryx::ui::export::{ExportDialog, ExportProgress};
 use oryx::ui::goto::{self, GotoState};
 use oryx::ui::help;
 use oryx::ui::history::{self, History};
-use oryx::ui::icons::Icons;
 use oryx::ui::notice::{self, Notice};
 use oryx::ui::occurrences::{self, Occurrences};
 use oryx::ui::outline::{entry_offset, heading_anchor, heading_by_anchor, OutlineTree};
@@ -453,7 +452,7 @@ pub fn run(
         piped_at_start,
         piped_file: None,
         count_line: None,
-        icons: Icons::default(),
+        bar: statusbar::Kept::default(),
         count_key: None,
         count_at: None,
         count_inbox: std::sync::mpsc::channel(),
@@ -1887,8 +1886,9 @@ struct App {
     /// The count's text for the status bar, while the bar is on and
     /// the open file is one that gets a count.
     count_line: Option<String>,
-    /// The status bar's icons, rendered at the sizes asked so far.
-    icons: Icons,
+    /// What the status bar keeps between two frames: its icons, and
+    /// the place of its texts.
+    bar: statusbar::Kept,
     /// What the shown count was taken from; a frame that finds it
     /// changed schedules the next count.
     count_key: Option<CountKey>,
@@ -2039,13 +2039,13 @@ impl App {
     }
 
     /// Whether the pointer is on the status bar, which takes no click
-    /// and shows nothing of the page under it.
+    /// and shows nothing of the page or of the sidebar under it.
     fn over_status_bar(&self) -> bool {
         let Some(height) = self.gfx.as_ref().map(|g| g.window.inner_size().height) else {
             return false;
         };
         let bar = self.bar_px(height);
-        bar > 0 && self.cursor.y >= f64::from(height - bar) && self.cursor.x as f32 >= self.inset()
+        bar > 0 && self.cursor.y >= f64::from(height - bar)
     }
 
     /// The caret's line, and its column when it is counted, both from
@@ -6854,14 +6854,15 @@ impl App {
             self.close_search();
             self.close_goto();
             self.close_path_ask();
-            if self.sidebar_edge_press() {
+            if self.over_status_bar() {
+                // The status bar takes no click, and a press on it
+                // reaches nothing of the sidebar or of the page under
+                // it.
+            } else if self.sidebar_edge_press() {
             } else if (self.cursor.x as f32) < self.inset() && self.sidebar.is_some() {
                 let (x, y) = self.ui_cursor();
                 self.sidebar_click(x, y);
                 self.move_ownership(PaneAct::ClickSidebar);
-            } else if self.over_status_bar() {
-                // The status bar takes no click, and a press on it
-                // reaches nothing of the page under it.
             } else {
                 self.move_ownership(PaneAct::ClickDocument);
                 self.scrollbar_press();
@@ -9368,14 +9369,21 @@ impl App {
     /// on transitions.
     fn update_hover(&mut self) {
         let (ux, uy) = self.ui_cursor();
-        let on_edge = self
-            .sidebar
-            .as_ref()
-            .is_some_and(|side| sidebar::on_edge(side.width(), ux));
+        // The status bar covers the rows under it: no edge, no row of
+        // the sidebar, no link and no word of the page is under the
+        // pointer there.
+        let barred = self.over_status_bar();
+        let on_edge = !barred
+            && self
+                .sidebar
+                .as_ref()
+                .is_some_and(|side| sidebar::on_edge(side.width(), ux));
         // The panel's hover mark: a redraw only when the row or the
         // thumb under the mouse changed.
         let side_changed = match self.sidebar.as_mut() {
-            Some(side) if !on_edge && ux < side.width() => side.hover_at(ux, uy, &self.outline),
+            Some(side) if !on_edge && !barred && ux < side.width() => {
+                side.hover_at(ux, uy, &self.outline)
+            }
             Some(side) => side.clear_hover(),
             None => false,
         };
@@ -9388,9 +9396,7 @@ impl App {
             && self
                 .logical_width()
                 .is_some_and(|width| search::toggle_hit(width, ux, uy));
-        // The status bar covers the page's rows under it: no link and
-        // no word of the page is under the pointer there.
-        let on_page = !on_edge && !self.over_status_bar();
+        let on_page = !on_edge && !barred;
         let hovering = on_toggle
             || (on_page
                 && self.layout.as_ref().is_some_and(|l| {
@@ -10084,16 +10090,16 @@ impl App {
             }
         }
         // The status bar's rows, in the page's color and on whole
-        // pixels: the page's copy stops above them, and the bar is
-        // composited over them further down, its edges on fractions
-        // of a pixel at some scales.
+        // pixels, across the window: the page's copy and the sidebar
+        // stop above them, and the bar is composited over them
+        // further down, its top on a fraction of a pixel at some
+        // scales.
         if bar_px > 0 {
             let paper = paint::paper(&self.document, &self.theme);
             let value = oryx::paint::pixel(paper.r, paper.g, paper.b);
             let stride = size.width as usize;
             for row in view_px as usize..size.height as usize {
-                let start = row * stride + (inset as usize).min(stride);
-                if let Some(cells) = buffer.get_mut(start..(row + 1) * stride) {
+                if let Some(cells) = buffer.get_mut(row * stride..(row + 1) * stride) {
                     cells.fill(value);
                 }
             }
@@ -10237,6 +10243,7 @@ impl App {
                     &mut self.outline,
                     current,
                     owns_keys,
+                    view_px as f32 / self.scale,
                 );
                 painter.composite(&mut buffer, size.width);
                 *stale = painter.dirty();
@@ -10313,7 +10320,7 @@ impl App {
                 *stale = painter.dirty();
             }
         }
-        // The status bar, under the page. With the bar off the busy
+        // The status bar, across the window. With the bar off the busy
         // dot alone is in the corner, where a notice takes its place
         // for its two seconds.
         let noticed = self
@@ -10340,14 +10347,14 @@ impl App {
                             ..facts
                         };
                         let row = (
-                            inset as f32 / self.scale,
+                            0.0,
                             view_px as f32 / self.scale,
-                            avail / self.scale,
+                            size.width as f32 / self.scale,
                         );
                         statusbar::draw(
                             &mut painter,
                             &self.theme,
-                            &mut self.icons,
+                            &mut self.bar,
                             &facts,
                             row,
                             paint::paper(&self.document, &self.theme),
@@ -11028,8 +11035,13 @@ impl ApplicationHandler for App {
             } => {
                 // The file manager's gesture: a middle click on a file
                 // row opens it in a new window, this one untouched. A
-                // dialog owns the mouse as it does for the left button.
-                if self.mouse_muted() || self.confirm.is_some() || self.overlay.is_some() {
+                // dialog owns the mouse as it does for the left button,
+                // and the status bar covers the rows under it.
+                if self.mouse_muted()
+                    || self.confirm.is_some()
+                    || self.overlay.is_some()
+                    || self.over_status_bar()
+                {
                     return;
                 }
                 if (self.cursor.x as f32) < self.inset() && self.sidebar.is_some() {

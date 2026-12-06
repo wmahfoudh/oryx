@@ -1059,7 +1059,8 @@ impl Sidebar {
     /// is the outline entry carrying the reading-position mark.
     /// `owns_keys` is key ownership: while the panel does not own Up,
     /// Down, and Enter, the active caption dims and the keyboard's row
-    /// shows no fill.
+    /// shows no fill. `height` is the panel's: the window's, less the
+    /// status bar's when it shows.
     pub fn draw(
         &mut self,
         painter: &mut Painter,
@@ -1067,8 +1068,9 @@ impl Sidebar {
         outline: &mut OutlineTree,
         current: Option<usize>,
         owns_keys: bool,
+        height: f32,
     ) {
-        let h = painter.height();
+        let h = height;
         let ui = &theme.ui;
         let width = self.width;
         painter.fill(0.0, 0.0, width, h, 0.0, ui.sidebar_bg);
@@ -1077,8 +1079,8 @@ impl Sidebar {
         // caption row and the bottom pad, so a cut row ends there.
         painter.clip(Some((0.0, PAD + CAPTION_H, width, self.list_h)));
         match self.tab {
-            Tab::Files => self.draw_files(painter, theme, owns_keys),
-            Tab::Outline => self.draw_outline(painter, theme, outline, current, owns_keys),
+            Tab::Files => self.draw_files(painter, theme, owns_keys, h),
+            Tab::Outline => self.draw_outline(painter, theme, outline, current, owns_keys, h),
         }
         painter.clip(None);
         self.draw_thumb(painter, theme, outline);
@@ -1175,9 +1177,9 @@ impl Sidebar {
         outline: &mut OutlineTree,
         current: Option<usize>,
         owns_keys: bool,
+        h: f32,
     ) {
         let ui = &theme.ui;
-        let h = painter.height();
         let rows = outline.rows();
         if rows.is_empty() {
             let color = dim(ui.sidebar_fg);
@@ -1247,8 +1249,7 @@ impl Sidebar {
         }
     }
 
-    fn draw_files(&mut self, painter: &mut Painter, theme: &Theme, owns_keys: bool) {
-        let h = painter.height();
+    fn draw_files(&mut self, painter: &mut Painter, theme: &Theme, owns_keys: bool, h: f32) {
         let ui = &theme.ui;
         let width = self.width;
         let (fg, accent) = (ui.sidebar_fg, ui.sidebar_dir);
@@ -1480,7 +1481,8 @@ mod tests {
         let (w, h) = (260usize, 300usize);
         let mut pixmap = Pixmap::new(w as u32, h as u32).unwrap();
         let mut painter = Painter::new(&mut pixmap, fonts, None, 1.0);
-        side.draw(&mut painter, theme, outline, None, true);
+        let height = painter.height();
+        side.draw(&mut painter, theme, outline, None, true, height);
         let row = w * 4;
         let top = (PAD + CAPTION_H) as usize;
         let bottom = h - PAD as usize;
@@ -2128,7 +2130,8 @@ mod tests {
     ) -> Pixmap {
         let mut pixmap = Pixmap::new(w, h).unwrap();
         let mut painter = Painter::new(&mut pixmap, fonts, None, 1.0);
-        side.draw(&mut painter, theme, outline, None, true);
+        let height = painter.height();
+        side.draw(&mut painter, theme, outline, None, true, height);
         pixmap
     }
 

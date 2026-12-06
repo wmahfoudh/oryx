@@ -131,7 +131,7 @@ Both are off by default and turned on in the settings (`Ctrl+,`).
 
 Line numbers show in the margin of code and text files, and of a markdown file while you edit it. In the editor, the number of the current line is shown in a small box. The formatted page and the PDF stay without line numbers.
 
-The status bar is a row under the page. It shows:
+The status bar is a row at the bottom of the window. It shows:
 
 - what has the keys, the sidebar or the document
 - an eye while you read, a pencil while you edit

@@ -54,8 +54,8 @@ pub struct Config {
     /// shows its line numbers in the left margin; off by default, an
     /// on/off row in the settings dialog.
     pub line_numbers: bool,
-    /// Whether the status bar shows under the page; off by default, an
-    /// on/off row in the settings dialog. Its key in the file is the
+    /// Whether the status bar shows at the bottom of the window; off by
+    /// default, an on/off row in the settings dialog. Its key in the file is the
     /// one of the corner word count, which the bar replaced: a file
     /// with the count on shows the bar.
     #[serde(rename = "word_count")]

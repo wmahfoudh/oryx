@@ -118,7 +118,7 @@ impl Row {
             Row::CodeFont | Row::CodeSize => "code files, code in a page and the markdown editor",
             Row::InterfaceScale => "the page, the sidebar and the dialogs",
             Row::LineNumbers => "code files, text files and the markdown editor",
-            Row::StatusBar => "the path, the caret and the count, under the page",
+            Row::StatusBar => "the path, the caret and the count, at the bottom",
             Row::InputMethod => "to type Chinese, Japanese or Korean",
             Row::SaveOnFocusLoss => "saves the file when you switch to another window",
             Row::SaveAfterPause => "saves the file once you stop typing",

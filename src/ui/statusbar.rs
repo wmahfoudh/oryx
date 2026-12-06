@@ -1,7 +1,8 @@
-//! The status bar: a row under the page with the facts of the open
-//! file. It is in the page's own color (`paint::paper`), its texts in
-//! the theme's comment color, the one quiet text color each theme
-//! keeps readable there. It takes no key and no click.
+//! The status bar: a row at the bottom of the window, under the
+//! sidebar and the page, with the facts of the open file. It is in the
+//! page's own color (`paint::paper`), its texts in the theme's comment
+//! color, the one quiet text color each theme keeps readable there.
+//! It takes no key and no click.
 //!
 //! Each fact has a zone with a place and a room of its own, so that a
 //! zone that fills or empties moves no other. From the left: what has
@@ -45,6 +46,29 @@ pub enum Active {
 pub enum Forced {
     Ltr,
     Rtl,
+}
+
+/// What the bar keeps between two frames: its icons, and where a
+/// capital's ink is in a line of its text, measured once per scale.
+#[derive(Default)]
+pub struct Kept {
+    icons: Icons,
+    caps: Option<(f32, (f32, f32))>,
+}
+
+impl Kept {
+    /// The top and the bottom of a capital below the top of a line of
+    /// the bar's text (`Painter::cap_bounds`).
+    fn caps(&mut self, painter: &mut Painter, scale: f32) -> (f32, f32) {
+        match self.caps {
+            Some((at, caps)) if at == scale => caps,
+            _ => {
+                let caps = painter.cap_bounds(BODY_FAMILY, SIZE, 400);
+                self.caps = Some((scale, caps));
+                caps
+            }
+        }
+    }
 }
 
 /// What the bar shows.
@@ -253,7 +277,7 @@ fn usual_count(scope: Scope) -> String {
 pub fn draw(
     painter: &mut Painter,
     theme: &Theme,
-    icons: &mut Icons,
+    kept: &mut Kept,
     facts: &Facts,
     (left, top, width): (f32, f32, f32),
     paper: Rgba,
@@ -284,14 +308,27 @@ pub fn draw(
     };
     let places = places(left, width, rooms);
 
+    // An icon is centered on the middle of the row under its
+    // hairline, and a text is level with the icons by its capitals.
+    // Both are placed on whole pixels here: the painter sets a mask on
+    // the nearest row and a text on the row at or above its place, and
+    // left to it the two were up to 2 px apart at some scales.
     let side = (ICON * scale).round() as u32;
-    let icon_y = top + (HEIGHT - ICON) / 2.0 + 0.5;
+    let middle = (top + HEIGHT / 2.0 + 0.5) * scale;
+    let icon_row = (middle - side as f32 / 2.0).round();
+    let (cap_top, cap_bottom) = kept.caps(painter, scale);
+    let caps_middle = (cap_top + cap_bottom) / 2.0 * scale;
+    let text_row = (icon_row + side as f32 / 2.0 - caps_middle).round();
+    let icon_y = icon_row / scale;
+    // A quarter of a pixel in, so that the row holds when the painter
+    // multiplies back.
+    let text_y = (text_row + 0.25) / scale;
+    let icons = &mut kept.icons;
     let mut icon = |painter: &mut Painter, icon: Icon, x: f32, color: Rgba| {
         if let Some(mask) = icons.mask(icon, side) {
             painter.mask(x, icon_y, mask.width, &mask.alpha, color);
         }
     };
-    let text_y = top + 5.0;
     let text = |painter: &mut Painter, x: f32, text: &str| {
         painter.text(x, text_y, text, BODY_FAMILY, SIZE, 400, quiet);
     };
@@ -363,7 +400,7 @@ mod tests {
         use crate::style::fonts::FontStore;
         use tiny_skia::Pixmap;
         let mut fonts = FontStore::new();
-        let mut icons = Icons::default();
+        let mut kept = Kept::default();
         let theme = Theme::default_dark();
         let paper = Rgba {
             r: 250,
@@ -388,7 +425,7 @@ mod tests {
         draw(
             &mut painter,
             &theme,
-            &mut icons,
+            &mut kept,
             &facts,
             (100.0, 36.0, 800.0),
             paper,
@@ -409,6 +446,71 @@ mod tests {
         let clear = |x: u32, y: u32| pixmap.pixel(x, y).unwrap().alpha() == 0;
         assert!((0..900).all(|x| clear(x, 35)), "nothing above the row");
         assert!((36..60).all(|y| clear(99, y)), "nothing at its left");
+    }
+
+    /// An icon and the capitals of a text have the same middle row,
+    /// within a pixel, at each scale. A text placed from the row's top
+    /// was up to 2 px above the icons: seen at a display scale of 1.25
+    /// with the interface 5% smaller.
+    #[test]
+    fn the_texts_are_level_with_the_icons_at_each_scale() {
+        use crate::style::fonts::FontStore;
+        use tiny_skia::Pixmap;
+        let mut fonts = FontStore::new();
+        let theme = Theme::default_dark();
+        let paper = Rgba {
+            r: 250,
+            g: 250,
+            b: 250,
+            a: 255,
+        };
+        // The mode's icon, and one text of digits, with no letter
+        // under the line: the zoom.
+        let facts = Facts {
+            active: Active::Alone,
+            editing: false,
+            modified: false,
+            path: "",
+            direction: None,
+            zoom: Some(200),
+            caret: None,
+            count: None,
+            count_scope: None,
+            dot: false,
+        };
+        for scale in [1.0_f32, 1.1, 1.1875, 1.25, 1.5, 1.75, 2.0] {
+            let mut kept = Kept::default();
+            // The bar's top is on a whole pixel, as in a window.
+            let top_px = (40.0 * scale).round();
+            let (w, h) = (
+                (400.0 * scale) as u32,
+                top_px as u32 + (HEIGHT * scale) as u32,
+            );
+            let mut pixmap = Pixmap::new(w, h).unwrap();
+            let mut painter = Painter::new(&mut pixmap, &mut fonts, None, scale);
+            let row = (0.0, top_px / scale, 400.0);
+            draw(&mut painter, &theme, &mut kept, &facts, row, paper, scale);
+            drop(painter);
+            // The rows with ink between two columns, under the hairline.
+            let middle = |from: f32, to: f32| {
+                let inked: Vec<u32> = (top_px as u32 + 3..h)
+                    .filter(|&y| {
+                        ((from * scale) as u32..(to * scale) as u32).any(|x| {
+                            let p = pixmap.pixel(x, y).unwrap();
+                            p.red().abs_diff(250) > 60
+                        })
+                    })
+                    .collect();
+                let (first, last) = (inked[0], inked[inked.len() - 1]);
+                (first + last + 1) as f32 / 2.0
+            };
+            let icon = middle(PAD + ICON + GAP, PAD + 2.0 * ICON + GAP);
+            let text = middle(100.0, 400.0);
+            assert!(
+                (icon - text).abs() <= 1.0,
+                "at {scale}: the icon's middle is at {icon}, the text's at {text}"
+            );
+        }
     }
 
     #[test]
