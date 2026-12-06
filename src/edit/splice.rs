@@ -205,7 +205,11 @@ impl Ledger {
         let mut base = 0;
         let mut take = |bytes: &str, cur: &mut usize| {
             let keep = bytes.len().min(cur_pos.saturating_sub(*cur));
-            count += bytes[..keep].matches('\n').count();
+            // The byte of a line break is in no other character of
+            // UTF-8. memchr counts it many bytes at a time, where
+            // `str::matches` goes one match at a time, milliseconds
+            // a key far down a big file.
+            count += memchr::memchr_iter(b'\n', &bytes.as_bytes()[..keep]).count();
             *cur += bytes.len();
         };
         for s in &self.splices {
@@ -937,6 +941,33 @@ mod tests {
         );
         let mut led = ledger("aaa\nbbb\nccc\n");
         assert_eq!(led.edit(3..4, ""), 0..1, "a join dirties the joined line");
+    }
+
+    /// The lines before an offset, counted over the pieces, are the
+    /// line breaks of the current text before it: at each offset of a
+    /// text whose splices add a line break, remove one and stand
+    /// beside characters of several bytes.
+    #[test]
+    fn the_lines_before_an_offset_are_the_line_breaks_of_the_text_before_it() {
+        let mut led = ledger("a\u{e9}\nbbb\n\nccc\nd\u{20ac}d\n\n");
+        let at = led.current().find("bbb").expect("the second line");
+        led.splice(at..at, "x\ny");
+        let at = led.current().find("\n\nccc").expect("the empty line");
+        led.splice(at..at + 1, "");
+        let at = led.current().find('\u{20ac}').expect("the euro sign");
+        led.splice(at..at + 3, "\u{20ac}\n\u{20ac}");
+        let text = led.current();
+        assert_eq!(text, "a\u{e9}\nx\nybbb\nccc\nd\u{20ac}\n\u{20ac}d\n\n");
+        assert_eq!(led.splice_count(), 3, "three splices stand");
+        for at in (0..=text.len()).filter(|&at| text.is_char_boundary(at)) {
+            assert_eq!(
+                led.newlines_before(at),
+                text[..at].matches('\n').count(),
+                "at byte {at}"
+            );
+        }
+        let at = text.find("ccc").expect("the fourth line") + 1;
+        assert_eq!(led.edit(at..at, "z"), 3..4, "a letter in the fourth line");
     }
 
     /// The ledger a park keeps over its page's text, the heading of the
