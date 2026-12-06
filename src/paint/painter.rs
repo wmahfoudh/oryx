@@ -318,6 +318,42 @@ impl<'a> Painter<'a> {
         }
     }
 
+    /// Fills a mask of coverage with one color, over what the canvas
+    /// holds. `(x, y)` is the mask's top left in logical units, set on
+    /// a whole pixel; the mask itself is in physical pixels, `width`
+    /// to a row, and is not scaled.
+    pub fn mask(&mut self, x: f32, y: f32, width: u32, alpha: &[u8], color: Rgba) {
+        if width == 0 {
+            return;
+        }
+        let s = self.scale;
+        let (x0, y0) = ((x * s).round() as i32, (y * s).round() as i32);
+        let height = (alpha.len() / width as usize) as u32;
+        self.mark(x0 as f32, y0 as f32, width as f32, height as f32);
+        let stride = self.pixmap.width() as i32;
+        let (bx0, by0, bx1, by1) = self.bounds();
+        let data = self.pixmap.data_mut();
+        for (at, cover) in alpha.iter().enumerate() {
+            let tx = x0 + (at as u32 % width) as i32;
+            let ty = y0 + (at as u32 / width) as i32;
+            if tx < bx0 || ty < by0 || tx >= bx1 || ty >= by1 {
+                continue;
+            }
+            let a = *cover as u32 * color.a as u32 / 255;
+            if a == 0 {
+                continue;
+            }
+            // The canvas is premultiplied: source over.
+            let i = ((ty * stride + tx) * 4) as usize;
+            let over =
+                |src: u8, dst: u8| (src as u32 * a / 255 + dst as u32 * (255 - a) / 255) as u8;
+            data[i] = over(color.r, data[i]);
+            data[i + 1] = over(color.g, data[i + 1]);
+            data[i + 2] = over(color.b, data[i + 2]);
+            data[i + 3] = (a + data[i + 3] as u32 * (255 - a) / 255) as u8;
+        }
+    }
+
     pub fn measure(&mut self, text: &str, family: &str, size: f32, weight: u16) -> f32 {
         let buffer = self.shape(text, family, size * self.scale, weight);
         first_line_width(&buffer) / self.scale

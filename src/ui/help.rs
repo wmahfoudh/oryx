@@ -20,7 +20,7 @@ pub fn welcome(tip: usize) -> String {
          `{}` shows or hides the folder sidebar, where you browse and open files.\n\n\
          `{}` opens the settings: fonts, sizes and the interface scale, \
          if the page looks too small or too large on this screen, and the \
-         line numbers, the word count, autosave and the input method.\n\n\
+         line numbers, the status bar, autosave and the input method.\n\n\
          `{}` lists the shortcuts, the markdown syntax and the math commands.\n\n\
          {}\n\
          You can also drag and drop a file here.\n\n\
@@ -555,7 +555,7 @@ pub const TIPS: &[Tip] = &[
     Tip {
         kind: TipKind::Tip,
         area: Area::Editing,
-        text: r#"To turn on the word count, open the settings with `Ctrl+,`. A markdown or text file shows its words, characters, lines and reading time in the bottom right corner. A code file shows its lines and characters. Select some text to count only that part."#,
+        text: r#"To turn on the status bar, open the settings with `Ctrl+,`. A row under the page shows the path of the file, the line and the column of the caret, and the words, characters, lines and reading time. Select some text to count only that part."#,
     },
     Tip {
         kind: TipKind::Tip,
@@ -605,7 +605,7 @@ pub const TIPS: &[Tip] = &[
     Tip {
         kind: TipKind::Tip,
         area: Area::Looks,
-        text: r#"`Ctrl+,` opens the settings: the body font and the code font, their sizes, the interface scale, the line numbers, the word count, autosave and the input method."#,
+        text: r#"`Ctrl+,` opens the settings: the body font and the code font, their sizes, the interface scale, the line numbers, the status bar, autosave and the input method."#,
     },
     Tip {
         kind: TipKind::Tip,

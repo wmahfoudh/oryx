@@ -37,8 +37,8 @@ pub enum Action {
     /// Show or hide the line numbers of a file of lines, and persist
     /// the choice.
     SetLineNumbers(bool),
-    /// Show or hide the corner word count, and persist the choice.
-    SetWordCount(bool),
+    /// Show or hide the status bar, and persist the choice.
+    SetStatusBar(bool),
     /// Save the open file when the window loses focus, or stop doing
     /// so, and persist the choice.
     SetSaveOnFocusLoss(bool),

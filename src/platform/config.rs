@@ -54,9 +54,12 @@ pub struct Config {
     /// shows its line numbers in the left margin; off by default, an
     /// on/off row in the settings dialog.
     pub line_numbers: bool,
-    /// Whether the corner of the page shows the file's word count; off
-    /// by default, an on/off row in the settings dialog.
-    pub word_count: bool,
+    /// Whether the status bar shows under the page; off by default, an
+    /// on/off row in the settings dialog. Its key in the file is the
+    /// one of the corner word count, which the bar replaced: a file
+    /// with the count on shows the bar.
+    #[serde(rename = "word_count")]
+    pub status_bar: bool,
     /// Whether the open file is saved when the window loses focus; off
     /// by default, since it writes without asking. An on/off row in the
     /// settings dialog.
@@ -136,7 +139,7 @@ impl Default for Config {
             justify_markdown: false,
             ui_scale: 1.0,
             line_numbers: false,
-            word_count: false,
+            status_bar: false,
             save_on_focus_loss: false,
             save_after_pause: 0,
             input_method: false,
@@ -627,10 +630,10 @@ mod tests {
         let path = temp_path("unreadable.toml");
         std::fs::write(&path, "theme = [broken").unwrap();
         let (mut config, seen) = load_with_baseline(&path);
-        config.word_count = true;
+        config.status_bar = true;
         let _ = save_changes(&path, &config, &seen);
         let on_disk = load_from(&path);
-        assert!(on_disk.word_count);
+        assert!(on_disk.status_bar);
         assert_eq!(on_disk.theme, Config::default().theme);
         std::fs::remove_file(&path).unwrap();
     }
@@ -640,7 +643,7 @@ mod tests {
         let path = temp_path("newer.toml");
         std::fs::write(&path, "from_a_newer_oryx = 3\nword_count = false\n").unwrap();
         let (mut config, seen) = load_with_baseline(&path);
-        config.word_count = true;
+        config.status_bar = true;
         let _ = save_changes(&path, &config, &seen);
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("from_a_newer_oryx = 3"), "{text}");
@@ -778,7 +781,7 @@ mod tests {
             justify_markdown: true,
             ui_scale: 1.15,
             line_numbers: true,
-            word_count: true,
+            status_bar: true,
             save_on_focus_loss: true,
             save_after_pause: 5,
             input_method: true,
@@ -1110,13 +1113,29 @@ mod tests {
     }
 
     #[test]
-    fn the_word_count_starts_off_and_an_older_config_keeps_it_so() {
-        assert!(!Config::default().word_count);
+    fn the_status_bar_starts_off_and_an_older_config_keeps_it_so() {
+        assert!(!Config::default().status_bar);
         let path = temp_path("no-word-count-key.toml");
         std::fs::write(&path, "theme = \"nord\"\n").unwrap();
         let loaded = load_from(&path);
         std::fs::remove_file(&path).unwrap();
-        assert!(!loaded.word_count);
+        assert!(!loaded.status_bar);
+    }
+
+    /// The bar took the key of the corner word count: a file written
+    /// with the count on shows the bar, and the key keeps its name.
+    #[test]
+    fn a_file_with_the_word_count_on_shows_the_status_bar() {
+        let path = temp_path("word-count-on.toml");
+        std::fs::write(&path, "word_count = true\n").unwrap();
+        let (mut config, seen) = load_with_baseline(&path);
+        assert!(config.status_bar);
+        config.status_bar = false;
+        let _ = save_changes(&path, &config, &seen);
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(text.contains("word_count = false"), "{text}");
+        assert!(!text.contains("status_bar"), "{text}");
     }
 
     #[test]

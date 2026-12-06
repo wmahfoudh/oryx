@@ -51,6 +51,7 @@ use oryx::ui::export::{ExportDialog, ExportProgress};
 use oryx::ui::goto::{self, GotoState};
 use oryx::ui::help;
 use oryx::ui::history::{self, History};
+use oryx::ui::icons::Icons;
 use oryx::ui::notice::{self, Notice};
 use oryx::ui::occurrences::{self, Occurrences};
 use oryx::ui::outline::{entry_offset, heading_anchor, heading_by_anchor, OutlineTree};
@@ -61,6 +62,7 @@ use oryx::ui::search::{self, BarHit, ReplaceRow, SearchState};
 use oryx::ui::selection::{self, window_rects, ModelPos, Selection};
 use oryx::ui::settings::{self, Settings};
 use oryx::ui::sidebar::{self, Sidebar};
+use oryx::ui::statusbar;
 use oryx::ui::textfield::{Edit, TextField};
 use oryx::ui::theme_browser::ThemeBrowser;
 use oryx::ui::theme_editor::ThemeEditor;
@@ -451,6 +453,7 @@ pub fn run(
         piped_at_start,
         piped_file: None,
         count_line: None,
+        icons: Icons::default(),
         count_key: None,
         count_at: None,
         count_inbox: std::sync::mpsc::channel(),
@@ -1352,6 +1355,25 @@ fn deleted_notice(folder_exists: bool) -> &'static str {
     }
 }
 
+/// The status bar's height in physical pixels, a whole number of
+/// them, in a window `window_h` rows high: none while the setting is
+/// off, and none in a window under three bars high, which has no rows
+/// to give.
+fn bar_rows(on: bool, scale: f32, window_h: u32) -> u32 {
+    let bar = (statusbar::HEIGHT * scale).round() as u32;
+    if on && window_h >= 3 * bar {
+        bar
+    } else {
+        0
+    }
+}
+
+/// The reader's home folder, asked once: the status bar writes it `~`.
+fn home_folder() -> Option<&'static Path> {
+    static HOME: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    HOME.get_or_init(std::env::home_dir).as_deref()
+}
+
 fn window_title(book: Option<&str>, path: Option<&Path>, dirty: bool, editing: bool) -> String {
     let dot = if dirty { "\u{25CF} " } else { "" };
     let mode = if editing { "editing \u{00B7} " } else { "" };
@@ -1862,9 +1884,11 @@ struct App {
     /// at its next turn so the settings and positions are saved as at
     /// any quit.
     display_lost: Option<String>,
-    /// The corner word count's text, while the setting is on and the
-    /// open file is one that gets a count.
+    /// The count's text for the status bar, while the bar is on and
+    /// the open file is one that gets a count.
     count_line: Option<String>,
+    /// The status bar's icons, rendered at the sizes asked so far.
+    icons: Icons,
     /// What the shown count was taken from; a frame that finds it
     /// changed schedules the next count.
     count_key: Option<CountKey>,
@@ -1898,7 +1922,7 @@ struct App {
 /// corner's line, None for a page that shows no count.
 type CountResult = (u64, Option<String>);
 
-/// What a corner count was taken from. The source's address and length
+/// What a count was taken from. The source's address and length
 /// stand for its text: an open or an edit allocates the new text while
 /// the old still lives, so the address moves with it.
 #[derive(Debug, Clone, PartialEq)]
@@ -2002,8 +2026,84 @@ impl App {
     fn viewport_h(&self) -> f32 {
         self.gfx
             .as_ref()
-            .map(|g| g.window.inner_size().height as f32)
+            .map(|g| {
+                let height = g.window.inner_size().height;
+                (height - self.bar_px(height)) as f32
+            })
             .unwrap_or(0.0)
+    }
+
+    /// The status bar's rows in a window `window_h` rows high.
+    fn bar_px(&self, window_h: u32) -> u32 {
+        bar_rows(self.config.status_bar, self.scale, window_h)
+    }
+
+    /// Whether the pointer is on the status bar, which takes no click
+    /// and shows nothing of the page under it.
+    fn over_status_bar(&self) -> bool {
+        let Some(height) = self.gfx.as_ref().map(|g| g.window.inner_size().height) else {
+            return false;
+        };
+        let bar = self.bar_px(height);
+        bar > 0 && self.cursor.y >= f64::from(height - bar) && self.cursor.x as f32 >= self.inset()
+    }
+
+    /// The caret's line, and its column when it is counted, both from
+    /// 1, for the status bar. None when the editor is closed.
+    fn caret_place(&self) -> Option<(usize, Option<usize>)> {
+        if self.mode != edit::Mode::Edit {
+            return None;
+        }
+        let offset = self.caret?.offset;
+        let BlockKind::CodeBlock { lines, .. } = &self.document.blocks.first()?.kind else {
+            return None;
+        };
+        let source = &self.document.source;
+        let row = lines.row_at(source, offset)?;
+        // The row after the last line break has no line of its own:
+        // it starts at the text's end.
+        let start = lines.line_start(row).unwrap_or(source.len());
+        Some((row + 1, statusbar::column(source, start, offset)))
+    }
+
+    /// What the status bar shows, but for the path, the count and the
+    /// dot, which the frame hands over.
+    fn bar_facts(&self) -> statusbar::Facts<'static> {
+        let active = if self.sidebar.is_none() {
+            statusbar::Active::Alone
+        } else if self.key_pane == KeyPane::Sidebar && self.mode == edit::Mode::Read {
+            statusbar::Active::Sidebar
+        } else {
+            statusbar::Active::Document
+        };
+        let modified = self.undo.as_ref().is_some_and(Undo::is_dirty)
+            || (self.file_deleted && self.writable());
+        let direction = match self.cfg.direction {
+            DirectionMode::Auto => None,
+            DirectionMode::Ltr => Some(statusbar::Forced::Ltr),
+            DirectionMode::Rtl => Some(statusbar::Forced::Rtl),
+        };
+        let percent = (self.user_zoom * 100.0).round() as u32;
+        // The room of the count, by the file's name alone: the frame
+        // builds no count job, which would copy a selection's text.
+        let counted = self.help_stash.is_none() && !self.open_failed;
+        let count_scope = self
+            .path
+            .as_deref()
+            .filter(|_| counted)
+            .and_then(|path| count::scope(load::detect(path)));
+        statusbar::Facts {
+            active,
+            editing: self.mode == edit::Mode::Edit,
+            modified,
+            path: "",
+            direction,
+            zoom: (percent != 100).then_some(percent),
+            caret: self.caret_place(),
+            count: None,
+            count_scope,
+            dot: false,
+        }
     }
 
     fn scroll_to(&mut self, y: DocY) {
@@ -3510,19 +3610,19 @@ impl App {
     /// frame's own check would read as no change; and a count still out
     /// read the older text, so its figures are not for this page.
     fn count_after_edit(&mut self) {
-        if self.config.word_count {
+        if self.config.status_bar {
             self.count_asked += 1;
             self.count_at = Some(Instant::now() + wordcount::REST);
         }
     }
 
-    /// Schedules the corner count when what it was taken from changed:
+    /// Schedules the count when what it was taken from changed:
     /// the file, its text, the selection or the surface. The same file
     /// rests first and keeps its figures meanwhile. Another file's
     /// figures never stand over this one: they clear, and the count
     /// runs right after the frame, so the frame itself stays cheap.
     fn watch_count(&mut self) {
-        if !self.config.word_count {
+        if !self.config.status_bar {
             return;
         }
         let source = (
@@ -3605,10 +3705,10 @@ impl App {
         }
     }
 
-    /// What the corner counts. Books, comics, the welcome page, the
+    /// What the status bar counts. Books, comics, the welcome page, the
     /// help page and an open error's message get no count.
     fn count_job(&self) -> Option<count::Job> {
-        if !self.config.word_count || self.help_stash.is_some() || self.open_failed {
+        if !self.config.status_bar || self.help_stash.is_some() || self.open_failed {
             return None;
         }
         let kind = load::detect(self.path.as_ref()?);
@@ -3629,7 +3729,7 @@ impl App {
     /// another file has overtaken is dropped.
     fn fold_count(&mut self) {
         while let Ok((asked, line)) = self.count_inbox.1.try_recv() {
-            if asked == self.count_asked && self.config.word_count {
+            if asked == self.count_asked && self.config.status_bar {
                 self.count_line = line;
                 self.request_redraw();
             }
@@ -6759,6 +6859,9 @@ impl App {
                 let (x, y) = self.ui_cursor();
                 self.sidebar_click(x, y);
                 self.move_ownership(PaneAct::ClickSidebar);
+            } else if self.over_status_bar() {
+                // The status bar takes no click, and a press on it
+                // reaches nothing of the page under it.
             } else {
                 self.move_ownership(PaneAct::ClickDocument);
                 self.scrollbar_press();
@@ -7421,7 +7524,7 @@ impl App {
                     code_size: self.cfg.code_size,
                     ui_scale: self.config.ui_scale,
                     line_numbers: self.config.line_numbers,
-                    word_count: self.config.word_count,
+                    status_bar: self.config.status_bar,
                     input_method: self.config.input_method,
                     save_on_focus_loss: self.config.save_on_focus_loss,
                     save_after_pause: self.config.save_after_pause,
@@ -8997,8 +9100,8 @@ impl App {
                 // checks whether they need more room than the margin.
                 self.band = None;
             }
-            OverlayResult::Apply(Action::SetWordCount(on)) => {
-                self.config.word_count = on;
+            OverlayResult::Apply(Action::SetStatusBar(on)) => {
+                self.config.status_bar = on;
                 self.view_dirty = true;
                 // The next frame finds no count taken and runs one; a
                 // count still out is overtaken.
@@ -9285,14 +9388,17 @@ impl App {
             && self
                 .logical_width()
                 .is_some_and(|width| search::toggle_hit(width, ux, uy));
+        // The status bar covers the page's rows under it: no link and
+        // no word of the page is under the pointer there.
+        let on_page = !on_edge && !self.over_status_bar();
         let hovering = on_toggle
-            || (!on_edge
+            || (on_page
                 && self.layout.as_ref().is_some_and(|l| {
                     l.link_at(&self.document, x, y).is_some()
                         || l.summary_at(&self.document, x, y).is_some()
                         || (self.mode == edit::Mode::Read && l.checkbox_at(x, y).is_some())
                 }));
-        let tip = (!on_edge)
+        let tip = on_page
             .then(|| {
                 self.layout
                     .as_ref()
@@ -9670,8 +9776,12 @@ impl App {
         };
         let avail_px = size.width.saturating_sub(inset).max(1);
         let avail = avail_px as f32;
+        // The page's rows: the window's, less the status bar's. Each
+        // read of the view's height in this frame takes it from here.
+        let bar_px = self.bar_px(size.height);
+        let view_px = size.height - bar_px;
         self.sync_gutter(avail);
-        self.sync_comic_viewport(size.height as f32);
+        self.sync_comic_viewport(view_px as f32);
         let budget = if self.start_pass(avail) {
             OPEN_SLICE
         } else {
@@ -9708,7 +9818,7 @@ impl App {
         // viewport under a live gesture.
         let mut slid = false;
         {
-            let (view, page) = self.page_at(size.height as f32);
+            let (view, page) = self.page_at(view_px as f32);
             view.clamp(&page);
         }
         if let Some(lay) = self.layout.as_mut() {
@@ -9721,7 +9831,7 @@ impl App {
                 lay,
                 Some(&self.pool),
                 self.view.scroll_y,
-                size.height as f32,
+                view_px as f32,
                 !interactive,
             );
             // Anything the slide, the pass or a recolor left unindexed
@@ -9739,7 +9849,7 @@ impl App {
         self.sync_search();
         self.settle_search_anchor();
         {
-            let (view, page) = self.page_at(size.height as f32);
+            let (view, page) = self.page_at(view_px as f32);
             view.settle_landing(&page);
         }
         self.after_scroll();
@@ -9748,7 +9858,7 @@ impl App {
         // once its line is placed, inside the same re-window the search
         // landing uses. A landing that still waits comes first.
         if self.view.caret_snap && self.view.pending_row.is_none() {
-            let (view, mut page) = self.page_at(size.height as f32);
+            let (view, mut page) = self.page_at(view_px as f32);
             view.caret_snap = !view.settle_caret(&mut page);
             self.after_scroll();
         }
@@ -9766,7 +9876,7 @@ impl App {
                     lay,
                     Some(&self.pool),
                     self.view.scroll_y,
-                    size.height as f32,
+                    view_px as f32,
                     !interactive,
                 );
                 lay.index_more();
@@ -9794,10 +9904,10 @@ impl App {
         self.view.release_thumb_landing();
         self.view.release_parked_row();
         {
-            let (view, page) = self.page_at(size.height as f32);
+            let (view, page) = self.page_at(view_px as f32);
             view.show_waiting_row(&page);
         }
-        let preview = self.preview_frame(avail_px, size.height);
+        let preview = self.preview_frame(avail_px, view_px);
         let thumb = self.thumb();
         let lay = self.layout.as_ref().expect("layout exists");
         let numbers = self.numbers_color();
@@ -9814,7 +9924,7 @@ impl App {
             let taken = !interactive
                 && self.band.as_mut().is_some_and(|band| {
                     band.width == avail_px
-                        && band.height == size.height * 5
+                        && band.height == view_px * 5
                         && rows.into_iter().all(|rows| {
                             band.patch(lay, document, theme, fonts, media, numbers, rows, reach)
                         })
@@ -9826,8 +9936,8 @@ impl App {
         }
         let band_usable = self.band.as_ref().is_some_and(|b| {
             b.width == avail_px
-                && b.height == size.height * 5
-                && !b.needs_repaint(frame_y, size.height as f32)
+                && b.height == view_px * 5
+                && !b.needs_repaint(frame_y, view_px as f32)
         });
         // The selection's boxes for a frame that paints, on the lines a
         // band can cover: it starts at most four views above the view,
@@ -9835,7 +9945,7 @@ impl App {
         // A run is found by its own height and boxed at its line's, so
         // the runs are read a tallest line further, in a window of a
         // few pixels too.
-        let view_h = size.height as f32;
+        let view_h = view_px as f32;
         let reach = view_h.max(metrics::tallest_line(
             self.cfg.body_size,
             self.cfg.code_size,
@@ -9876,7 +9986,7 @@ impl App {
             );
         }
 
-        let size_tag = (size.width, size.height);
+        let size_tag = (size.width, view_px);
         let mut direct: Option<Vec<u32>> = None;
         if !band_usable {
             let build_now = !interactive && self.pending_band_for == Some(size_tag);
@@ -9891,7 +10001,7 @@ impl App {
                     numbers,
                     frame_y,
                     avail_px,
-                    size.height,
+                    view_px,
                 ));
                 self.pending_band_for = None;
             } else {
@@ -9905,7 +10015,7 @@ impl App {
                     numbers,
                     frame_y,
                     avail_px,
-                    size.height,
+                    view_px,
                 ));
                 self.pending_band_for = (!interactive).then_some(size_tag);
             }
@@ -9921,7 +10031,7 @@ impl App {
                 .band
                 .as_ref()
                 .expect("band exists")
-                .view(frame_y, size.height),
+                .view(frame_y, view_px),
         };
 
         // Read before the frame borrows the graphics: the outline's end
@@ -9934,6 +10044,12 @@ impl App {
         self.busy.note(working, now);
         let dot = self.busy.shows(now);
         self.dot_shown = dot;
+        let bar_facts = (bar_px > 0).then(|| self.bar_facts());
+        let bar_path = self
+            .path
+            .as_deref()
+            .filter(|_| bar_px > 0 && self.help_stash.is_none())
+            .map(|path| statusbar::home_short(path, home_folder()));
         let Some(gfx) = self.gfx.as_mut() else {
             return;
         };
@@ -9958,13 +10074,28 @@ impl App {
             // the sidebar offset.
             let bw = avail_px as usize;
             let stride = size.width as usize;
-            for row in 0..size.height as usize {
+            for row in 0..view_px as usize {
                 let src = row * bw;
                 let dst = row * stride + inset as usize;
                 if src + bw > view.len() || dst + bw > buffer.len() {
                     break;
                 }
                 buffer[dst..dst + bw].copy_from_slice(&view[src..src + bw]);
+            }
+        }
+        // The status bar's rows, in the page's color and on whole
+        // pixels: the page's copy stops above them, and the bar is
+        // composited over them further down, its edges on fractions
+        // of a pixel at some scales.
+        if bar_px > 0 {
+            let paper = paint::paper(&self.document, &self.theme);
+            let value = oryx::paint::pixel(paper.r, paper.g, paper.b);
+            let stride = size.width as usize;
+            for row in view_px as usize..size.height as usize {
+                let start = row * stride + (inset as usize).min(stride);
+                if let Some(cells) = buffer.get_mut(start..(row + 1) * stride) {
+                    cells.fill(value);
+                }
             }
         }
         // The caret's line shows its number in a box, so it is found at
@@ -9986,7 +10117,7 @@ impl App {
                 paint::gutter::strip(&mut self.fonts, lay, &self.document, 0, line, paper, ink)
             });
             if let Some(strip) = strip {
-                draw_strip(&mut buffer, size.width, size.height, inset, frame_y, &strip);
+                draw_strip(&mut buffer, size.width, view_px, inset, frame_y, &strip);
             }
         }
         if let Some(thumb) = thumb {
@@ -9995,14 +10126,7 @@ impl App {
             } else {
                 self.theme.ui.scrollbar
             };
-            scrollbar::draw(
-                &mut buffer,
-                size.width,
-                size.height,
-                thumb,
-                color,
-                self.scale,
-            );
+            scrollbar::draw(&mut buffer, size.width, view_px, thumb, color, self.scale);
         }
         // The editing cue: a hairline in the selection role along the
         // document's top edge, the title's mode word visible in the
@@ -10010,7 +10134,7 @@ impl App {
         if self.mode == edit::Mode::Edit {
             let color = self.theme.ui.selection_bg;
             let value = oryx::paint::pixel(color.r, color.g, color.b);
-            let h = (self.scale as u32).max(1).min(size.height);
+            let h = (self.scale as u32).max(1).min(view_px);
             for y in 0..h {
                 let row = (y * size.width) as usize;
                 for x in inset as usize..size.width as usize {
@@ -10028,7 +10152,7 @@ impl App {
         if live == Some(CaretAt::Text) && placed {
             if let Some(c) = self.caret {
                 if let Some(b) = c.geometry(lay, &self.document, &mut self.fonts) {
-                    let (w, h) = (size.width, size.height);
+                    let (w, h) = (size.width, view_px);
                     self.text_caret = Some(caret_bar(w, h, inset, frame_y, self.scale, b));
                     if composing.is_some() {
                         composing_at = Some((c, b));
@@ -10036,7 +10160,7 @@ impl App {
                         draw_caret(
                             &mut buffer,
                             size.width,
-                            size.height,
+                            view_px,
                             inset,
                             frame_y,
                             self.scale,
@@ -10091,7 +10215,7 @@ impl App {
                     side,
                     lay,
                     self.view.scroll_y,
-                    size.height as f32,
+                    view_px as f32,
                     pending,
                 )
             } else {
@@ -10189,13 +10313,14 @@ impl App {
                 *stale = painter.dirty();
             }
         }
-        // A notice takes the same corner for its two seconds.
+        // The status bar, under the page. With the bar off the busy
+        // dot alone is in the corner, where a notice takes its place
+        // for its two seconds.
         let noticed = self
             .notice
             .as_ref()
             .is_some_and(|notice| notice.alpha(Instant::now()).is_some());
-        let count = self.count_line.as_deref();
-        if !noticed && (count.is_some() || dot) {
+        if bar_facts.is_some() || (!noticed && dot) {
             let fits = self
                 .notice_canvas
                 .as_ref()
@@ -10206,15 +10331,37 @@ impl App {
             }
             if let Some((canvas, stale)) = self.notice_canvas.as_mut() {
                 let mut painter = Painter::new(canvas, &mut self.fonts, stale.take(), self.scale);
-                wordcount::draw(
-                    &mut painter,
-                    &self.theme,
-                    count,
-                    dot,
-                    paint::paper(&self.document, &self.theme),
-                    size.width as f32 / self.scale,
-                    size.height as f32 / self.scale,
-                );
+                match bar_facts {
+                    Some(facts) => {
+                        let facts = statusbar::Facts {
+                            path: bar_path.as_deref().unwrap_or(""),
+                            count: self.count_line.as_deref(),
+                            dot,
+                            ..facts
+                        };
+                        let row = (
+                            inset as f32 / self.scale,
+                            view_px as f32 / self.scale,
+                            avail / self.scale,
+                        );
+                        statusbar::draw(
+                            &mut painter,
+                            &self.theme,
+                            &mut self.icons,
+                            &facts,
+                            row,
+                            paint::paper(&self.document, &self.theme),
+                            self.scale,
+                        );
+                    }
+                    None => wordcount::draw(
+                        &mut painter,
+                        &self.theme,
+                        paint::paper(&self.document, &self.theme),
+                        size.width as f32 / self.scale,
+                        size.height as f32 / self.scale,
+                    ),
+                }
                 painter.composite(&mut buffer, size.width);
                 *stale = painter.dirty();
             }
@@ -10242,7 +10389,7 @@ impl App {
                     n.text(),
                     alpha,
                     size.width as f32 / self.scale,
-                    size.height as f32 / self.scale,
+                    view_px as f32 / self.scale,
                 );
                 painter.composite(&mut buffer, size.width);
                 *stale = painter.dirty();
@@ -12690,6 +12837,27 @@ mod tests {
             Some(0.0),
             "up from the top holds the start"
         );
+    }
+
+    /// The status bar takes a whole number of pixels from the view, at
+    /// each scale, none while it is off, and none in a window under
+    /// three bars high.
+    #[test]
+    fn the_status_bar_takes_whole_rows_from_a_window_with_room_for_it() {
+        assert_eq!(super::bar_rows(false, 1.0, 600), 0, "off");
+        assert_eq!(super::bar_rows(true, 1.0, 600), 24);
+        assert_eq!(super::bar_rows(true, 1.25, 600), 30);
+        assert_eq!(super::bar_rows(true, 1.1, 600), 26, "26.4 rows, rounded");
+        assert_eq!(super::bar_rows(true, 2.0, 600), 48);
+        assert_eq!(super::bar_rows(true, 1.0, 72), 24, "three bars high");
+        assert_eq!(super::bar_rows(true, 1.0, 71), 0);
+        assert_eq!(super::bar_rows(true, 1.0, 0), 0);
+        for height in 0..200 {
+            assert!(
+                super::bar_rows(true, 1.25, height) < height.max(1),
+                "{height}"
+            );
+        }
     }
 
     #[test]

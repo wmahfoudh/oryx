@@ -1,0 +1,594 @@
+//! The status bar: a row under the page with the facts of the open
+//! file. It is in the page's own color (`paint::paper`), its texts in
+//! the theme's comment color, the one quiet text color each theme
+//! keeps readable there. It takes no key and no click.
+//!
+//! Each fact has a zone with a place and a room of its own, so that a
+//! zone that fills or empties moves no other. From the left: what has
+//! the keys, the mode, modified, the path. From the right: the busy
+//! dot, the count, the caret, the zoom, the forced direction. The path
+//! takes the room between the two groups.
+
+use crate::doc::count::{self, Counts, Scope};
+use crate::paint::painter::Painter;
+use crate::style::fonts::BODY_FAMILY;
+use crate::style::theme::{Rgba, Theme};
+use crate::ui::icons::{Icon, Icons};
+use crate::ui::sidebar;
+use crate::ui::wordcount::{DOT, SIZE};
+
+/// The bar's height, its hairline included.
+pub const HEIGHT: f32 = 24.0;
+const ICON: f32 = 14.0;
+/// At each end of the bar.
+const PAD: f32 = 10.0;
+/// Between two zones.
+const GAP: f32 = 12.0;
+/// The least room a path is shown in.
+const PATH_MIN: f32 = 60.0;
+/// How strong the hairline at the bar's top is, as a share of the
+/// text's color.
+const LINE: f32 = 0.4;
+
+/// What has the keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Active {
+    Sidebar,
+    /// The document, beside an open sidebar.
+    Document,
+    /// The document, the sidebar hidden.
+    Alone,
+}
+
+/// A direction the reader forced with `Ctrl+D`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Forced {
+    Ltr,
+    Rtl,
+}
+
+/// What the bar shows.
+#[derive(Debug, Clone, Copy)]
+pub struct Facts<'a> {
+    pub active: Active,
+    pub editing: bool,
+    pub modified: bool,
+    /// The path of the open file, empty when it has none.
+    pub path: &'a str,
+    pub direction: Option<Forced>,
+    /// The zoom in percent, None at 100.
+    pub zoom: Option<u32>,
+    /// The caret's line, and its column when it is counted, both from
+    /// 1. None when the editor is closed.
+    pub caret: Option<(usize, Option<usize>)>,
+    pub count: Option<&'a str>,
+    /// The kind of count the open file gets, which sizes the count's
+    /// room before a count has come. None for a file with no count.
+    pub count_scope: Option<Scope>,
+    pub dot: bool,
+}
+
+/// The room of each zone of text: the width of its widest usual text,
+/// or of its own text when that is wider. Zero for no zone.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rooms {
+    pub zoom: f32,
+    pub caret: f32,
+    pub count: f32,
+}
+
+/// Where each zone starts. None for a zone the bar has no room for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Places {
+    pub active: f32,
+    pub mode: f32,
+    pub modified: Option<f32>,
+    /// The path's left and its room.
+    pub path: Option<(f32, f32)>,
+    pub direction: Option<f32>,
+    pub zoom: Option<f32>,
+    pub caret: Option<f32>,
+    /// The count's left and its room: the text ends at the room's end.
+    pub count: Option<(f32, f32)>,
+    pub dot: f32,
+}
+
+/// The zones that leave a bar too narrow for them, in the order they
+/// leave. The two icons at the left and the dot stay. The path is
+/// shown wherever the zones that are left leave it 60 px, so it can
+/// come back when a wide zone leaves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Leaves {
+    Count,
+    Zoom,
+    Direction,
+    Caret,
+    Modified,
+}
+
+const LEAVING: [Leaves; 5] = [
+    Leaves::Count,
+    Leaves::Zoom,
+    Leaves::Direction,
+    Leaves::Caret,
+    Leaves::Modified,
+];
+
+/// Places the zones in a bar that starts at `left` and is `width`
+/// wide. A zone keeps its room whether it shows something or not.
+pub fn places(left: f32, width: f32, rooms: Rooms) -> Places {
+    let dot = left + width - PAD - DOT;
+    let mut gone = 0;
+    loop {
+        let shown = |zone: Leaves| !LEAVING[..gone].contains(&zone);
+        let mut x = dot;
+        let mut seat = |room: f32| {
+            x -= GAP + room;
+            x
+        };
+        let count = (shown(Leaves::Count) && rooms.count > 0.0).then(|| seat(rooms.count));
+        let caret = shown(Leaves::Caret).then(|| seat(rooms.caret));
+        let zoom = shown(Leaves::Zoom).then(|| seat(rooms.zoom));
+        let direction = shown(Leaves::Direction).then(|| seat(ICON));
+        let right = x;
+        let active = left + PAD;
+        let mode = active + ICON + GAP;
+        let modified = shown(Leaves::Modified).then_some(mode + ICON + GAP);
+        let end = modified.unwrap_or(mode) + ICON;
+        let room = right - GAP - (end + GAP);
+        if room < 0.0 && gone < LEAVING.len() {
+            gone += 1;
+            continue;
+        }
+        return Places {
+            active,
+            mode,
+            modified,
+            path: (room >= PATH_MIN).then_some((end + GAP, room)),
+            direction,
+            zoom,
+            caret,
+            count: count.map(|x| (x, rooms.count)),
+            dot,
+        };
+    }
+}
+
+/// The path as the bar shows it in `room`: whole when it fits. Else
+/// its folders are cut at their end with an ellipsis and the file's
+/// name stays whole. Else the name alone, cut at its end when the room
+/// is smaller than it. `widths` gives the width of each character of
+/// a text, as `sidebar::fit` takes it.
+pub fn fit_path(path: &str, room: f32, mut widths: impl FnMut(&str) -> Vec<f32>) -> String {
+    let all = widths(path);
+    if all.iter().sum::<f32>() <= room {
+        return path.to_string();
+    }
+    let Some(cut) = path.rfind(['/', '\\']) else {
+        return sidebar::fit(path, room, widths);
+    };
+    let (folders, name) = (&path[..cut], &path[cut + 1..]);
+    let tail = format!("\u{2026}{}{name}", &path[cut..cut + 1]);
+    let tail_w: f32 = widths(&tail).iter().sum();
+    if tail_w > room {
+        return sidebar::fit(name, room, widths);
+    }
+    let mut kept = 0;
+    let mut used = tail_w;
+    for (c, w) in folders.chars().zip(&all) {
+        if used + w > room {
+            break;
+        }
+        used += w;
+        kept += c.len_utf8();
+    }
+    // The sum of the characters' widths can be a hair under the width
+    // of the text shaped whole: a character leaves until it fits.
+    loop {
+        let shown = format!("{}{tail}", &folders[..kept]);
+        if kept == 0 || widths(&shown).iter().sum::<f32>() <= room {
+            return shown;
+        }
+        kept = folders[..kept]
+            .char_indices()
+            .next_back()
+            .map_or(0, |(at, _)| at);
+    }
+}
+
+/// The path with the home folder written `~`.
+pub fn home_short(path: &std::path::Path, home: Option<&std::path::Path>) -> String {
+    let rest = home.and_then(|home| path.strip_prefix(home).ok());
+    match rest {
+        Some(rest) if !rest.as_os_str().is_empty() => {
+            let sep = std::path::MAIN_SEPARATOR;
+            format!("~{sep}{}", rest.display())
+        }
+        _ => path.display().to_string(),
+    }
+}
+
+/// How far into its line a caret's column is counted, in bytes.
+pub const COLUMN_REACH: usize = 1 << 20;
+
+/// The caret's column, from 1: the characters between its line's
+/// start and it. None for a caret more than `COLUMN_REACH` bytes into
+/// its line: the count is made for each frame of the bar, and a line
+/// of many megabytes would cost its length there.
+pub fn column(source: &str, start: usize, offset: usize) -> Option<usize> {
+    let before = source.get(start..offset)?;
+    (before.len() <= COLUMN_REACH).then(|| before.chars().count() + 1)
+}
+
+/// The caret's text: its line, and its column when it is counted.
+pub fn caret_text(line: usize, column: Option<usize>) -> String {
+    match column {
+        Some(column) => format!("Ln {line}, Col {column}"),
+        None => format!("Ln {line}"),
+    }
+}
+
+/// The widest usual count of a kind of file, which sizes the count's
+/// room.
+fn usual_count(scope: Scope) -> String {
+    let counts = match scope {
+        Scope::Prose => Counts {
+            words: 9_999,
+            chars: 99_999,
+            lines: 999,
+        },
+        Scope::Code => Counts {
+            words: 0,
+            chars: 999_999,
+            lines: 9_999,
+        },
+    };
+    count::line(&counts, scope)
+}
+
+/// Draws the bar in a row that starts at `left` and `top` and is
+/// `width` wide, on `paper`, the page's color: the painter draws a
+/// text over what the canvas holds, so the row is filled first.
+/// `scale` is the painter's, for the size of an icon.
+pub fn draw(
+    painter: &mut Painter,
+    theme: &Theme,
+    icons: &mut Icons,
+    facts: &Facts,
+    (left, top, width): (f32, f32, f32),
+    paper: Rgba,
+    scale: f32,
+) {
+    painter.fill(left, top, width, HEIGHT, 0.0, paper);
+    let quiet = theme.syntax.comment;
+    let lit = theme.text.strike;
+    let line = Rgba {
+        a: (quiet.a as f32 * LINE) as u8,
+        ..quiet
+    };
+    painter.fill(left, top, width, 1.0, 0.0, line);
+
+    let zoom = facts.zoom.map(|percent| format!("{percent}%"));
+    let caret = facts.caret.map(|(line, column)| caret_text(line, column));
+    let mut wide = |text: Option<&str>, usual: &str| {
+        let own = text.map_or(0.0, |text| painter.measure(text, BODY_FAMILY, SIZE, 400));
+        own.max(painter.measure(usual, BODY_FAMILY, SIZE, 400))
+    };
+    let rooms = Rooms {
+        zoom: wide(zoom.as_deref(), "300%"),
+        caret: wide(caret.as_deref(), "Ln 99999, Col 999"),
+        count: match facts.count_scope {
+            Some(scope) => wide(facts.count, &usual_count(scope)),
+            None => 0.0,
+        },
+    };
+    let places = places(left, width, rooms);
+
+    let side = (ICON * scale).round() as u32;
+    let icon_y = top + (HEIGHT - ICON) / 2.0 + 0.5;
+    let mut icon = |painter: &mut Painter, icon: Icon, x: f32, color: Rgba| {
+        if let Some(mask) = icons.mask(icon, side) {
+            painter.mask(x, icon_y, mask.width, &mask.alpha, color);
+        }
+    };
+    let text_y = top + 5.0;
+    let text = |painter: &mut Painter, x: f32, text: &str| {
+        painter.text(x, text_y, text, BODY_FAMILY, SIZE, 400, quiet);
+    };
+
+    let active = match facts.active {
+        Active::Sidebar => Icon::PaneSidebar,
+        Active::Document => Icon::PaneDocument,
+        Active::Alone => Icon::PaneAlone,
+    };
+    icon(painter, active, places.active, lit);
+    let mode = if facts.editing {
+        Icon::Editing
+    } else {
+        Icon::Reading
+    };
+    icon(painter, mode, places.mode, quiet);
+    if let Some(x) = places.modified.filter(|_| facts.modified) {
+        icon(painter, Icon::Modified, x, quiet);
+    }
+    if let Some((x, room)) = places.path.filter(|_| !facts.path.is_empty()) {
+        let shown = fit_path(facts.path, room, |text| {
+            painter.advances(text, BODY_FAMILY, SIZE, 400)
+        });
+        text(painter, x, &shown);
+    }
+    if let (Some(x), Some(forced)) = (places.direction, facts.direction) {
+        let which = match forced {
+            Forced::Ltr => Icon::DirectionLtr,
+            Forced::Rtl => Icon::DirectionRtl,
+        };
+        icon(painter, which, x, quiet);
+    }
+    if let (Some(x), Some(zoom)) = (places.zoom, zoom.as_deref()) {
+        text(painter, x, zoom);
+    }
+    if let (Some(x), Some(caret)) = (places.caret, caret.as_deref()) {
+        text(painter, x, caret);
+    }
+    if let (Some((x, room)), Some(count)) = (places.count, facts.count) {
+        let own = painter.measure(count, BODY_FAMILY, SIZE, 400);
+        text(painter, x + (room - own).max(0.0), count);
+    }
+    if facts.dot {
+        let y = top + (HEIGHT - DOT) / 2.0 + 0.5;
+        painter.fill(places.dot, y, DOT, DOT, DOT / 2.0, lit);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ROOMS: Rooms = Rooms {
+        zoom: 30.0,
+        caret: 100.0,
+        count: 300.0,
+    };
+
+    /// Ten pixels a character.
+    fn widths(text: &str) -> Vec<f32> {
+        vec![10.0; text.chars().count()]
+    }
+
+    /// The row is filled with the page's color before a text is
+    /// drawn. A text over a clear canvas mixes its edges with black,
+    /// which showed as a smear on a light theme.
+    #[test]
+    fn the_bar_paints_its_whole_row_and_nothing_above() {
+        use crate::style::fonts::FontStore;
+        use tiny_skia::Pixmap;
+        let mut fonts = FontStore::new();
+        let mut icons = Icons::default();
+        let theme = Theme::default_dark();
+        let paper = Rgba {
+            r: 250,
+            g: 250,
+            b: 250,
+            a: 255,
+        };
+        let facts = Facts {
+            active: Active::Document,
+            editing: true,
+            modified: true,
+            path: "~/notes/journal.md",
+            direction: Some(Forced::Rtl),
+            zoom: Some(110),
+            caret: Some((12, Some(40))),
+            count: Some("9 words"),
+            count_scope: Some(Scope::Prose),
+            dot: true,
+        };
+        let mut pixmap = Pixmap::new(900, 60).unwrap();
+        let mut painter = Painter::new(&mut pixmap, &mut fonts, None, 1.0);
+        draw(
+            &mut painter,
+            &theme,
+            &mut icons,
+            &facts,
+            (100.0, 36.0, 800.0),
+            paper,
+            1.0,
+        );
+        drop(painter);
+        let mut inked = 0;
+        for y in 36..60 {
+            for x in 100..900 {
+                let pixel = pixmap.pixel(x, y).unwrap();
+                assert_eq!(pixel.alpha(), 255, "clear at {x}, {y}");
+                if (pixel.red(), pixel.green(), pixel.blue()) != (250, 250, 250) {
+                    inked += 1;
+                }
+            }
+        }
+        assert!(inked > 800, "the hairline and the zones: {inked} pixels");
+        let clear = |x: u32, y: u32| pixmap.pixel(x, y).unwrap().alpha() == 0;
+        assert!((0..900).all(|x| clear(x, 35)), "nothing above the row");
+        assert!((36..60).all(|y| clear(99, y)), "nothing at its left");
+    }
+
+    #[test]
+    fn the_zones_stand_in_their_order_and_do_not_touch() {
+        let p = places(200.0, 1000.0, ROOMS);
+        let (path, room) = p.path.expect("a wide bar shows the path");
+        let (count, count_room) = p.count.expect("and the count");
+        let order = [
+            p.active,
+            p.mode,
+            p.modified.unwrap(),
+            path,
+            p.direction.unwrap(),
+            p.zoom.unwrap(),
+            p.caret.unwrap(),
+            count,
+            p.dot,
+        ];
+        assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{order:?}");
+        assert_eq!(p.active, 200.0 + PAD, "from the bar's left");
+        assert_eq!(p.dot + DOT, 1200.0 - PAD, "to its right");
+        assert_eq!(count + count_room + GAP, p.dot);
+        assert_eq!(p.caret.unwrap() + ROOMS.caret + GAP, count);
+        assert_eq!(p.zoom.unwrap() + ROOMS.zoom + GAP, p.caret.unwrap());
+        assert_eq!(p.direction.unwrap() + ICON + GAP, p.zoom.unwrap());
+        assert_eq!(path + room + GAP, p.direction.unwrap());
+        assert_eq!(p.modified.unwrap() + ICON + GAP, path);
+    }
+
+    /// A file with no count has no room for one, and the zones at its
+    /// left stand nearer the dot.
+    #[test]
+    fn a_file_with_no_count_gives_its_room_to_the_path() {
+        let with = places(0.0, 1000.0, ROOMS);
+        let without = places(
+            0.0,
+            1000.0,
+            Rooms {
+                count: 0.0,
+                ..ROOMS
+            },
+        );
+        assert!(without.count.is_none());
+        assert_eq!(without.caret.unwrap() + ROOMS.caret + GAP, without.dot);
+        let room = |p: Places| p.path.unwrap().1;
+        assert_eq!(room(without), room(with) + ROOMS.count + GAP);
+    }
+
+    /// As the bar narrows, the count leaves first, then the zoom, the
+    /// direction, the caret and modified. The two icons at the left
+    /// and the dot stay. The path has 60 px or is not shown, and it is
+    /// back once the count has left.
+    #[test]
+    fn a_narrow_bar_loses_its_zones_in_their_order() {
+        let shown = |width: f32| {
+            let p = places(0.0, width, ROOMS);
+            [
+                p.count.is_some(),
+                p.zoom.is_some(),
+                p.direction.is_some(),
+                p.caret.is_some(),
+                p.modified.is_some(),
+            ]
+        };
+        let mut last = shown(2000.0);
+        assert_eq!(last, [true; 5]);
+        let mut left = Vec::new();
+        let mut width = 2000.0;
+        while width > 0.0 {
+            let now = shown(width);
+            for (zone, (was, is)) in last.iter().zip(now).enumerate() {
+                assert!(*was || !is, "zone {zone} came back at {width}");
+                if *was && !is {
+                    left.push((zone, width));
+                }
+            }
+            if let Some((_, room)) = places(0.0, width, ROOMS).path {
+                assert!(room >= PATH_MIN, "a path in {room} px at {width}");
+            }
+            last = now;
+            width -= 1.0;
+        }
+        let order: Vec<usize> = left.iter().map(|(zone, _)| *zone).collect();
+        assert_eq!(order, [0, 1, 2, 3, 4], "the order of leaving");
+        let (_, count_left_at) = left[0];
+        assert!(places(0.0, count_left_at + 1.0, ROOMS).path.is_none());
+        assert!(places(0.0, count_left_at, ROOMS).path.is_some());
+        let least = places(0.0, 10.0, ROOMS);
+        assert_eq!((least.active, least.mode), (PAD, PAD + ICON + GAP));
+    }
+
+    /// While a zone is shown, no two zones overlap, at any width.
+    #[test]
+    fn no_two_zones_overlap_at_any_width() {
+        let least = PAD + ICON + GAP + ICON + GAP + GAP + DOT + PAD;
+        let mut width = 2000.0;
+        while width >= least {
+            let p = places(0.0, width, ROOMS);
+            let mut spans = vec![(p.active, ICON), (p.mode, ICON)];
+            spans.extend(p.modified.map(|x| (x, ICON)));
+            spans.extend(p.path);
+            spans.extend(p.direction.map(|x| (x, ICON)));
+            spans.extend(p.zoom.map(|x| (x, ROOMS.zoom)));
+            spans.extend(p.caret.map(|x| (x, ROOMS.caret)));
+            spans.extend(p.count);
+            spans.push((p.dot, DOT));
+            for pair in spans.windows(2) {
+                let ((a, room), (b, _)) = (pair[0], pair[1]);
+                assert!(a + room <= b, "at {width}: {spans:?}");
+            }
+            width -= 1.0;
+        }
+    }
+
+    #[test]
+    fn a_path_is_cut_in_its_folders_and_keeps_the_name() {
+        let path = "~/notes/2026/journal.md";
+        assert_eq!(fit_path(path, 230.0, widths), path, "it fits");
+        // 22 characters of room: the name with its ellipsis takes 12.
+        assert_eq!(
+            fit_path(path, 220.0, widths),
+            "~/notes/20\u{2026}/journal.md"
+        );
+        assert_eq!(fit_path(path, 130.0, widths), "~\u{2026}/journal.md");
+        assert_eq!(fit_path(path, 120.0, widths), "\u{2026}/journal.md");
+        // Less than the name: the name alone, cut at its end.
+        assert_eq!(fit_path(path, 110.0, widths), "journal.md");
+        assert_eq!(fit_path(path, 60.0, widths), "journ\u{2026}");
+        assert_eq!(fit_path("journal.md", 60.0, widths), "journ\u{2026}");
+        assert_eq!(
+            fit_path("C:\\notes\\journal.md", 140.0, widths),
+            "C:\u{2026}\\journal.md"
+        );
+        // A character of several bytes at the cut.
+        assert_eq!(
+            fit_path("~/\u{00E9}t\u{00E9}/journal.md", 140.0, widths),
+            "~/\u{2026}/journal.md"
+        );
+        assert_eq!(
+            fit_path("~/\u{00E9}t\u{00E9}/journal.md", 150.0, widths),
+            "~/\u{00E9}\u{2026}/journal.md"
+        );
+    }
+
+    #[test]
+    fn the_home_folder_is_written_as_a_tilde() {
+        use std::path::Path;
+        let home = Path::new("/home/reader");
+        let sep = std::path::MAIN_SEPARATOR;
+        assert_eq!(
+            home_short(Path::new("/home/reader/notes/a.md"), Some(home)),
+            format!("~{sep}notes{sep}a.md")
+        );
+        assert_eq!(
+            home_short(Path::new("/srv/books/a.epub"), Some(home)),
+            "/srv/books/a.epub"
+        );
+        assert_eq!(home_short(home, Some(home)), "/home/reader");
+        assert_eq!(home_short(Path::new("/tmp/a.md"), None), "/tmp/a.md");
+    }
+
+    #[test]
+    fn a_column_counts_characters_from_the_start_of_the_line() {
+        let source = "one\n\u{00E9}t\u{00E9} \u{4E2D}x\n";
+        assert_eq!(column(source, 0, 0), Some(1));
+        assert_eq!(column(source, 0, 3), Some(4), "the end of the first line");
+        assert_eq!(column(source, 4, 4), Some(1));
+        // Two letters of two bytes, a t, a space, a letter of three.
+        assert_eq!(column(source, 4, 4 + 2 + 1 + 2 + 1 + 3), Some(6));
+        assert_eq!(column(source, source.len(), source.len()), Some(1));
+        assert_eq!(column(source, 4, 2), None, "a caret before its line");
+        assert_eq!(column(source, 4, 5), None, "inside a character");
+        let long = "x".repeat(COLUMN_REACH + 2);
+        assert_eq!(column(&long, 0, COLUMN_REACH), Some(COLUMN_REACH + 1));
+        assert_eq!(column(&long, 0, COLUMN_REACH + 1), None, "past the reach");
+    }
+
+    #[test]
+    fn the_caret_reads_its_line_and_its_column() {
+        assert_eq!(caret_text(12, Some(40)), "Ln 12, Col 40");
+        assert_eq!(caret_text(1, None), "Ln 1");
+    }
+}

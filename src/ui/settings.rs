@@ -59,7 +59,7 @@ enum Row {
     CodeSize,
     InterfaceScale,
     LineNumbers,
-    WordCount,
+    StatusBar,
     InputMethod,
     SaveOnFocusLoss,
     SaveAfterPause,
@@ -85,7 +85,7 @@ impl Tab {
                 Row::CodeSize,
                 Row::InterfaceScale,
                 Row::LineNumbers,
-                Row::WordCount,
+                Row::StatusBar,
                 Row::InputMethod,
             ],
             Tab::Reader => &[],
@@ -103,7 +103,7 @@ impl Row {
             Row::CodeSize => "Code size",
             Row::InterfaceScale => "Interface scale",
             Row::LineNumbers => "Line numbers",
-            Row::WordCount => "Word count",
+            Row::StatusBar => "Status bar",
             Row::InputMethod => "Input method",
             Row::SaveOnFocusLoss => "Save on focus loss",
             Row::SaveAfterPause => "Save after a pause",
@@ -118,7 +118,7 @@ impl Row {
             Row::CodeFont | Row::CodeSize => "code files, code in a page and the markdown editor",
             Row::InterfaceScale => "the page, the sidebar and the dialogs",
             Row::LineNumbers => "code files, text files and the markdown editor",
-            Row::WordCount => "words, characters and lines in the bottom right corner",
+            Row::StatusBar => "the path, the caret and the count, under the page",
             Row::InputMethod => "to type Chinese, Japanese or Korean",
             Row::SaveOnFocusLoss => "saves the file when you switch to another window",
             Row::SaveAfterPause => "saves the file once you stop typing",
@@ -246,7 +246,7 @@ pub struct Settings {
     code_size: f32,
     ui_scale: f32,
     line_numbers: bool,
-    word_count: bool,
+    status_bar: bool,
     input_method: bool,
     save_on_focus_loss: bool,
     save_after_pause: u32,
@@ -268,7 +268,7 @@ pub struct Values {
     pub code_size: f32,
     pub ui_scale: f32,
     pub line_numbers: bool,
-    pub word_count: bool,
+    pub status_bar: bool,
     pub input_method: bool,
     pub save_on_focus_loss: bool,
     pub save_after_pause: u32,
@@ -283,7 +283,7 @@ impl Settings {
             code_size,
             ui_scale,
             line_numbers,
-            word_count,
+            status_bar,
             input_method,
             save_on_focus_loss,
             save_after_pause,
@@ -298,7 +298,7 @@ impl Settings {
             code_size,
             ui_scale,
             line_numbers,
-            word_count,
+            status_bar,
             input_method,
             save_on_focus_loss,
             save_after_pause,
@@ -370,7 +370,7 @@ impl Settings {
             Row::CodeSize => Shown::Stepped(format!("{}", self.code_size as i32)),
             Row::InterfaceScale => Shown::Stepped(format!("{}%", ui_scale_label(self.ui_scale))),
             Row::LineNumbers => on_off(self.line_numbers),
-            Row::WordCount => on_off(self.word_count),
+            Row::StatusBar => on_off(self.status_bar),
             Row::InputMethod => on_off(self.input_method),
             Row::SaveOnFocusLoss => on_off(self.save_on_focus_loss),
             Row::SaveAfterPause => Shown::Stepped(autosave::pause_label(self.save_after_pause)),
@@ -428,9 +428,9 @@ impl Settings {
                 self.line_numbers = !self.line_numbers;
                 Action::SetLineNumbers(self.line_numbers)
             }
-            Row::WordCount => {
-                self.word_count = !self.word_count;
-                Action::SetWordCount(self.word_count)
+            Row::StatusBar => {
+                self.status_bar = !self.status_bar;
+                Action::SetStatusBar(self.status_bar)
             }
             Row::InputMethod => {
                 self.input_method = !self.input_method;
@@ -880,7 +880,7 @@ mod tests {
             code_size: 20.0,
             ui_scale: 1.0,
             line_numbers: false,
-            word_count: false,
+            status_bar: false,
             input_method: false,
             save_on_focus_loss: false,
             save_after_pause: 0,
@@ -940,7 +940,7 @@ mod tests {
             code_size: s.code_size,
             ui_scale: s.ui_scale,
             line_numbers: s.line_numbers,
-            word_count: s.word_count,
+            status_bar: s.status_bar,
             input_method: s.input_method,
             save_on_focus_loss: s.save_on_focus_loss,
             save_after_pause: s.save_after_pause,
@@ -957,7 +957,7 @@ mod tests {
             (Row::CodeSize, before.code_size != now.code_size),
             (Row::InterfaceScale, before.ui_scale != now.ui_scale),
             (Row::LineNumbers, before.line_numbers != now.line_numbers),
-            (Row::WordCount, before.word_count != now.word_count),
+            (Row::StatusBar, before.status_bar != now.status_bar),
             (Row::InputMethod, before.input_method != now.input_method),
             (
                 Row::SaveOnFocusLoss,
@@ -996,7 +996,7 @@ mod tests {
                     && *ui_scale == s.ui_scale
             }
             (Row::LineNumbers, Action::SetLineNumbers(on)) => *on == s.line_numbers,
-            (Row::WordCount, Action::SetWordCount(on)) => *on == s.word_count,
+            (Row::StatusBar, Action::SetStatusBar(on)) => *on == s.status_bar,
             (Row::InputMethod, Action::SetInputMethod(on)) => *on == s.input_method,
             (Row::SaveOnFocusLoss, Action::SetSaveOnFocusLoss(on)) => *on == s.save_on_focus_loss,
             (Row::SaveAfterPause, Action::SetSaveAfterPause(seconds)) => {
@@ -1296,7 +1296,7 @@ mod tests {
     fn an_on_off_row_flips_with_the_arrows_space_and_enter() {
         for row in [
             Row::LineNumbers,
-            Row::WordCount,
+            Row::StatusBar,
             Row::InputMethod,
             Row::SaveOnFocusLoss,
         ] {
@@ -1317,7 +1317,7 @@ mod tests {
                 assert_eq!(changed(&before, &s), [row]);
                 seen.push(match action {
                     Action::SetLineNumbers(on)
-                    | Action::SetWordCount(on)
+                    | Action::SetStatusBar(on)
                     | Action::SetInputMethod(on)
                     | Action::SetSaveOnFocusLoss(on) => on,
                     _ => panic!("{row:?} gives an on or an off"),

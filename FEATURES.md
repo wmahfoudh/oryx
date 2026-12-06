@@ -125,17 +125,28 @@ When another program changes the open file, Oryx reloads it the next time you co
 
 `Ctrl+G` opens a small field. Type a line number and press `Enter`, or `412:10` to go to the tenth character of line 412. From a terminal, `oryx main.rs:412` or `oryx main.rs:412:10` opens the file there.
 
-### Line numbers and word count
+### Line numbers and status bar
 
 Both are off by default and turned on in the settings (`Ctrl+,`).
 
 Line numbers show in the margin of code and text files, and of a markdown file while you edit it. In the editor, the number of the current line is shown in a small box. The formatted page and the PDF stay without line numbers.
 
-Word count shows the words, characters, lines and reading time in the bottom right corner, for the whole file or for the selection. It counts the text as the page shows it, without the markdown marks. For a code file, it shows the lines and characters.
+The status bar is a row under the page. It shows:
+
+- what has the keys, the sidebar or the document
+- an eye while you read, a pencil while you edit
+- a dot when the file has unsaved changes
+- the path of the file
+- the direction, when you set it with `Ctrl+D`
+- the zoom, when it is not 100%
+- the line and the column of the caret, in the editor
+- the words, characters, lines and reading time, for the whole file or for the selection
+
+The count reads the text as the page shows it, without the markdown marks. For a code file, it shows the lines and characters. A book or a comic has no count.
 
 ### Busy dot
 
-While Oryx is busy with the open file, a small dot shows in the bottom right corner, at the right of the word count when it is on. Oryx is busy while it reads, measures or colors a big file, counts its words or exports it to PDF. You can read and type meanwhile. The dot goes out when the work is done.
+While Oryx is busy with the open file, a small dot shows in the bottom right corner, at the right end of the status bar when it is on. Oryx is busy while it reads, measures or colors a big file, counts its words or exports it to PDF. You can read and type meanwhile. The dot goes out when the work is done.
 
 ### Zoom, display scale and touch
 
