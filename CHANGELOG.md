@@ -11,7 +11,7 @@
 
 #### Editor
 
-- A key in the editor now costs 14 to 21 ms of work at the pace of fast typing. Before, it cost 28 to 37 ms. Oryx now paints only the line you typed in, where it painted five screens.
+- A key in the editor now costs 8 to 14 ms of work at the pace of fast typing. Before, it cost 28 to 37 ms. Oryx now paints only the line you typed in, where it painted five screens.
 
 #### Search
 

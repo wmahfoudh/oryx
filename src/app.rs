@@ -3307,10 +3307,11 @@ impl App {
                     new_lines,
                     range.start..range.start + text.len(),
                 );
-                if placed {
-                    // The next frame's window slide re-materializes the
-                    // band's rows from the corrected table, and paints
-                    // the edit's rows into the band.
+                if placed != layout::KeySplice::Declined {
+                    // The layout holds the edit's rows, shaped in place,
+                    // or the next frame's window slide re-materializes
+                    // the band's rows from the corrected table. That
+                    // frame paints the edit's rows into the band.
                     let stand = lay.code_rows(0, edited, count);
                     match stand {
                         Some(rows)
@@ -3326,7 +3327,13 @@ impl App {
                         }
                     }
                     self.pending_band_for = None;
-                    self.pending_recolor.clear();
+                    // A window filled again takes each line's colors
+                    // from the model, the owed ones too. A window kept
+                    // has the edit's lines alone shaped again: the
+                    // recolors still owed stay owed.
+                    if placed == layout::KeySplice::Cleared {
+                        self.pending_recolor.clear();
+                    }
                     self.request_redraw();
                 } else {
                     self.restart_layout();

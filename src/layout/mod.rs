@@ -35,8 +35,8 @@ pub(crate) use engine::{alert_color, alert_title, role_color};
 pub use engine::{
     code_framed, code_lines_in, edit_code_lines, layout, layout_begin, layout_extend, layout_more,
     layout_step, line_face, math_display, recolor_batch, recolor_code_lines, window_to, CodeLine,
-    ComicFit, DecoRect, DirectionMode, ImagePlace, LayoutDoc, LayoutPass, LineSeat, MathGlyph,
-    TableRow, TextRef, TextRun, ViewConfig, KEY_SHAPE_BYTES, OPEN_SLICE, SLICE,
+    ComicFit, DecoRect, DirectionMode, ImagePlace, KeySplice, LayoutDoc, LayoutPass, LineSeat,
+    MathGlyph, TableRow, TextRef, TextRun, ViewConfig, KEY_SHAPE_BYTES, OPEN_SLICE, SLICE,
 };
 
 #[cfg(test)]

@@ -4938,7 +4938,7 @@ fn fast_keystroke(
     text: &str,
     scroll: DocY,
     viewport: f32,
-) {
+) -> oryx::layout::KeySplice {
     let removed = doc.source[range.clone()].matches('\n').count();
     let start_line = doc.source[..range.start].matches('\n').count();
     let old_touched = start_line..start_line + removed + 1;
@@ -4950,18 +4950,20 @@ fn fast_keystroke(
         oryx::edit::splice_document(doc, &current, range, new_touched.clone())
             .expect("a file document splices");
     let mut fonts = fonts();
-    assert!(
-        oryx::layout::edit_code_lines(
-            lay,
-            doc,
-            &theme(),
-            &mut fonts,
-            &cfg(),
-            0,
-            old_lines,
-            new_lines,
-            edit
-        ),
+    let spliced = oryx::layout::edit_code_lines(
+        lay,
+        doc,
+        &theme(),
+        &mut fonts,
+        &cfg(),
+        0,
+        old_lines,
+        new_lines,
+        edit,
+    );
+    assert_ne!(
+        spliced,
+        oryx::layout::KeySplice::Declined,
         "a placed code entry takes the splice"
     );
     let mut media = MediaCache::offline(PathBuf::from("."));
@@ -4985,13 +4987,13 @@ fn fast_keystroke(
     if let (
         oryx::doc::model::BlockKind::CodeBlock { highlights, .. },
         oryx::doc::model::BlockKind::CodeBlock {
-            highlights: spliced,
-            ..
+            highlights: rows, ..
         },
     ) = (&mut reference.blocks[0].kind, &doc.blocks[0].kind)
     {
-        highlights.clone_from(spliced);
+        highlights.clone_from(rows);
     }
+    spliced
 }
 
 /// A text file with this text, loaded as the app loads it.
@@ -5028,7 +5030,7 @@ fn layout_takes(
         old_lines,
         new_lines,
         edit,
-    )
+    ) != oryx::layout::KeySplice::Declined
 }
 
 /// A line of 64 bytes with its line break.
@@ -5250,6 +5252,225 @@ fn the_layout_splice_matches_a_fresh_pass_on_a_code_file() {
         let fresh = windowed(&reference, width, 0.0, viewport);
         assert_same_layout(&lay, &doc, &fresh, &reference);
     }
+}
+
+/// `assert_same_layout`, with each field of a run a reader or the
+/// painter takes, and the records of the code lines: what a key
+/// spliced in place leaves is what a fill makes.
+fn assert_same_window(a: &LayoutDoc, doc_a: &Document, b: &LayoutDoc, doc_b: &Document, at: &str) {
+    assert_same_layout(a, doc_a, b, doc_b);
+    for (x, y) in a.runs.iter().zip(b.runs.iter()) {
+        let text = a.run_text(doc_a, x);
+        assert_eq!(
+            (
+                x.baseline,
+                x.size,
+                x.line_height,
+                x.weight,
+                x.italic,
+                x.color
+            ),
+            (
+                y.baseline,
+                y.size,
+                y.line_height,
+                y.weight,
+                y.italic,
+                y.color
+            ),
+            "{at}: the run {text:?}"
+        );
+        assert_eq!(
+            (x.block, x.span),
+            (y.block, y.span),
+            "{at}: the run {text:?}"
+        );
+        assert_eq!(a.run_family(x), b.run_family(y), "{at}: the run {text:?}");
+    }
+    assert_eq!(a.code_lines, b.code_lines, "{at}: the records of the lines");
+}
+
+/// A key that moves no row is spliced in place, and the window is
+/// what a fill makes of the new text. A key on an empty line, one
+/// that empties a line, a line break, a join and a line that gains a
+/// row clear the window, as before.
+#[test]
+fn a_key_that_moves_no_row_is_spliced_in_place() {
+    use oryx::layout::KeySplice::{Cleared, InPlace};
+    let long =
+        "let wrapped = a_long_name_one + a_long_name_two + a_long_name_three + a_long_name_four;";
+    let mut source = String::new();
+    for i in 0..12 {
+        source.push_str(&format!("let value_{i} = compute({i});\n"));
+    }
+    source.push('\n');
+    source.push_str(long);
+    source.push_str("\nx\nlast();\n");
+    let path = std::env::temp_dir().join("oryx_key_in_place_test.rs");
+    std::fs::write(&path, &source).unwrap();
+    let mut doc = load::open(&path, None).unwrap().document;
+    let mut reference = load::open(&path, None).unwrap().document;
+    std::fs::remove_file(&path).ok();
+    let kind = load::FileKind::Code("rust");
+    let (width, viewport) = (420.0, 600.0);
+    let mut lay = windowed(&doc, width, 0.0, viewport);
+    // The edit by the text it is found at, its distance from that
+    // text's start, the bytes it replaces, its text, and what the
+    // layout answers.
+    let steps: &[(&str, usize, usize, &str, oryx::layout::KeySplice, &str)] = &[
+        ("value_3", 0, 0, "x", InPlace, "a letter"),
+        ("xvalue_3", 0, 1, "", InPlace, "a letter deleted"),
+        (
+            "a_long_name_two",
+            0,
+            1,
+            "A",
+            InPlace,
+            "a letter replaced in a line of several rows",
+        ),
+        (
+            "compute(11);\n\n",
+            13,
+            0,
+            "y",
+            Cleared,
+            "a letter on an empty line",
+        ),
+        (
+            "\ny\nlet wrapped",
+            1,
+            1,
+            "",
+            Cleared,
+            "the one letter of a line deleted",
+        ),
+        ("last();", 0, 0, "\n", Cleared, "a line break"),
+        ("\nlast();", 0, 1, "", Cleared, "a join"),
+        ("x\nlast();", 0, 1, "", Cleared, "a line emptied"),
+        (
+            "compute(5)",
+            0,
+            0,
+            "a_term_long_enough_to_take_the_line_onto_a_second_row + ",
+            Cleared,
+            "a line that gains a row",
+        ),
+        (
+            "compute(5)",
+            0,
+            1,
+            "C",
+            InPlace,
+            "a letter in the line of two rows",
+        ),
+    ];
+    for &(needle, offset, cut, text, expected, name) in steps {
+        let start = doc
+            .source
+            .find(needle)
+            .unwrap_or_else(|| panic!("{name}: {needle:?}"))
+            + offset;
+        let spliced = fast_keystroke(
+            &mut doc,
+            &mut reference,
+            kind,
+            &mut lay,
+            start..start + cut,
+            text,
+            0.0,
+            viewport,
+        );
+        assert_eq!(spliced, expected, "{name}");
+        let fresh = windowed(&reference, width, 0.0, viewport);
+        assert_same_window(&lay, &doc, &fresh, &reference, name);
+    }
+}
+
+/// Random keys inside one line, on a file with an empty line, a line
+/// of two rows, right-to-left text, tabs and an emoji: after each key
+/// the window is what a fill makes of the new text, whether the key
+/// was spliced in place or the window was cleared.
+#[test]
+#[ignore]
+fn fuzz_key_in_place() {
+    use proptest::prelude::*;
+    const LINES: [&str; 10] = [
+        "fn main() {",
+        "    let value = compute(1, 2);",
+        "",
+        "let wrapped = a_long_name_one + a_long_name_two + a_long_name_three + a_long_name_four;",
+        "\tif ready {\treturn;\t}",
+        "// \u{647}\u{630}\u{627} \u{646}\u{635} \u{639}\u{631}\u{628}\u{64a} and Latin",
+        "let face = \"\u{1f600}\";",
+        "x",
+        "    }",
+        "// the end",
+    ];
+    const TEXTS: [&str; 9] = [
+        "",
+        "a",
+        "\u{e9}",
+        "x y",
+        "\t",
+        "\u{639}",
+        "\u{1f600}",
+        "a_token_long_enough_to_take_a_line_onto_another_row_",
+        "(){}",
+    ];
+    let config = ProptestConfig {
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    };
+    let in_place = std::cell::Cell::new(0usize);
+    proptest!(config, |(
+        text_file in any::<bool>(),
+        keys in prop::collection::vec((0usize..30, 0usize..200, 0usize..3, 0usize..9), 1..14),
+    )| {
+        let source: String = (0..30).map(|i| format!("{}\n", LINES[i % 10])).collect();
+        let name = if text_file { "oryx_fuzz_key_in_place.txt" } else { "oryx_fuzz_key_in_place.rs" };
+        let path = std::env::temp_dir().join(format!("{}_{name}", std::process::id()));
+        std::fs::write(&path, &source).unwrap();
+        let mut doc = load::open(&path, None).unwrap().document;
+        let mut reference = load::open(&path, None).unwrap().document;
+        std::fs::remove_file(&path).ok();
+        let kind = if text_file { load::FileKind::Text } else { load::FileKind::Code("rust") };
+        let (width, viewport) = (420.0, 600.0);
+        let mut lay = windowed(&doc, width, 0.0, viewport);
+        for (step, (line, column, cut, text)) in keys.into_iter().enumerate() {
+            // The key's place: a character of the line, and up to two
+            // characters after it replaced.
+            let start_of: Vec<usize> = std::iter::once(0)
+                .chain(doc.source.match_indices('\n').map(|(i, _)| i + 1))
+                .collect();
+            let line = line % (start_of.len() - 1);
+            let text_of = &doc.source[start_of[line]..start_of[line + 1] - 1];
+            let bounds: Vec<usize> = text_of
+                .char_indices()
+                .map(|(i, _)| i)
+                .chain(std::iter::once(text_of.len()))
+                .collect();
+            let from = column % bounds.len();
+            let to = (from + cut).min(bounds.len() - 1);
+            let range = start_of[line] + bounds[from]..start_of[line] + bounds[to];
+            let spliced = fast_keystroke(
+                &mut doc,
+                &mut reference,
+                kind,
+                &mut lay,
+                range.clone(),
+                TEXTS[text],
+                0.0,
+                viewport,
+            );
+            if spliced == oryx::layout::KeySplice::InPlace {
+                in_place.set(in_place.get() + 1);
+            }
+            let fresh = windowed(&reference, width, 0.0, viewport);
+            let at = format!("step {step}, line {line}, bytes {range:?}, {:?}, {spliced:?}", TEXTS[text]);
+            assert_same_window(&lay, &doc, &fresh, &reference, &at);
+        }
+    });
+    assert!(in_place.get() > 0, "no key was spliced in place");
 }
 
 #[test]

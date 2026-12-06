@@ -7665,19 +7665,36 @@ pub fn recolor_batch(
 /// that file takes 10 s, whatever the edit's size.
 pub const KEY_SHAPE_BYTES: usize = 1024 * 1024;
 
+/// What `edit_code_lines` did with an edit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeySplice {
+    /// The layout did not take the edit: the caller starts the pass
+    /// again.
+    Declined,
+    /// The table took the edit and the window was cleared: the next
+    /// frame's refill shapes the band again from the corrected table.
+    Cleared,
+    /// The edit moved no row: its lines were shaped again in the
+    /// window, where they stood, and no other line was.
+    InPlace,
+}
+
 /// Splices an edit into a placed code block, the keystroke fast path:
-/// the touched lines shape once to learn their heights, the block's
-/// tall exceptions and every height shift arithmetically, and the
+/// the touched lines shape once to learn their heights. When the edit
+/// keeps the number of its lines, each a whole line of the height it
+/// had, no row moves: the lines are shaped again where they stand, as
+/// a recolor shapes them, and the window stays. Any other edit shifts
+/// the block's tall exceptions and every height arithmetically, and the
 /// window clears so the standing per-frame refill re-materializes the
 /// band from the corrected table. Nothing else in the document
 /// re-measures: of a line longer than `LONG_LINE`, the pieces the edit
 /// changed alone. The document must already carry the edit, and `edit`
-/// is the new text's bytes in its source. Answers
-/// false when the layout is not windowed, when the block is not placed
-/// as a code entry, or when the units to shape hold more than
-/// `KEY_SHAPE_BYTES`: the caller's cue to restart the pass instead. A
-/// false answer can leave the long lines of the table cut again, and
-/// the layout is then to be dropped whole.
+/// is the new text's bytes in its source. Declines when the layout is
+/// not windowed, when the block is not placed as a code entry, or when
+/// the units to shape hold more than `KEY_SHAPE_BYTES`: the caller's
+/// cue to restart the pass instead. A declined edit can leave the long
+/// lines of the table cut again, and the layout is then to be dropped
+/// whole.
 #[allow(clippy::too_many_arguments)]
 pub fn edit_code_lines(
     lay: &mut LayoutDoc,
@@ -7689,24 +7706,24 @@ pub fn edit_code_lines(
     old_lines: Range<usize>,
     new_lines: Range<usize>,
     edit: Range<usize>,
-) -> bool {
+) -> KeySplice {
     if lay.window.is_none() {
-        return false;
+        return KeySplice::Declined;
     }
     let position = match lay.table.position_of_block.get(block) {
         Some(&p) if p != u32::MAX => p as usize,
-        _ => return false,
+        _ => return KeySplice::Declined,
     };
     let entry = &lay.table.entries[position];
     if entry.flags & ENTRY_CODE == 0 {
-        return false;
+        return KeySplice::Declined;
     }
     let (line_height, pad) = (entry.line_height, entry.pad);
     let Some(BlockKind::CodeBlock {
         lines, highlights, ..
     }) = doc.blocks.get(block).map(|b| &b.kind)
     else {
-        return false;
+        return KeySplice::Declined;
     };
 
     // The units of the touched lines before the edit and after it,
@@ -7738,7 +7755,7 @@ pub fn edit_code_lines(
             None => lines.line_len(place.line),
         };
         if to_shape > KEY_SHAPE_BYTES {
-            return false;
+            return KeySplice::Declined;
         }
     }
 
@@ -7769,8 +7786,10 @@ pub fn edit_code_lines(
     let mut scratch = LayoutDoc::default();
     let mut new_h: DocY = 0.0;
     let mut new_tall: Vec<(u32, u32, f32)> = Vec::new();
+    let mut whole = true;
     for line in new_units.clone() {
         let unit = unit_text(&lay.table, position, line, lines, highlights, &doc.source);
+        whole &= unit.piece.is_none() && !unit.text.is_empty();
         let advance = if unit.text.is_empty() {
             line_height
         } else {
@@ -7810,6 +7829,41 @@ pub fn edit_code_lines(
         tall.partition_point(|&(tp, tl, _)| tp < p || (tp == p && (tl as usize) < old_units.start));
     let hi =
         tall.partition_point(|&(tp, tl, _)| tp < p || (tp == p && (tl as usize) < old_units.end));
+
+    // The same lines, each whole, with text, and of the height it had:
+    // the table already says where each row stands, and no row moves.
+    // The lines take their new text where they stand, through the
+    // recolor's splice of the runs, and the window keeps every other
+    // line. Each line must have its record in the window: an empty
+    // line has none, nor has a line outside the window, and a record
+    // of a line that became empty is one a fill would not make. Those
+    // edits clear the window below.
+    let same =
+        whole && old_lines == new_lines && old_units == new_units && tall[lo..hi] == new_tall[..];
+    let first = lay
+        .code_lines
+        .partition_point(|c| (c.block, c.line) < (block, new_lines.start));
+    let last = lay
+        .code_lines
+        .partition_point(|c| (c.block, c.line) < (block, new_lines.end));
+    let held =
+        last - first == new_lines.len() && lay.code_lines[first..last].iter().all(|c| !c.piece);
+    if same && held {
+        recolor_batch(
+            lay,
+            doc,
+            theme,
+            fonts,
+            cfg,
+            &[(block, new_lines.clone())],
+            None,
+        );
+        for record in &mut lay.code_lines[first..last] {
+            record.bytes = 0..lines.line_len(record.line);
+        }
+        return KeySplice::InPlace;
+    }
+    let tall = &mut lay.table.tall;
     let pos_end = tall.partition_point(|&(tp, _, _)| tp <= p);
     for t in &mut tall[hi..pos_end] {
         t.1 = t.1.wrapping_add_signed(line_delta as i32);
@@ -7839,7 +7893,7 @@ pub fn edit_code_lines(
     }
     lay.height += dy;
     lay.window_clear(position);
-    true
+    KeySplice::Cleared
 }
 
 /// Recolors the laid-out lines `lines` of code block `block`: the
