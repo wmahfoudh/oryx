@@ -568,6 +568,21 @@ pub fn relayout_after_resize(laid_width: f32, avail: Option<f32>) -> bool {
     avail.is_some_and(|avail| avail != laid_width)
 }
 
+/// How far outside its rows the ink of a line can stand, for a patch
+/// of `rows`: `reach`, the tallest line of the view, on a page. In a
+/// file of lines each row has one height and no line is a heading, so
+/// the ink of a line stands within one row of it. One row is then the
+/// bound, and the strip of a key is half as tall.
+fn patch_reach(layout: &LayoutDoc, doc: &Document, rows: &Range<DocY>, reach: f32) -> f32 {
+    if !super::gutter::numbered(doc) {
+        return reach;
+    }
+    crate::layout::code_lines_in(layout, doc, rows.clone())
+        .into_iter()
+        .find_map(|(block, lines)| layout.code_line_seat(block, lines.start))
+        .map_or(reach, |seat| reach.min(seat.height))
+}
+
 /// Painted pixels for `[y_top, y_top + height)` at full window width,
 /// covering the viewport plus two viewport heights above and below.
 pub struct BandCache {
@@ -651,7 +666,7 @@ impl BandCache {
         {
             return false;
         }
-        let reach = DocY::from(reach.max(0.0).ceil());
+        let reach = DocY::from(patch_reach(layout, doc, &rows, reach).max(0.0).ceil());
         let band_bottom = self.y_top + DocY::from(self.height);
         let first = (rows.start.floor() - reach).max(self.y_top);
         let last = (rows.end.ceil() + reach).min(band_bottom);
@@ -2031,6 +2046,51 @@ mod tests {
             }
         }
         assert_eq!(compared, 15, "each case compared");
+    }
+
+    /// The reach of a patch: one row in a file of lines, where the
+    /// view's tallest line is a heading's on a page, and never more
+    /// than the reach given.
+    #[test]
+    fn the_reach_of_a_patch_is_one_row_in_a_file_of_lines() {
+        let theme = Theme::default_dark();
+        let mut fonts = FontStore::new();
+        let mut media = MediaCache::offline(PathBuf::from("."));
+        let code = colored("rust", &(rust_lines(40).join("\n") + "\n"));
+        let text = load::text_document(&"A line of a text file.\n".repeat(40));
+        let mut page = String::from("# Title\n\n```rust\n");
+        for i in 0..40 {
+            page.push_str(&format!("let value_{i} = {i};\n"));
+        }
+        page.push_str("```\n");
+        let page = crate::doc::markdown::parse(page);
+        let block = page
+            .blocks
+            .iter()
+            .position(|b| matches!(b.kind, BlockKind::CodeBlock { .. }))
+            .expect("a code block");
+        for zoom in [1.0f32, 1.5] {
+            let cfg = ViewConfig {
+                zoom,
+                ..ViewConfig::default()
+            };
+            let tallest = metrics::tallest_line(cfg.body_size, cfg.code_size, zoom);
+            for (name, doc) in [("a code file", &code), ("a text file", &text)] {
+                let lay = layout(doc, &theme, &mut fonts, &mut media, &cfg, 420.0);
+                let rows = lay.code_rows(0, 3..4, 40).expect("a placed line");
+                let row = lay.code_line_seat(0, 3).expect("a placed line").height;
+                assert!(row < tallest, "{name}, zoom {zoom}: a row is {row}");
+                assert_eq!(patch_reach(&lay, doc, &rows, tallest), row, "{name}");
+                assert_eq!(patch_reach(&lay, doc, &rows, 5.0), 5.0, "{name}");
+            }
+            let lay = layout(&page, &theme, &mut fonts, &mut media, &cfg, 420.0);
+            let rows = lay.code_rows(block, 3..4, 40).expect("a placed line");
+            assert_eq!(
+                patch_reach(&lay, &page, &rows, tallest),
+                tallest,
+                "a page, zoom {zoom}"
+            );
+        }
     }
 
     /// On a page, the strip of a patch can begin under the top of a
