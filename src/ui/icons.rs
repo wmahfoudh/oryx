@@ -4,6 +4,10 @@
 
 use std::collections::HashMap;
 
+use image::RgbaImage;
+
+use crate::style::theme::Rgba;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Icon {
     /// The sidebar has the keys.
@@ -30,6 +34,20 @@ impl Icon {
         Icon::DirectionLtr,
         Icon::DirectionRtl,
     ];
+
+    /// The icon's name, its file's.
+    pub fn name(self) -> &'static str {
+        match self {
+            Icon::PaneSidebar => "pane-sidebar",
+            Icon::PaneDocument => "pane-document",
+            Icon::PaneAlone => "pane-alone",
+            Icon::Reading => "reading",
+            Icon::Editing => "editing",
+            Icon::Modified => "modified",
+            Icon::DirectionLtr => "direction-ltr",
+            Icon::DirectionRtl => "direction-rtl",
+        }
+    }
 
     fn svg(self) -> &'static str {
         match self {
@@ -90,9 +108,62 @@ fn render(icon: Icon, side: u32) -> Option<Mask> {
     })
 }
 
+/// An icon as pixels in one color, `side` wide and high, for a page
+/// that shows it as a picture. It is drawn from the mask, so no font
+/// is listed for it, where the first SVG a page decodes lists the
+/// system's.
+pub fn picture(icon: Icon, side: u32, color: Rgba) -> Option<RgbaImage> {
+    let mask = render(icon, side)?;
+    let mut picture = RgbaImage::new(side, side);
+    for (pixel, cover) in picture.pixels_mut().zip(&mask.alpha) {
+        let alpha = u32::from(*cover) * u32::from(color.a) / 255;
+        *pixel = image::Rgba([color.r, color.g, color.b, alpha as u8]);
+    }
+    Some(picture)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A picture is the icon's mask in the color asked: a page shows
+    /// the icon the bar shows.
+    #[test]
+    fn a_picture_is_the_mask_in_one_color() {
+        let color = Rgba {
+            r: 10,
+            g: 200,
+            b: 30,
+            a: 255,
+        };
+        let mut icons = Icons::default();
+        for icon in Icon::ALL {
+            let drawn = picture(icon, 28, color).expect("the icon renders");
+            let mask = icons.mask(icon, 28).expect("the icon renders");
+            assert_eq!(drawn.dimensions(), (28, 28), "{icon:?}");
+            for (pixel, cover) in drawn.pixels().zip(&mask.alpha) {
+                assert_eq!(pixel.0, [10, 200, 30, *cover], "{icon:?}");
+            }
+        }
+        assert!(
+            picture(Icon::Reading, 0, color).is_none(),
+            "no side, no picture"
+        );
+    }
+
+    /// A name is a file's, and no two icons have one name: a page
+    /// asks for an icon by it.
+    #[test]
+    fn each_icon_has_a_name_of_its_own() {
+        let mut names: Vec<_> = Icon::ALL.iter().map(|icon| icon.name()).collect();
+        for name in &names {
+            let file = format!("{}/assets/icons/{name}.svg", env!("CARGO_MANIFEST_DIR"));
+            assert!(std::path::Path::new(&file).exists(), "{file}");
+        }
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), Icon::ALL.len());
+    }
 
     /// Each file parses and draws something at the sizes of a display
     /// scale of 1, 1.25 and 2, and not its whole square.

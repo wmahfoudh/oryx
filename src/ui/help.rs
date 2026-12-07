@@ -6,6 +6,7 @@
 //! no file behind it the page cannot be edited, saved or reloaded.
 
 use crate::input::keymap;
+use crate::ui::icons::Icon;
 
 /// The page an empty launch shows in the document area: how to open a
 /// file, where the folder sidebar is, where the settings are (a fresh
@@ -829,6 +830,67 @@ pub const TIPS: &[Tip] = &[
     },
 ];
 
+/// Where the picture of an icon is on the help page. No file is
+/// behind the address: the window pins the icon's pixels in the page's
+/// pictures (`MediaCache::pin`).
+pub fn icon_address(icon: Icon) -> String {
+    format!("help:icon/{}", icon.name())
+}
+
+/// The side of an icon's pinned pixels. The page shows it smaller, and
+/// a zoom of 3 on a display at 1.25 still finds a pixel for each of
+/// its own.
+pub const ICON_SIDE: u32 = 96;
+
+/// The side of an icon on the page, in the pixels of an `<img>`: the
+/// body size of the reference, so an icon is as high as the text of its
+/// line at each body size and zoom.
+const ICON_SHOWN: u32 = 22;
+
+/// The legend of the status bar's icons: a bullet per icon, in the
+/// bar's order, with the zone's name, the icon, then its meaning. A
+/// bullet opens with words: a picture that opens a line has a row of
+/// its own in the layout, and its text would go under it. One icon to
+/// a bullet, so that a narrow window cannot leave an icon at the end
+/// of a line beside the meaning of the next.
+const BAR_LEGEND: &[(Icon, &str, &str)] = &[
+    (Icon::PaneSidebar, "Keys:", "in the sidebar"),
+    (Icon::PaneDocument, "Keys:", "in the document"),
+    (
+        Icon::PaneAlone,
+        "Keys:",
+        "in the document, the sidebar hidden",
+    ),
+    (Icon::Reading, "Mode:", "reading"),
+    (Icon::Editing, "Mode:", "editing"),
+    (Icon::Modified, "File:", "unsaved changes"),
+    (
+        Icon::DirectionLtr,
+        "Direction:",
+        "left to right, set with `Ctrl+D`",
+    ),
+    (
+        Icon::DirectionRtl,
+        "Direction:",
+        "right to left, set with `Ctrl+D`",
+    ),
+];
+
+/// The legend as markdown: a line that names it, then its bullets.
+fn bar_legend() -> String {
+    use std::fmt::Write;
+    let mut out = String::from("The icons of the status bar:\n\n");
+    for (icon, zone, meaning) in BAR_LEGEND {
+        let meaning = meaning.replace("Ctrl+D", &keymap::display("Ctrl+D"));
+        let _ = writeln!(
+            out,
+            "- {zone} <img src=\"{}\" width=\"{ICON_SHOWN}\" height=\"{ICON_SHOWN}\" alt=\"\"> {meaning}",
+            icon_address(*icon),
+        );
+    }
+    out
+}
+
 /// The generated page.
 pub fn page() -> String {
     use std::fmt::Write;
@@ -844,9 +906,10 @@ pub fn page() -> String {
          - [Markdown syntax with examples](#markdown-syntax)\n\
          - [Math tutorial and LaTeX reference]({MATH_LINK})\n\n\
          Press {} or {} to close this. \
-         Full documentation is on [GitHub](https://github.com/wmahfoudh/oryx).\n\n## Shortcuts",
+         Full documentation is on [GitHub](https://github.com/wmahfoudh/oryx).\n\n{}\n## Shortcuts",
         keymap::display("F1"),
         keymap::display("Escape"),
+        bar_legend(),
     );
     let mut section = "";
     for row in keymap::SHORTCUTS {
@@ -1521,7 +1584,7 @@ mod tests {
              - [Math tutorial and LaTeX reference]({MATH_LINK})\n\n\
              Press {} or {} to close this. \
              Full documentation is on [GitHub](https://github.com/wmahfoudh/oryx).\n\n\
-             ## Shortcuts\n",
+             The icons of the status bar:\n\n",
             env!("CARGO_PKG_VERSION"),
             keymap::display("F1"),
             keymap::display("Escape"),
@@ -1543,6 +1606,94 @@ mod tests {
                  it, as written and as rendered."
             )
         );
+    }
+
+    /// The legend of the status bar's icons is under the close line
+    /// and before the shortcuts: each icon once, as a picture at the
+    /// page's own address, after the words that open its bullet. An
+    /// icon a later task adds fails here until the legend has it.
+    #[test]
+    fn the_legend_shows_each_icon_of_the_status_bar_once() {
+        let text = page();
+        let from = text
+            .find("The icons of the status bar:\n\n")
+            .expect("the legend");
+        let to = text.find("\n## Shortcuts\n").expect("the shortcuts");
+        assert!(from < to, "the legend is before the shortcuts");
+        assert!(text[..from].ends_with("oryx).\n\n"), "under the close line");
+        let legend = &text[from..to];
+        for icon in Icon::ALL {
+            let picture = format!(
+                "<img src=\"{}\" width=\"22\" height=\"22\" alt=\"\">",
+                icon_address(icon)
+            );
+            assert_eq!(legend.matches(&picture).count(), 1, "{icon:?}");
+        }
+        assert_eq!(legend.matches("<img ").count(), Icon::ALL.len());
+        let bullets: Vec<_> = legend
+            .lines()
+            .filter(|line| line.starts_with("- "))
+            .collect();
+        assert_eq!(bullets.len(), Icon::ALL.len(), "a bullet per icon");
+        for bullet in bullets {
+            assert!(!bullet.starts_with("- <img"), "a picture opens {bullet:?}");
+            assert_eq!(bullet.matches("<img ").count(), 1, "{bullet:?}");
+        }
+    }
+
+    /// The layout puts each icon on a line of its bullet, at the size
+    /// of the body text, with words before it and its meaning after it
+    /// on that line.
+    #[test]
+    fn each_icon_of_the_legend_is_on_a_line_with_its_meaning() {
+        use crate::doc::images::MediaCache;
+        use crate::layout::{self, ViewConfig};
+        use crate::style::fonts::FontStore;
+        use crate::style::theme::Theme;
+        let doc = crate::doc::markdown::parse(bar_legend());
+        let theme = Theme::default_dark();
+        let mut fonts = FontStore::new();
+        let mut media = MediaCache::offline(std::path::PathBuf::from("."));
+        for icon in Icon::ALL {
+            let picture = crate::ui::icons::picture(icon, ICON_SIDE, theme.text.body)
+                .expect("the icon renders");
+            media.pin(icon_address(icon), picture);
+        }
+        let cfg = ViewConfig::default();
+        let lay = layout::layout(&doc, &theme, &mut fonts, &mut media, &cfg, 1000.0);
+        let places: Vec<_> = lay
+            .images
+            .iter()
+            .filter(|place| place.src.starts_with("help:icon/"))
+            .collect();
+        assert_eq!(
+            places
+                .iter()
+                .map(|place| place.src.clone())
+                .collect::<Vec<_>>(),
+            Icon::ALL.map(icon_address),
+            "each icon, in the bar's order"
+        );
+        let side = ICON_SHOWN as f32 * cfg.body_size * cfg.zoom / 22.0;
+        for place in places {
+            assert_eq!((place.width, place.height), (side, side), "{}", place.src);
+            let (top, bottom) = (place.y, place.y + f64::from(place.height));
+            let on_its_line: Vec<_> = lay
+                .runs
+                .iter()
+                .filter(|run| run.y < bottom && top < run.y + f64::from(run.line_height))
+                .collect();
+            assert!(
+                on_its_line.iter().any(|run| run.x + run.width <= place.x),
+                "no words before {}",
+                place.src
+            );
+            assert!(
+                on_its_line.iter().any(|run| run.x >= place.x + place.width),
+                "no meaning after {}",
+                place.src
+            );
+        }
     }
 
     /// A list at the top of the page is a list for the parser: three

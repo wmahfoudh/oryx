@@ -417,6 +417,16 @@ impl MediaCache {
         }
     }
 
+    /// Pins pixels that have no file and no source to decode again: an
+    /// icon of the help page. They stay out of the budget's list, since
+    /// pixels that left could not come back. A key pinned again takes
+    /// the new pixels.
+    pub fn pin(&mut self, key: String, image: RgbaImage) {
+        self.drop_original(&key);
+        self.scaled.retain(|(src, _, _), _| src != &key);
+        self.originals.insert(key, Some(image));
+    }
+
     /// Lands decoded pixels under the budget: the newest original joins
     /// the recency list and the oldest leave until the total fits. A
     /// None pins the placeholder and costs nothing.
@@ -1081,6 +1091,40 @@ mod tests {
             !media.originals.contains_key("book/b.png"),
             "now the oldest leaves"
         );
+    }
+
+    /// Pinned pixels answer their size and their pixels with no file
+    /// behind them, stay when the budget sends the others away, and
+    /// change when their key is pinned again.
+    #[test]
+    fn pinned_pixels_stay_past_the_budget_and_change_when_pinned_again() {
+        let mut media = MediaCache::offline(temp_dir());
+        media.budget = 300;
+        let plain = |shade: u8| RgbaImage::from_pixel(8, 8, image::Rgba([shade, 0, 0, 255]));
+        media.pin("help:icon/eye".to_string(), plain(10));
+        assert_eq!(media.dimensions("help:icon/eye"), Some((8, 8)));
+        assert_eq!(media.scaled("help:icon/eye", 4, 4).map(|p| p[0]), Some(10));
+        for name in ["a", "b", "c"] {
+            media.adopt(vec![(
+                format!("book/{name}.png"),
+                BookSource::Raster(png_bytes(8, 4)),
+                Some((8, 4)),
+            )]);
+            media.warm(&format!("book/{name}.png"));
+        }
+        assert!(
+            !media.originals.contains_key("book/a.png"),
+            "the oldest left"
+        );
+        assert_eq!(media.dimensions("help:icon/eye"), Some((8, 8)));
+        assert_eq!(media.scaled("help:icon/eye", 2, 2).map(|p| p[0]), Some(10));
+        media.pin("help:icon/eye".to_string(), plain(90));
+        assert_eq!(
+            media.scaled("help:icon/eye", 4, 4).map(|p| p[0]),
+            Some(90),
+            "the pixels at a size already asked change too"
+        );
+        assert_eq!(media.lru_bytes, 2 * 8 * 4 * 4, "the two book images alone");
     }
 
     /// Local images live under the same budget as book images: past it

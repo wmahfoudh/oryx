@@ -142,6 +142,8 @@ The status bar is a row at the bottom of the window. It shows:
 - the line and the column of the caret, in the editor
 - the words, characters, lines and reading time, for the whole file or for the selection
 
+`F1` shows what each icon means.
+
 The count reads the text as the page shows it, without the markdown marks. For a code file, it shows the lines and characters. A book or a comic has no count.
 
 ### Busy dot

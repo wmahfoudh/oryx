@@ -51,6 +51,7 @@ use oryx::ui::export::{ExportDialog, ExportProgress};
 use oryx::ui::goto::{self, GotoState};
 use oryx::ui::help;
 use oryx::ui::history::{self, History};
+use oryx::ui::icons::{self, Icon};
 use oryx::ui::notice::{self, Notice};
 use oryx::ui::occurrences::{self, Occurrences};
 use oryx::ui::outline::{entry_offset, heading_anchor, heading_by_anchor, OutlineTree};
@@ -8634,7 +8635,20 @@ impl App {
             reopen,
             seams,
         }));
+        self.pin_help_icons();
         self.show_help_document(markdown_help(), "Oryx quick reference");
+    }
+
+    /// The icons of the help page's legend, in the color of its text.
+    /// They have no file to be read from: they are pinned in the
+    /// page's pictures before its first layout, and again when the
+    /// theme changes under the page.
+    fn pin_help_icons(&mut self) {
+        for icon in Icon::ALL {
+            if let Some(picture) = icons::picture(icon, help::ICON_SIDE, self.theme.text.body) {
+                self.media.pin(help::icon_address(icon), picture);
+            }
+        }
     }
 
     /// A page of the help on the screen, the quick reference or the math
@@ -9152,6 +9166,9 @@ impl App {
     fn set_live_theme(&mut self, theme: Theme) {
         self.theme = theme;
         self.band = None;
+        if self.help_stash.is_some() {
+            self.pin_help_icons();
+        }
         let settled = self.pass.as_ref().is_some_and(LayoutPass::is_complete);
         let refilled = settled
             && self
