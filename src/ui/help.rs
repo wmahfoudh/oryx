@@ -837,10 +837,11 @@ pub fn icon_address(icon: Icon) -> String {
     format!("help:icon/{}", icon.name())
 }
 
-/// The side of an icon's pinned pixels. The page shows it smaller, and
-/// a zoom of 3 on a display at 1.25 still finds a pixel for each of
-/// its own.
-pub const ICON_SIDE: u32 = 96;
+/// The side of an icon's pinned pixels. The page shows it smaller: an
+/// icon is as high as the body size times the zoom and the display's
+/// scale, 132 px at a zoom of 3 on a display at 2, and 192 px there
+/// with the largest body size.
+pub const ICON_SIDE: u32 = 192;
 
 /// The side of an icon on the page, in the pixels of an `<img>`: the
 /// body size of the reference, so an icon is as high as the text of its
