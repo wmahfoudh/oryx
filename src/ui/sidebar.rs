@@ -13,11 +13,12 @@ use std::path::{Component, Path, PathBuf, Prefix};
 use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
+use tiny_skia::Pixmap;
 
 use crate::doc::load::{self, FileKind};
 use crate::layout::DocY;
 use crate::paint::painter::Painter;
-use crate::style::fonts::BODY_FAMILY;
+use crate::style::fonts::{FontStore, BODY_FAMILY};
 use crate::style::theme::{Rgba, Theme, Ui};
 use crate::ui::outline::OutlineTree;
 use crate::ui::overlay::{accent_fill, dim, guide, hover_fill, soft};
@@ -296,6 +297,148 @@ pub struct Sidebar {
     /// `subst` drive's is a folder of another drive, so the real path
     /// alone does not say which drive the reader is in.
     entered_drive: Option<(PathBuf, PathBuf)>,
+}
+
+/// What a frame of the panel shows: each thing `paint` reads. Two
+/// frames with equal scenes paint the same pixels on one canvas at one
+/// scale, so the second one has nothing to paint.
+#[derive(Debug, PartialEq)]
+pub struct Scene {
+    width: f32,
+    height: f32,
+    tab: Tab,
+    /// Whether the panel owns Up, Down and Enter: the active caption
+    /// dims while it does not.
+    owns_keys: bool,
+    bg: Rgba,
+    fg: Rgba,
+    accent: Rgba,
+    edge: Rgba,
+    /// The thumb's top from the list's top, its height and its color.
+    thumb: Option<(f32, f32, Rgba)>,
+    list: List,
+}
+
+/// The list under the captions.
+#[derive(Debug, PartialEq)]
+enum List {
+    /// The outline of a document with no heading: one dimmed line.
+    NoHeadings,
+    /// The rows in view, top to bottom.
+    Rows(Vec<Line>),
+}
+
+/// One row in view.
+#[derive(Debug, PartialEq)]
+struct Line {
+    /// The row's top, from the panel's top.
+    top: f32,
+    depth: usize,
+    ground: Ground,
+    /// The color of the name and of the mark.
+    color: Rgba,
+    mark: Mark,
+    /// The name or the heading, whole: `paint` cuts it to the panel.
+    text: String,
+}
+
+/// What is under a row. The accent look wins when both apply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ground {
+    Plain,
+    /// The hover fill, for a row under the mouse or the keyboard's row.
+    Attended,
+    /// The accent fill and bar, for the open file or the current
+    /// heading.
+    Current,
+}
+
+impl Ground {
+    fn of(current: bool, attended: bool) -> Ground {
+        if current {
+            Ground::Current
+        } else if attended {
+            Ground::Attended
+        } else {
+            Ground::Plain
+        }
+    }
+}
+
+/// What comes before a row's text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mark {
+    /// A notice in place of a folder's entries. The sentence starts
+    /// where a mark would, so it reads as a notice about the folder
+    /// rather than as one of its rows.
+    Notice,
+    /// The parent row's chevron.
+    Up,
+    Folder {
+        open: bool,
+        linked: bool,
+    },
+    File(Icon),
+    /// A heading of the outline, which has no mark column. One with
+    /// children has a triangle, open or folded.
+    Heading(Option<bool>),
+}
+
+/// The panel's canvas across frames, with the scene it holds. The
+/// canvas is the panel's alone, so a frame whose scene is the last
+/// one's paints nothing: the canvas is blended as it is.
+pub struct Kept {
+    canvas: Pixmap,
+    /// The bounds of what the canvas holds, as `Painter::dirty` gives
+    /// them.
+    painted: Option<(f32, f32, f32, f32)>,
+    /// The scene the canvas holds, and the scale it was painted at.
+    held: Option<(Scene, f32)>,
+}
+
+impl Kept {
+    /// A clear canvas of the window's size. None for a window with no
+    /// pixel.
+    pub fn new(width: u32, height: u32) -> Option<Kept> {
+        Pixmap::new(width, height).map(|canvas| Kept {
+            canvas,
+            painted: None,
+            held: None,
+        })
+    }
+
+    /// Whether the canvas is of this size. A window of another size
+    /// takes a new `Kept`.
+    pub fn fits(&self, width: u32, height: u32) -> bool {
+        self.canvas.width() == width && self.canvas.height() == height
+    }
+
+    /// Shows `scene` on `frame`: paints it when the canvas holds
+    /// another one or was painted at another scale, then blends the
+    /// canvas.
+    pub fn show(
+        &mut self,
+        scene: Scene,
+        fonts: &mut FontStore,
+        scale: f32,
+        frame: &mut [u32],
+        frame_width: u32,
+    ) {
+        let same = self
+            .held
+            .as_ref()
+            .is_some_and(|(held, at)| *held == scene && *at == scale);
+        let painter = if same {
+            Painter::holding(&mut self.canvas, fonts, self.painted, scale)
+        } else {
+            let mut painter = Painter::new(&mut self.canvas, fonts, self.painted.take(), scale);
+            paint(&mut painter, &scene);
+            self.held = Some((scene, scale));
+            painter
+        };
+        painter.composite(frame, frame_width);
+        self.painted = painter.dirty();
+    }
 }
 
 /// A folder's modified time, None when it cannot be read.
@@ -1055,144 +1198,70 @@ impl Sidebar {
         }
     }
 
-    /// Draws the panel: captions, then the active tab's list. `current`
-    /// is the outline entry carrying the reading-position mark.
-    /// `owns_keys` is key ownership: while the panel does not own Up,
-    /// Down, and Enter, the active caption dims and the keyboard's row
-    /// shows no fill. `height` is the panel's: the window's, less the
-    /// status bar's when it shows.
-    pub fn draw(
+    /// What the panel shows in this frame: the captions, then the
+    /// active tab's list. `current` is the outline entry carrying the
+    /// reading-position mark. `owns_keys` is key ownership: while the
+    /// panel does not own Up, Down, and Enter, the active caption dims
+    /// and the keyboard's row shows no fill. `height` is the panel's:
+    /// the window's, less the status bar's when it shows.
+    ///
+    /// It also sets what each frame sets: the list's height, the active
+    /// list's scroll held in its range, and the outline's selection
+    /// held in its rows.
+    pub fn scene(
         &mut self,
-        painter: &mut Painter,
         theme: &Theme,
         outline: &mut OutlineTree,
         current: Option<usize>,
         owns_keys: bool,
         height: f32,
-    ) {
-        let h = height;
+    ) -> Scene {
         let ui = &theme.ui;
-        let width = self.width;
-        painter.fill(0.0, 0.0, width, h, 0.0, ui.sidebar_bg);
-        self.list_h = h - 2.0 * PAD - CAPTION_H;
-        // The rows draw under a clip to the list viewport, between the
-        // caption row and the bottom pad, so a cut row ends there.
-        painter.clip(Some((0.0, PAD + CAPTION_H, width, self.list_h)));
-        match self.tab {
-            Tab::Files => self.draw_files(painter, theme, owns_keys, h),
-            Tab::Outline => self.draw_outline(painter, theme, outline, current, owns_keys, h),
-        }
-        painter.clip(None);
-        self.draw_thumb(painter, theme, outline);
-        self.draw_captions(painter, theme, owns_keys);
-        painter.line(
-            width - 0.5,
-            0.0,
-            width - 0.5,
-            h,
-            1.0,
-            theme.blocks.table_border,
-        );
-    }
-
-    /// The two tab captions: a small icon beside a text label over a
-    /// hairline across the panel, the active one in full color with an
-    /// accent underline on the hairline, the other dimmed the way dot
-    /// entries are. The active caption dims too while the panel does
-    /// not own the keys. Captions truncate; icons never do.
-    fn draw_captions(&self, painter: &mut Painter, theme: &Theme, owns_keys: bool) {
-        let ui = &theme.ui;
-        let mid = self.width / 2.0;
-        painter.fill(
-            0.0,
-            CAPTION_H - 1.0,
-            self.width,
-            1.0,
-            0.0,
-            guide(ui.sidebar_fg),
-        );
-        let zones = [
-            (Tab::Files, PAD, mid - CAPTION_GAP),
-            (Tab::Outline, mid + CAPTION_GAP, self.width - PAD),
-        ];
-        for (tab, x0, x1) in zones {
-            let active = tab == self.tab;
-            let color = if active && owns_keys {
-                ui.sidebar_fg
-            } else {
-                dim(ui.sidebar_fg)
-            };
-            let iy = (CAPTION_H - 12.0) / 2.0;
-            match tab {
-                Tab::Files => draw_folder(painter, x0, iy, color, false),
-                Tab::Outline => {
-                    // Indented lines, an outline in miniature.
-                    painter.fill(x0, iy + 1.5, 10.0, 1.6, 0.8, color);
-                    painter.fill(x0 + 3.0, iy + 5.2, 7.0, 1.6, 0.8, color);
-                    painter.fill(x0, iy + 8.9, 10.0, 1.6, 0.8, color);
-                }
-            }
-            let label = match tab {
-                Tab::Files => "Files",
-                Tab::Outline => "Outline",
-            };
-            let weight = if active { 700 } else { 400 };
-            let tx = x0 + ICON_W;
-            let text = truncated(painter, label, x1 - tx, weight);
-            painter.text(tx, 7.0, &text, BODY_FAMILY, TEXT_SIZE, weight, color);
-            if active {
-                painter.fill(x0, CAPTION_H - 2.0, x1 - x0, 2.0, 1.0, ui.sidebar_dir);
-            }
-        }
-    }
-
-    /// The scrollbar thumb of the active list, in the hover color while
-    /// the mouse rests on it or holds it.
-    fn draw_thumb(&self, painter: &mut Painter, theme: &Theme, outline: &OutlineTree) {
-        let Some((ty, th)) = self.thumb(outline) else {
-            return;
+        self.list_h = height - 2.0 * PAD - CAPTION_H;
+        let list = match self.tab {
+            Tab::Files => List::Rows(self.file_lines(ui, owns_keys, height)),
+            Tab::Outline => self.outline_lines(ui, outline, current, owns_keys, height),
         };
+        // The thumb is in the hover color while the mouse rests on it or
+        // holds it. It is read after the list, which holds the scroll
+        // in its range.
         let held = self.thumb_grab.is_some() || self.hover == Some(Hover::Thumb);
         let color = if held {
-            theme.ui.scrollbar_hover
+            ui.scrollbar_hover
         } else {
-            theme.ui.scrollbar
+            ui.scrollbar
         };
-        painter.fill(
-            self.width - THUMB_INSET - THUMB_W,
-            PAD + CAPTION_H + ty,
-            THUMB_W,
-            th,
-            THUMB_W / 2.0,
-            color,
-        );
+        let thumb = self
+            .thumb(outline)
+            .map(|(top, length)| (top, length, color));
+        Scene {
+            width: self.width,
+            height,
+            tab: self.tab,
+            owns_keys,
+            bg: ui.sidebar_bg,
+            fg: ui.sidebar_fg,
+            accent: ui.sidebar_dir,
+            edge: theme.blocks.table_border,
+            thumb,
+            list,
+        }
     }
 
-    /// The outline tab: one row per visible heading, triangles on rows
-    /// with children, the current section in the accent look.
-    fn draw_outline(
-        &mut self,
-        painter: &mut Painter,
-        theme: &Theme,
+    /// The outline tab's list: one row per heading in view, the current
+    /// section in the accent look, or the one line of a document with
+    /// no heading.
+    fn outline_lines(
+        &self,
+        ui: &Ui,
         outline: &mut OutlineTree,
         current: Option<usize>,
         owns_keys: bool,
         h: f32,
-    ) {
-        let ui = &theme.ui;
+    ) -> List {
         let rows = outline.rows();
         if rows.is_empty() {
-            let color = dim(ui.sidebar_fg);
-            painter.text(
-                PAD,
-                CAPTION_H + PAD + 5.0,
-                "No headings",
-                BODY_FAMILY,
-                TEXT_SIZE,
-                400,
-                color,
-            );
-            return;
+            return List::NoHeadings;
         }
         let max = (rows.len() as f32 * ROW_H - self.list_h).max(0.0);
         outline.scroll = outline.scroll.clamp(0.0, max);
@@ -1200,6 +1269,7 @@ impl Sidebar {
         let top = PAD + CAPTION_H;
         let first = (outline.scroll / ROW_H).floor() as usize;
         let offset = -(outline.scroll - first as f32 * ROW_H);
+        let mut lines = Vec::new();
         let mut slot = 0usize;
         loop {
             let index = first + slot;
@@ -1212,51 +1282,26 @@ impl Sidebar {
             let is_current = current == Some(row.entry);
             let attended =
                 self.hover == Some(Hover::Row(index)) || (owns_keys && index == outline.selected);
-            draw_row_ground(
-                painter,
-                self.width,
-                ry,
-                is_current,
-                attended,
-                ui.sidebar_fg,
-                ui.sidebar_dir,
-            );
-            for level in 0..row.depth as usize {
-                draw_guide(painter, level, ry, ui.sidebar_fg);
-            }
-            let layout = row_layout(row.depth as usize, false);
-            let color = outline_color(ui, row.depth as usize, row.dead, is_current);
-            if row.has_children {
-                draw_triangle(
-                    painter,
-                    layout.triangle_x + TRIANGLE_CX,
-                    ry + ROW_H / 2.0,
-                    !row.collapsed,
-                    soft(color),
-                );
-            }
-            let avail = self.width - layout.text_x - STRIP_W;
-            let name = truncated(painter, &outline.entries()[row.entry].text, avail, 400);
-            painter.text(
-                layout.text_x,
-                ry + 5.0,
-                &name,
-                BODY_FAMILY,
-                TEXT_SIZE,
-                400,
-                color,
-            );
+            lines.push(Line {
+                top: ry,
+                depth: row.depth as usize,
+                ground: Ground::of(is_current, attended),
+                color: outline_color(ui, row.depth as usize, row.dead, is_current),
+                mark: Mark::Heading(row.has_children.then_some(!row.collapsed)),
+                text: outline.entries()[row.entry].text.clone(),
+            });
         }
+        List::Rows(lines)
     }
 
-    fn draw_files(&mut self, painter: &mut Painter, theme: &Theme, owns_keys: bool, h: f32) {
-        let ui = &theme.ui;
-        let width = self.width;
+    /// The rows of the files tab in view.
+    fn file_lines(&mut self, ui: &Ui, owns_keys: bool, h: f32) -> Vec<Line> {
         let (fg, accent) = (ui.sidebar_fg, ui.sidebar_dir);
-        let accent_dir = self.accent_dir().map(Path::to_path_buf);
         self.scroll = self.scroll.clamp(0.0, self.max_scroll());
+        let accent_dir = self.accent_dir();
         let first = (self.scroll / ROW_H).floor() as usize;
         let offset = -(self.scroll - first as f32 * ROW_H);
+        let mut lines = Vec::new();
         let mut slot = 0usize;
         loop {
             let index = first + slot;
@@ -1271,95 +1316,189 @@ impl Sidebar {
             // but no hover fill: there is nothing to click.
             let attended = (!entry.notice && self.hover == Some(Hover::Row(index)))
                 || (owns_keys && index == self.selected);
-            draw_row_ground(painter, width, ry, current, attended, fg, accent);
-            for level in 0..entry.depth {
-                draw_guide(painter, level, ry, fg);
-            }
-            let layout = row_layout(entry.depth, true);
+            let parent = index == 0 && entry.name == "..";
             // The accent's folder reads in the accent color, its name
             // and its mark, with no fill: the fill is the open file's.
-            let accent_folder = entry.is_dir
-                && !(index == 0 && entry.name == "..")
-                && accent_dir.as_deref() == Some(entry.path.as_path());
+            let accent_folder = entry.is_dir && !parent && accent_dir == Some(entry.path.as_path());
             let mut color = if current || accent_folder { accent } else { fg };
             if entry.hidden || entry.notice {
                 color = dim(color);
             }
-            let iy = ry + (ROW_H - MARK_H) / 2.0;
-            if entry.notice {
-                // The sentence starts where a mark would, so it reads as
-                // a notice about the folder rather than as one of its rows.
-                let avail = width - layout.mark_x - STRIP_W;
-                let text = truncated(painter, &entry.name, avail, 400);
-                painter.text(
-                    layout.mark_x,
-                    ry + 5.0,
-                    &text,
-                    BODY_FAMILY,
-                    TEXT_SIZE,
-                    400,
-                    color,
-                );
-                continue;
-            }
-            if index == 0 && entry.name == ".." {
-                // Up chevron in the mark column for the parent row.
-                let (cx, cy) = (layout.mark_x + 5.0, ry + ROW_H / 2.0);
-                painter.line(cx - 4.5, cy + 2.0, cx, cy - 2.5, 1.6, color);
-                painter.line(cx, cy - 2.5, cx + 4.5, cy + 2.0, 1.6, color);
+            let mark = if entry.notice {
+                Mark::Notice
+            } else if parent {
+                Mark::Up
             } else if entry.is_dir {
-                draw_triangle(
-                    painter,
-                    layout.triangle_x + TRIANGLE_CX,
-                    ry + ROW_H / 2.0,
-                    entry.expanded,
-                    soft(color),
-                );
-                draw_folder(painter, layout.mark_x, iy, color, entry.linked);
+                Mark::Folder {
+                    open: entry.expanded,
+                    linked: entry.linked,
+                }
             } else {
-                draw_icon(painter, icon_for(&entry.path), layout.mark_x, iy, color);
-            }
-            let avail = width - layout.text_x - STRIP_W;
-            let name = truncated(painter, &entry.name, avail, 400);
+                Mark::File(icon_for(&entry.path))
+            };
+            lines.push(Line {
+                top: ry,
+                depth: entry.depth,
+                ground: Ground::of(current, attended),
+                color,
+                mark,
+                text: entry.name.clone(),
+            });
+        }
+        lines
+    }
+}
+
+/// Paints `scene` whole. It is given nothing else: what the panel shows
+/// is what the scene holds.
+fn paint(painter: &mut Painter, scene: &Scene) {
+    let (width, h) = (scene.width, scene.height);
+    painter.fill(0.0, 0.0, width, h, 0.0, scene.bg);
+    // The rows draw under a clip to the list viewport, between the
+    // caption row and the bottom pad, so a cut row ends there.
+    let list_h = h - 2.0 * PAD - CAPTION_H;
+    painter.clip(Some((0.0, PAD + CAPTION_H, width, list_h)));
+    match &scene.list {
+        List::NoHeadings => {
             painter.text(
-                layout.text_x,
-                ry + 5.0,
-                &name,
+                PAD,
+                CAPTION_H + PAD + 5.0,
+                "No headings",
                 BODY_FAMILY,
                 TEXT_SIZE,
                 400,
-                color,
+                dim(scene.fg),
             );
+        }
+        List::Rows(lines) => {
+            for line in lines {
+                paint_line(painter, scene, line);
+            }
+        }
+    }
+    painter.clip(None);
+    if let Some((top, length, color)) = scene.thumb {
+        painter.fill(
+            width - THUMB_INSET - THUMB_W,
+            PAD + CAPTION_H + top,
+            THUMB_W,
+            length,
+            THUMB_W / 2.0,
+            color,
+        );
+    }
+    paint_captions(painter, scene);
+    painter.line(width - 0.5, 0.0, width - 0.5, h, 1.0, scene.edge);
+}
+
+/// The two tab captions: a small icon beside a text label over a
+/// hairline across the panel, the active one in full color with an
+/// accent underline on the hairline, the other dimmed the way dot
+/// entries are. The active caption dims too while the panel does
+/// not own the keys. Captions truncate; icons never do.
+fn paint_captions(painter: &mut Painter, scene: &Scene) {
+    let width = scene.width;
+    let mid = width / 2.0;
+    painter.fill(0.0, CAPTION_H - 1.0, width, 1.0, 0.0, guide(scene.fg));
+    let zones = [
+        (Tab::Files, PAD, mid - CAPTION_GAP),
+        (Tab::Outline, mid + CAPTION_GAP, width - PAD),
+    ];
+    for (tab, x0, x1) in zones {
+        let active = tab == scene.tab;
+        let color = if active && scene.owns_keys {
+            scene.fg
+        } else {
+            dim(scene.fg)
+        };
+        let iy = (CAPTION_H - 12.0) / 2.0;
+        match tab {
+            Tab::Files => draw_folder(painter, x0, iy, color, false),
+            Tab::Outline => {
+                // Indented lines, an outline in miniature.
+                painter.fill(x0, iy + 1.5, 10.0, 1.6, 0.8, color);
+                painter.fill(x0 + 3.0, iy + 5.2, 7.0, 1.6, 0.8, color);
+                painter.fill(x0, iy + 8.9, 10.0, 1.6, 0.8, color);
+            }
+        }
+        let label = match tab {
+            Tab::Files => "Files",
+            Tab::Outline => "Outline",
+        };
+        let weight = if active { 700 } else { 400 };
+        let tx = x0 + ICON_W;
+        let text = truncated(painter, label, x1 - tx, weight);
+        painter.text(tx, 7.0, &text, BODY_FAMILY, TEXT_SIZE, weight, color);
+        if active {
+            painter.fill(x0, CAPTION_H - 2.0, x1 - x0, 2.0, 1.0, scene.accent);
         }
     }
 }
 
+/// One row: its ground, the guides of the levels above it, its mark and
+/// its text, cut to the panel's width.
+fn paint_line(painter: &mut Painter, scene: &Scene, line: &Line) {
+    let (width, ry, color) = (scene.width, line.top, line.color);
+    draw_row_ground(painter, width, ry, line.ground, scene.fg, scene.accent);
+    for level in 0..line.depth {
+        draw_guide(painter, level, ry, scene.fg);
+    }
+    let layout = row_layout(line.depth, !matches!(line.mark, Mark::Heading(_)));
+    let triangle = (layout.triangle_x + TRIANGLE_CX, ry + ROW_H / 2.0);
+    let iy = ry + (ROW_H - MARK_H) / 2.0;
+    let mut text_x = layout.text_x;
+    match line.mark {
+        Mark::Notice => text_x = layout.mark_x,
+        Mark::Up => {
+            // Up chevron in the mark column for the parent row.
+            let (cx, cy) = (layout.mark_x + 5.0, ry + ROW_H / 2.0);
+            painter.line(cx - 4.5, cy + 2.0, cx, cy - 2.5, 1.6, color);
+            painter.line(cx, cy - 2.5, cx + 4.5, cy + 2.0, 1.6, color);
+        }
+        Mark::Folder { open, linked } => {
+            draw_triangle(painter, triangle.0, triangle.1, open, soft(color));
+            draw_folder(painter, layout.mark_x, iy, color, linked);
+        }
+        Mark::File(icon) => draw_icon(painter, icon, layout.mark_x, iy, color),
+        Mark::Heading(Some(open)) => {
+            draw_triangle(painter, triangle.0, triangle.1, open, soft(color));
+        }
+        Mark::Heading(None) => {}
+    }
+    let avail = width - text_x - STRIP_W;
+    let text = truncated(painter, &line.text, avail, 400);
+    painter.text(text_x, ry + 5.0, &text, BODY_FAMILY, TEXT_SIZE, 400, color);
+}
+
 /// The row's ground: the accent fill and bar for the open file or the
 /// current heading, the hover fill for a row under attention, nothing
-/// otherwise. The accent look wins when both apply.
+/// otherwise.
 fn draw_row_ground(
     painter: &mut Painter,
     width: f32,
     ry: f32,
-    current: bool,
-    attended: bool,
+    ground: Ground,
     fg: Rgba,
     accent: Rgba,
 ) {
     let fill_w = width - 2.0 * FILL_X;
-    if current {
-        painter.fill(
-            FILL_X,
-            ry + 1.0,
-            fill_w,
-            ROW_H - 2.0,
-            5.0,
-            accent_fill(accent),
-        );
-        // The bar spans the fill's straight edge, between its rounded corners.
-        painter.fill(FILL_X, ry + 6.0, BAR_W, ROW_H - 12.0, 1.5, accent);
-    } else if attended {
-        painter.fill(FILL_X, ry + 1.0, fill_w, ROW_H - 2.0, 5.0, hover_fill(fg));
+    match ground {
+        Ground::Current => {
+            painter.fill(
+                FILL_X,
+                ry + 1.0,
+                fill_w,
+                ROW_H - 2.0,
+                5.0,
+                accent_fill(accent),
+            );
+            // The bar spans the fill's straight edge, between its rounded corners.
+            painter.fill(FILL_X, ry + 6.0, BAR_W, ROW_H - 12.0, 1.5, accent);
+        }
+        Ground::Attended => {
+            painter.fill(FILL_X, ry + 1.0, fill_w, ROW_H - 2.0, 5.0, hover_fill(fg));
+        }
+        Ground::Plain => {}
     }
 }
 
@@ -1467,8 +1606,23 @@ fn truncated(painter: &mut Painter, name: &str, avail: f32, weight: u16) -> Stri
 mod tests {
     use super::*;
     use crate::doc::markdown;
-    use crate::style::fonts::FontStore;
-    use tiny_skia::Pixmap;
+
+    impl Sidebar {
+        /// The panel painted whole on `painter`: its scene, then the
+        /// scene's paint.
+        fn draw(
+            &mut self,
+            painter: &mut Painter,
+            theme: &Theme,
+            outline: &mut OutlineTree,
+            current: Option<usize>,
+            owns_keys: bool,
+            height: f32,
+        ) {
+            let scene = self.scene(theme, outline, current, owns_keys, height);
+            paint(painter, &scene);
+        }
+    }
 
     /// Pixels outside the list viewport: the caption band above and the
     /// padding strip below. Scrolling the list must never repaint them.
@@ -2604,6 +2758,296 @@ mod tests {
             !names(&side).contains(&".gitignore".to_string()),
             "the other dot entries stay out"
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A scene shown again is not painted again: a mark made on the
+    /// canvas between the two frames is still there. Another scene is
+    /// painted, and the mark is gone. So is the same scene at another
+    /// scale.
+    #[test]
+    fn a_scene_shown_again_is_not_painted_again() {
+        let dir = temp_tree("kept-again");
+        let mut side = Sidebar::new(&dir);
+        let mut outline = OutlineTree::build(&markdown::parse(""));
+        let mut fonts = FontStore::new();
+        let theme = Theme::default_dark();
+        let (w, h) = (400u32, 300u32);
+        let mut kept = Kept::new(w, h).unwrap();
+        let mut frame = vec![0u32; (w * h) as usize];
+        let mut show = |kept: &mut Kept, owns_keys: bool, scale: f32| {
+            // A panel 200 high at each scale, so that the scale alone
+            // can differ between two frames.
+            let scene = side.scene(&theme, &mut outline, None, owns_keys, 200.0);
+            kept.show(scene, &mut fonts, scale, &mut frame, w);
+        };
+        show(&mut kept, false, 1.0);
+        // In the pad under the list, where the panel has its ground alone.
+        let at = (195 * w as usize + 100) * 4;
+        let mark = [1, 2, 3, 255];
+        let marked = |kept: &Kept| kept.canvas.data()[at..at + 4] == mark;
+        assert!(!marked(&kept));
+        kept.canvas.data_mut()[at..at + 4].copy_from_slice(&mark);
+        show(&mut kept, false, 1.0);
+        assert!(marked(&kept), "the same scene was painted again");
+        show(&mut kept, true, 1.0);
+        assert!(!marked(&kept), "another scene was not painted");
+        kept.canvas.data_mut()[at..at + 4].copy_from_slice(&mark);
+        show(&mut kept, true, 1.0);
+        assert!(marked(&kept), "the same scene was painted again");
+        show(&mut kept, true, 1.25);
+        assert!(!marked(&kept), "the scene at another scale was not painted");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// One step of a session of the panel, for the tests of `Kept`.
+    #[derive(Debug, Clone, Copy)]
+    enum Act {
+        /// The frame again, as at a key in the editor.
+        Nothing,
+        /// The mouse at a height of the panel, over the rows or over
+        /// the thumb's strip.
+        Hover(bool, f32),
+        Leave,
+        Select(i32),
+        Keys(bool),
+        /// A click on a row: a folder opens or closes, a file is the
+        /// open one.
+        Activate(usize),
+        Tab,
+        Wheel(f32),
+        /// The heading the page is at.
+        Current(Option<usize>),
+        Fold(usize),
+        Hidden,
+        Width(f32),
+        /// The status bar on or off: the panel is shorter with it.
+        Bar(bool),
+        /// One of `CANVASES`.
+        Canvas(usize),
+        Light(bool),
+        Grab(bool),
+    }
+
+    /// Windows of the tests: a width and a height in pixels, and a
+    /// scale. The first two have one size, so the canvas stays from one
+    /// to the other. Each is wide enough for the panel to grow past its
+    /// first width.
+    const CANVASES: [(u32, u32, f32); 4] = [
+        (700, 300, 1.0),
+        (700, 300, 1.25),
+        (900, 375, 1.25),
+        (520, 180, 1.0),
+    ];
+
+    /// A folder with enough rows to scroll in each of `CANVASES`.
+    fn session_tree(name: &str) -> PathBuf {
+        let dir = temp_tree(name);
+        for i in 0..9 {
+            std::fs::write(dir.join(format!("more-{i}.txt")), "x").unwrap();
+        }
+        dir
+    }
+
+    /// Shows a frame after each act through one `Kept`, as the window
+    /// does (one canvas for a size), and paints the same frame whole on
+    /// a clear canvas. After each frame the two canvases are equal byte
+    /// for byte, and so are the frames they were blended onto and the
+    /// painted bounds.
+    fn kept_equals_whole(fonts: &mut FontStore, themes: &[Theme; 2], dir: &Path, acts: &[Act]) {
+        let source: String = (1..=12)
+            .map(|i| format!("# Heading {i}\n\n## Section {i}\n\n### Detail {i}\n\n"))
+            .collect();
+        let mut side = Sidebar::new(dir);
+        let mut outline = OutlineTree::build(&markdown::parse(&*source));
+        let (mut owns_keys, mut current, mut bar, mut canvas, mut light) =
+            (false, None, false, 0, false);
+        let mut kept: Option<Kept> = None;
+        for (at, act) in acts.iter().enumerate() {
+            // The window the act happens in. An act can change it.
+            let (window_w, _, window_scale) = CANVASES[canvas];
+            match *act {
+                Act::Nothing => {}
+                Act::Hover(strip, y) => {
+                    let x = if strip { side.width - 8.0 } else { 50.0 };
+                    side.hover_at(x, y, &outline);
+                }
+                Act::Leave => {
+                    side.clear_hover();
+                }
+                Act::Select(delta) => match side.tab {
+                    Tab::Files => side.move_selection(delta),
+                    Tab::Outline => {
+                        outline.selected = outline.selected.saturating_add_signed(delta as isize);
+                    }
+                },
+                Act::Keys(owns) => owns_keys = owns,
+                Act::Activate(row) => {
+                    // The parent row is left alone: it would list the
+                    // folder of the tests' own folders.
+                    let rows = side.entries.len().max(2);
+                    if let Some(path) = side.activate(1 + row % (rows - 1)) {
+                        side.set_current(&path);
+                    }
+                }
+                Act::Tab => side.set_tab(match side.tab {
+                    Tab::Files => Tab::Outline,
+                    Tab::Outline => Tab::Files,
+                }),
+                Act::Wheel(lines) => side.wheel(lines, &mut outline),
+                Act::Current(entry) => current = entry,
+                Act::Fold(row) => outline.toggle_row(row),
+                Act::Hidden => side.set_show_hidden(!side.show_hidden()),
+                Act::Width(want) => side.set_width(want, window_w as f32 / window_scale),
+                Act::Bar(on) => bar = on,
+                Act::Canvas(which) => canvas = which,
+                Act::Light(on) => light = on,
+                Act::Grab(held) => side.thumb_grab = held.then_some(2.0),
+            }
+            let (w, h, scale) = CANVASES[canvas];
+            let theme = &themes[usize::from(light)];
+            let height = (h as f32 - if bar { 24.0 } else { 0.0 }) / scale;
+            if !kept.as_ref().is_some_and(|kept| kept.fits(w, h)) {
+                kept = Kept::new(w, h);
+            }
+            let kept = kept.as_mut().unwrap();
+            let under: Vec<u32> = (0..w * h)
+                .map(|cell| crate::paint::pixel(cell as u8, (cell >> 8) as u8, 7))
+                .collect();
+            let mut frame = under.clone();
+            let scene = side.scene(theme, &mut outline, current, owns_keys, height);
+            kept.show(scene, fonts, scale, &mut frame, w);
+
+            let mut clear = Pixmap::new(w, h).unwrap();
+            let mut whole = under;
+            let mut painter = Painter::new(&mut clear, fonts, None, scale);
+            side.draw(
+                &mut painter,
+                theme,
+                &mut outline,
+                current,
+                owns_keys,
+                height,
+            );
+            painter.composite(&mut whole, w);
+            assert_eq!(
+                kept.painted,
+                painter.dirty(),
+                "the bounds of frame {at}, after {act:?}"
+            );
+            drop(painter);
+            assert!(
+                kept.canvas.data() == clear.data(),
+                "the canvas of frame {at}, after {act:?}, differs from the panel painted whole"
+            );
+            assert!(
+                frame == whole,
+                "frame {at}, after {act:?}, differs from the panel painted whole"
+            );
+        }
+    }
+
+    fn two_themes() -> [Theme; 2] {
+        let light = crate::style::theme::load_file(Path::new("themes/github-light.toml"))
+            .expect("the light theme");
+        [Theme::default_dark(), light]
+    }
+
+    /// The panel that keeps its canvas is the panel painted whole, over
+    /// the frames of a session: keys in the editor, the mouse over the
+    /// rows and the thumb, a folder opened, a file opened, the wheel,
+    /// the outline, a heading folded, hidden files, the panel dragged
+    /// narrower and wider, the status bar, another scale on the same
+    /// canvas, another window, another theme.
+    #[test]
+    fn the_panel_kept_is_the_panel_painted_whole() {
+        let dir = session_tree("kept-session");
+        let acts = [
+            Act::Nothing,
+            Act::Nothing,
+            Act::Hover(false, 80.0),
+            Act::Nothing,
+            Act::Hover(false, 140.0),
+            Act::Leave,
+            Act::Keys(true),
+            Act::Select(2),
+            Act::Select(2),
+            Act::Nothing,
+            Act::Activate(0),
+            Act::Activate(4),
+            Act::Nothing,
+            Act::Wheel(3.0),
+            Act::Hover(true, 120.0),
+            Act::Grab(true),
+            Act::Wheel(-1.0),
+            Act::Grab(false),
+            Act::Hidden,
+            Act::Nothing,
+            Act::Width(180.0),
+            Act::Width(150.0),
+            Act::Width(300.0),
+            Act::Bar(true),
+            Act::Nothing,
+            Act::Bar(false),
+            Act::Canvas(1),
+            Act::Nothing,
+            Act::Canvas(0),
+            Act::Canvas(2),
+            Act::Light(true),
+            Act::Nothing,
+            Act::Tab,
+            Act::Nothing,
+            Act::Current(Some(4)),
+            Act::Current(Some(5)),
+            Act::Fold(0),
+            Act::Select(3),
+            Act::Wheel(5.0),
+            Act::Hover(false, 100.0),
+            Act::Keys(false),
+            Act::Canvas(3),
+            Act::Wheel(40.0),
+            Act::Canvas(1),
+            Act::Light(false),
+            Act::Tab,
+            Act::Hidden,
+            Act::Nothing,
+        ];
+        kept_equals_whole(&mut FontStore::new(), &two_themes(), &dir, &acts);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Any order of acts: the panel that keeps its canvas is the panel
+    /// painted whole.
+    #[test]
+    #[ignore]
+    fn fuzz_side_kept() {
+        use proptest::prelude::*;
+        fn act() -> impl Strategy<Value = Act> {
+            prop_oneof![
+                4 => Just(Act::Nothing),
+                2 => (any::<bool>(), 0.0f32..300.0).prop_map(|(strip, y)| Act::Hover(strip, y)),
+                1 => Just(Act::Leave),
+                1 => (-3i32..4).prop_map(Act::Select),
+                1 => any::<bool>().prop_map(Act::Keys),
+                2 => (0usize..40).prop_map(Act::Activate),
+                1 => Just(Act::Tab),
+                2 => (-6.0f32..6.0).prop_map(Act::Wheel),
+                1 => prop::option::of(0usize..36).prop_map(Act::Current),
+                1 => (0usize..36).prop_map(Act::Fold),
+                1 => Just(Act::Hidden),
+                1 => (140.0f32..460.0).prop_map(Act::Width),
+                1 => any::<bool>().prop_map(Act::Bar),
+                1 => (0..CANVASES.len()).prop_map(Act::Canvas),
+                1 => any::<bool>().prop_map(Act::Light),
+                1 => any::<bool>().prop_map(Act::Grab),
+            ]
+        }
+        let dir = session_tree("kept-fuzz");
+        let themes = two_themes();
+        let fonts = std::cell::RefCell::new(FontStore::new());
+        proptest!(|(acts in prop::collection::vec(act(), 1..24))| {
+            kept_equals_whole(&mut fonts.borrow_mut(), &themes, &dir, &acts);
+        });
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

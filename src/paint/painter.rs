@@ -87,6 +87,27 @@ impl<'a> Painter<'a> {
         }
     }
 
+    /// Wraps a canvas that still holds what the last frame painted,
+    /// `painted` its bounds. Nothing is wiped, and the bounds are this
+    /// frame's too: `composite` blends the same pixels again. For a
+    /// canvas one panel owns, in a frame where the panel shows what it
+    /// showed.
+    pub fn holding(
+        pixmap: &'a mut Pixmap,
+        fonts: &'a mut FontStore,
+        painted: Option<(f32, f32, f32, f32)>,
+        scale: f32,
+    ) -> Painter<'a> {
+        Painter {
+            pixmap,
+            fonts,
+            dirty: painted,
+            scale,
+            clip: None,
+            mask: None,
+        }
+    }
+
     /// Limits every following paint to `rect`, given in logical units
     /// as origin, width and height, until the next call; `None` lifts
     /// the limit. The edges land on whole physical pixels.
@@ -547,28 +568,39 @@ impl<'a> Painter<'a> {
             return;
         }
         for y in y0..y1 {
-            let row = &data[(y * width + x0) * 4..(y * width + x1) * 4];
+            let row = data[(y * width + x0) * 4..(y * width + x1) * 4]
+                .as_chunks::<4>()
+                .0;
             // A frame shorter than the canvas ends the rows it has.
             let Some(out) = frame.get_mut(y * frame_width as usize + x0..) else {
                 return;
             };
-            for (src, dst) in row.as_chunks::<4>().0.iter().zip(out) {
-                match src[3] {
-                    0 => {}
-                    // An opaque pixel replaces the one under it. The
-                    // blend below gives the same value, at three
-                    // divisions a pixel, and a panel is mostly opaque.
-                    255 => *dst = super::pixel(src[0], src[1], src[2]),
-                    a => {
-                        let a = u32::from(a);
-                        let (dr, dg, db) = ((*dst >> 16) & 0xFF, (*dst >> 8) & 0xFF, *dst & 0xFF);
-                        // Pixmap channels are premultiplied: source-over is add.
-                        let r = u32::from(src[0]) + dr * (255 - a) / 255;
-                        let g = u32::from(src[1]) + dg * (255 - a) / 255;
-                        let b = u32::from(src[2]) + db * (255 - a) / 255;
-                        *dst = super::pixel(r.min(255) as u8, g.min(255) as u8, b.min(255) as u8);
+            let count = row.len().min(out.len());
+            // A panel is mostly opaque, and an opaque pixel replaces
+            // the one under it: a group of opaque pixels is copied with
+            // no test between them. The other pixels go one by one.
+            let (groups, rest) = row[..count].as_chunks::<GROUP>();
+            let (out_groups, out_rest) = out[..count].as_chunks_mut::<GROUP>();
+            for (src, dst) in groups.iter().zip(out_groups) {
+                let mut words = [0u32; GROUP];
+                let mut all = u32::MAX;
+                for (word, pixel) in words.iter_mut().zip(src) {
+                    *word = u32::from_le_bytes(*pixel);
+                    all &= *word;
+                }
+                // The alpha is the fourth byte, the word's top one.
+                if all >> 24 == 0xFF {
+                    for (word, cell) in words.iter().zip(dst) {
+                        *cell = packed(*word);
+                    }
+                } else {
+                    for (pixel, cell) in src.iter().zip(dst) {
+                        over(*pixel, cell);
                     }
                 }
+            }
+            for (pixel, cell) in rest.iter().zip(out_rest) {
+                over(*pixel, cell);
             }
         }
     }
@@ -714,6 +746,37 @@ pub(crate) fn round_rect(x: f32, y: f32, w: f32, h: f32, radius: f32) -> Option<
     pb.finish()
 }
 
+/// The pixels `composite` reads at a time.
+const GROUP: usize = 16;
+
+/// An opaque canvas pixel, its four bytes read as a little-endian word,
+/// as the frame's pixel. It is what `pixel` gives for the three
+/// channels, written on the whole word: sixteen of them compile to a
+/// few operations, where the bytes taken one by one cost twice as much.
+fn packed(word: u32) -> u32 {
+    (word & 0xFF00_FF00) | ((word & 0xFF) << 16) | ((word >> 16) & 0xFF)
+}
+
+/// One canvas pixel over the frame's pixel under it: a clear one leaves
+/// it, an opaque one replaces it, and any other is blended.
+fn over(src: [u8; 4], dst: &mut u32) {
+    match src[3] {
+        0 => {}
+        // The blend below gives the same value, at three divisions a
+        // pixel.
+        255 => *dst = super::pixel(src[0], src[1], src[2]),
+        a => {
+            let a = u32::from(a);
+            let (dr, dg, db) = ((*dst >> 16) & 0xFF, (*dst >> 8) & 0xFF, *dst & 0xFF);
+            // Pixmap channels are premultiplied: source-over is add.
+            let r = u32::from(src[0]) + dr * (255 - a) / 255;
+            let g = u32::from(src[1]) + dg * (255 - a) / 255;
+            let b = u32::from(src[2]) + db * (255 - a) / 255;
+            *dst = super::pixel(r.min(255) as u8, g.min(255) as u8, b.min(255) as u8);
+        }
+    }
+}
+
 /// Source-over blend of one channel against an opaque destination.
 fn blend(src: u8, dst: u8, alpha: u32) -> u8 {
     ((src as u32 * alpha + dst as u32 * (255 - alpha)) / 255) as u8
@@ -790,12 +853,36 @@ mod tests {
         }
     }
 
+    /// An opaque pixel packed as a word is the pixel packed from its
+    /// channels, at each value of each channel.
+    #[test]
+    fn packed_is_the_pixel_of_an_opaque_word() {
+        for value in 0..=255u8 {
+            for other in [0u8, 1, 127, 128, 254, 255] {
+                for (r, g, b) in [
+                    (value, other, other),
+                    (other, value, other),
+                    (other, other, value),
+                ] {
+                    assert_eq!(
+                        packed(u32::from_le_bytes([r, g, b, 255])),
+                        crate::paint::pixel(r, g, b),
+                        "{r} {g} {b}"
+                    );
+                }
+            }
+        }
+    }
+
     /// `composite` gives the frame the blend of each pixel gives, bit
     /// for bit: over clear, opaque and half-clear pixels, bounds that
-    /// pass the canvas, and a frame shorter or narrower than it.
+    /// pass the canvas, and a frame shorter or narrower than it. One
+    /// round in two has its pixels in runs of one kind, as a panel has,
+    /// so that whole groups are opaque, and groups begin or end inside
+    /// a run.
     #[test]
     fn composite_equals_the_blend_of_each_pixel() {
-        let (width, height) = (37usize, 23usize);
+        let (width, height) = (83usize, 23usize);
         let mut seed = 0x2545_F491_4F6C_DD1Du64;
         let mut next = move || {
             seed ^= seed << 13;
@@ -804,10 +891,17 @@ mod tests {
             seed
         };
         let mut fonts = FontStore::new();
+        let mut opaque_groups = 0;
         for round in 0..200 {
             let mut pixmap = Pixmap::new(width as u32, height as u32).unwrap();
+            let (mut kind, mut run) = (0, 0);
             for pixel in pixmap.data_mut().as_chunks_mut::<4>().0 {
-                let alpha = match next() % 4 {
+                if run == 0 {
+                    kind = next() % 4;
+                    run = if round % 2 == 1 { 1 + next() % 90 } else { 1 };
+                }
+                run -= 1;
+                let alpha = match kind {
                     0 => 0,
                     1 | 2 => 255,
                     _ => (next() % 256) as u8,
@@ -821,6 +915,20 @@ mod tests {
             let mut edge = |span: usize| (next() % (span as u64 + 8)) as f32 - 4.0 + 0.37;
             let (xa, xb, ya, yb) = (edge(width), edge(width), edge(height), edge(height));
             let dirty = (xa.min(xb), ya.min(yb), xa.max(xb), ya.max(yb));
+            // The groups of the bounds' rows that are opaque, counted so
+            // that the test is known to reach their copy.
+            let reach = |edge: f32, span: usize| (edge.max(0.0) as usize).min(span);
+            let (x0, x1) = (reach(dirty.0.floor(), width), reach(dirty.2.ceil(), width));
+            let (y0, y1) = (
+                reach(dirty.1.floor(), height),
+                reach(dirty.3.ceil(), height),
+            );
+            for y in y0..y1 {
+                for x in (x0..x1.saturating_sub(GROUP - 1)).step_by(GROUP) {
+                    let alpha = |x: usize| pixmap.data()[(y * width + x) * 4 + 3];
+                    opaque_groups += usize::from((x..x + GROUP).all(|x| alpha(x) == 255));
+                }
+            }
             let frame_width = [width, width, width + 3, width - 5][round % 4] as u32;
             let rows = [height, height - 4, height + 2][round % 3];
             let under: Vec<u32> = (0..frame_width as usize * rows)
@@ -842,6 +950,10 @@ mod tests {
             painter.composite(&mut frame, frame_width);
             assert_eq!(frame, expected, "round {round}, bounds {dirty:?}");
         }
+        assert!(
+            opaque_groups > 500,
+            "{opaque_groups} opaque groups: too few to judge their copy"
+        );
     }
 
     /// What a painter drew comes back as it was with `put`, on a

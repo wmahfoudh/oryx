@@ -1675,8 +1675,9 @@ struct App {
     /// The document's heading outline, behind the sidebar's second tab.
     /// Rebuilt with the document, extended as the parse worker delivers.
     outline: OutlineTree,
-    /// Reused sidebar canvas, mirroring the overlay canvas mechanics.
-    sidebar_canvas: Option<OverlayCanvas>,
+    /// The sidebar's canvas, with what it holds: a frame where the
+    /// panel shows what it showed paints nothing on it.
+    sidebar_canvas: Option<sidebar::Kept>,
     /// Find session while the search bar is open.
     search: Option<SearchState>,
     /// The other places a double-clicked word stands at, lit while the
@@ -10247,23 +10248,19 @@ impl App {
             let fits = self
                 .sidebar_canvas
                 .as_ref()
-                .is_some_and(|(p, _)| p.width() == size.width && p.height() == size.height);
+                .is_some_and(|kept| kept.fits(size.width, size.height));
             if !fits {
-                self.sidebar_canvas =
-                    tiny_skia::Pixmap::new(size.width, size.height).map(|pixmap| (pixmap, None));
+                self.sidebar_canvas = sidebar::Kept::new(size.width, size.height);
             }
-            if let Some((canvas, stale)) = self.sidebar_canvas.as_mut() {
-                let mut painter = Painter::new(canvas, &mut self.fonts, stale.take(), self.scale);
-                side.draw(
-                    &mut painter,
+            if let Some(kept) = self.sidebar_canvas.as_mut() {
+                let scene = side.scene(
                     &self.theme,
                     &mut self.outline,
                     current,
                     owns_keys,
                     view_px as f32 / self.scale,
                 );
-                painter.composite(&mut buffer, size.width);
-                *stale = painter.dirty();
+                kept.show(scene, &mut self.fonts, self.scale, &mut buffer, size.width);
             }
         }
         if let Some(state) = self.search.as_mut() {
