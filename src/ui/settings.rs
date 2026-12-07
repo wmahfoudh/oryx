@@ -187,16 +187,29 @@ pub const UI_SCALE_MIN: f32 = 0.5;
 pub const UI_SCALE_MAX: f32 = 2.0;
 pub const UI_SCALE_STEP: f32 = 0.05;
 
+/// `value` as a whole number of hundredths: the `f32` that the text of
+/// its percent reads as.
+pub fn whole_percent(value: f32) -> f32 {
+    (value * 100.0).round() / 100.0
+}
+
 pub fn step_size(size: f32, delta: f32) -> f32 {
     (size + delta).clamp(SIZE_MIN, SIZE_MAX)
 }
 
+/// `value` moved by `delta`, counted in hundredths. A sum in `f32`
+/// drifts: 1.0 plus 0.05 less 0.05 is 0.99999994, and with a display
+/// at 1.25 a size of the interface then rounds a pixel down.
+fn stepped(value: f32, delta: f32) -> f32 {
+    ((value * 100.0).round() + (delta * 100.0).round()) / 100.0
+}
+
 pub fn step_zoom(zoom: f32, delta: f32) -> f32 {
-    (zoom + delta).clamp(ZOOM_MIN, ZOOM_MAX)
+    stepped(zoom, delta).clamp(ZOOM_MIN, ZOOM_MAX)
 }
 
 pub fn step_ui_scale(scale: f32, delta: f32) -> f32 {
-    (scale + delta).clamp(UI_SCALE_MIN, UI_SCALE_MAX)
+    stepped(scale, delta).clamp(UI_SCALE_MIN, UI_SCALE_MAX)
 }
 
 /// The scale as a signed percent around the detected baseline, "0" at
@@ -1289,6 +1302,50 @@ mod tests {
             step_ui_scale(UI_SCALE_MIN, -UI_SCALE_STEP),
             UI_SCALE_MIN
         ));
+    }
+
+    /// A walk of steps comes back to the scale it left, bit for bit,
+    /// and each value on the way is the one its percent reads as. A
+    /// sum of steps in `f32` gave 0.99999994 after one step up and one
+    /// down: with a display at 1.25, a scale at which a size of the
+    /// interface rounds a pixel down.
+    #[test]
+    fn the_interface_scale_moves_by_whole_percents() {
+        let up = step_ui_scale(1.0, UI_SCALE_STEP);
+        assert_eq!(up, 1.05);
+        assert_eq!(step_ui_scale(up, -UI_SCALE_STEP), 1.0);
+        let mut scale = UI_SCALE_MIN;
+        for percent in (50..=200).step_by(5) {
+            assert_eq!(scale, percent as f32 / 100.0, "{percent}% on the way up");
+            scale = step_ui_scale(scale, UI_SCALE_STEP);
+        }
+        for percent in (50..=200).rev().step_by(5) {
+            assert_eq!(scale, percent as f32 / 100.0, "{percent}% on the way down");
+            scale = step_ui_scale(scale, -UI_SCALE_STEP);
+        }
+        // The value under 1.0 that a file of before can hold.
+        let drifted = f32::from_bits(1.0_f32.to_bits() - 1);
+        assert_eq!(step_ui_scale(drifted, UI_SCALE_STEP), 1.05);
+        assert_eq!(whole_percent(drifted), 1.0);
+        // A value written by hand between two steps keeps its distance.
+        assert_eq!(step_ui_scale(1.03, UI_SCALE_STEP), 1.08);
+    }
+
+    /// The zoom walks its range the same way: five steps down and five
+    /// up gave 1.0000001.
+    #[test]
+    fn the_zoom_moves_by_whole_percents() {
+        let mut zoom = ZOOM_MIN;
+        for percent in (50..=300).step_by(10) {
+            assert_eq!(zoom, percent as f32 / 100.0, "{percent}% on the way up");
+            zoom = step_zoom(zoom, ZOOM_STEP);
+        }
+        for percent in (50..=300).rev().step_by(10) {
+            assert_eq!(zoom, percent as f32 / 100.0, "{percent}% on the way down");
+            zoom = step_zoom(zoom, -ZOOM_STEP);
+        }
+        // A zoom a pinch left between two percents lands on a percent.
+        assert_eq!(step_zoom(1.234_5, ZOOM_STEP), 1.33);
     }
 
     /// An on/off row flips with either arrow, Space and Enter.

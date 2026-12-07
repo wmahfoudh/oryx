@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::export::ExportSettings;
 use crate::platform::{folders, save};
 use crate::style::fonts::{BODY_FAMILY, CODE_FAMILY};
-use crate::ui::settings::{SIZE_MAX, SIZE_MIN, UI_SCALE_MAX, UI_SCALE_MIN};
+use crate::ui::settings::{whole_percent, SIZE_MAX, SIZE_MIN, UI_SCALE_MAX, UI_SCALE_MIN};
 use crate::ui::sidebar::{MAX_WIDTH, MIN_WIDTH};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -400,7 +400,14 @@ impl Config {
         let defaults = Config::default();
         self.body_size = held(self.body_size, defaults.body_size, SIZE_MIN, SIZE_MAX);
         self.code_size = held(self.code_size, defaults.code_size, SIZE_MIN, SIZE_MAX);
-        self.ui_scale = held(self.ui_scale, defaults.ui_scale, UI_SCALE_MIN, UI_SCALE_MAX);
+        // The scale is a whole percent, as the dialog shows it: a file
+        // written when a step was a sum in `f32` can hold 0.99999994.
+        self.ui_scale = whole_percent(held(
+            self.ui_scale,
+            defaults.ui_scale,
+            UI_SCALE_MIN,
+            UI_SCALE_MAX,
+        ));
         self.save_after_pause = self.save_after_pause.min(crate::edit::autosave::PAUSE_MAX);
         self.sidebar_width = held(
             self.sidebar_width,
@@ -1002,6 +1009,24 @@ mod tests {
         let export = config.export.expect("the export table loads");
         assert_eq!(export.body_size, SIZE_MIN);
         assert_eq!(export.code_size, Config::default().code_size);
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// A scale that steps in `f32` left a hair off its percent, in a
+    /// file written before the steps were whole percents, is read as
+    /// the percent the dialog shows for it.
+    #[test]
+    fn a_scale_a_hair_off_its_percent_is_read_as_the_percent() {
+        let path = temp_path("percent");
+        for (written, read) in [
+            ("0.9999999403953552", 1.0),
+            ("1.0499999523162842", 1.05),
+            ("1.2000000476837158", 1.2),
+            ("1.033", 1.03),
+        ] {
+            std::fs::write(&path, format!("ui_scale = {written}\n")).unwrap();
+            assert_eq!(load_from(&path).ui_scale, read, "{written}");
+        }
         std::fs::remove_file(&path).unwrap();
     }
 
