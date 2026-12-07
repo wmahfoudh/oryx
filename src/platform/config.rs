@@ -75,6 +75,10 @@ pub struct Config {
     /// the text fields, to type Chinese, Japanese or Korean; off by
     /// default. An on/off row in the settings dialog.
     pub input_method: bool,
+    /// Whether a right click on the page copies the selection, as
+    /// `Ctrl+C` does; off by default. An on/off row in the settings
+    /// dialog.
+    pub copy_on_right_click: bool,
     /// The most characters a line shows in a text file and in the
     /// editor of a markdown file: the text column is capped at that
     /// width and centered. None, the default, is the page's width, and
@@ -153,6 +157,7 @@ impl Default for Config {
             save_on_focus_loss: false,
             save_after_pause: 0,
             input_method: false,
+            copy_on_right_click: false,
             text_width: None,
             tip: 0,
             export: None,
@@ -807,6 +812,7 @@ mod tests {
             save_on_focus_loss: true,
             save_after_pause: 5,
             input_method: true,
+            copy_on_right_click: true,
             text_width: Some(70),
             tip: 7,
             export: None,
@@ -1136,6 +1142,23 @@ mod tests {
         let loaded = load_from(&path);
         std::fs::remove_file(&path).unwrap();
         assert!(!loaded.line_numbers);
+    }
+
+    #[test]
+    fn copy_on_right_click_starts_off_and_a_save_keeps_it_on() {
+        assert!(!Config::default().copy_on_right_click);
+        let path = temp_path("no-right-click-key.toml");
+        std::fs::write(&path, "theme = \"nord\"\n").unwrap();
+        let (mut config, seen) = load_with_baseline(&path);
+        assert!(!config.copy_on_right_click, "an older config reads off");
+        config.copy_on_right_click = true;
+        let _ = save_changes(&path, &config, &seen);
+        let text = std::fs::read_to_string(&path).unwrap();
+        let on_disk = load_from(&path);
+        std::fs::remove_file(&path).unwrap();
+        assert!(text.contains("copy_on_right_click = true"), "{text}");
+        assert!(on_disk.copy_on_right_click, "the choice is kept");
+        assert_eq!(on_disk.theme, "nord");
     }
 
     #[test]

@@ -61,6 +61,7 @@ enum Row {
     LineNumbers,
     StatusBar,
     InputMethod,
+    CopyOnRightClick,
     TextWidth,
     SaveOnFocusLoss,
     SaveAfterPause,
@@ -88,6 +89,7 @@ impl Tab {
                 Row::LineNumbers,
                 Row::StatusBar,
                 Row::InputMethod,
+                Row::CopyOnRightClick,
             ],
             Tab::Reader => &[],
             Tab::Editor => &[Row::TextWidth, Row::SaveOnFocusLoss, Row::SaveAfterPause],
@@ -106,6 +108,7 @@ impl Row {
             Row::LineNumbers => "Line numbers",
             Row::StatusBar => "Status bar",
             Row::InputMethod => "Input method",
+            Row::CopyOnRightClick => "Copy on right click",
             Row::TextWidth => "Text width",
             Row::SaveOnFocusLoss => "Save on focus loss",
             Row::SaveAfterPause => "Save after a pause",
@@ -122,6 +125,7 @@ impl Row {
             Row::LineNumbers => "code files, text files and the markdown editor",
             Row::StatusBar => "the path, the caret and the count, at the bottom",
             Row::InputMethod => "to type Chinese, Japanese or Korean",
+            Row::CopyOnRightClick => "a right click on the page copies the selection",
             Row::TextWidth => "characters per line, in markdown and text files",
             Row::SaveOnFocusLoss => "saves the file when you switch to another window",
             Row::SaveAfterPause => "saves the file once you stop typing",
@@ -303,6 +307,7 @@ pub struct Settings {
     line_numbers: bool,
     status_bar: bool,
     input_method: bool,
+    copy_on_right_click: bool,
     save_on_focus_loss: bool,
     save_after_pause: u32,
     text_width: Option<u32>,
@@ -329,6 +334,7 @@ pub struct Values {
     pub line_numbers: bool,
     pub status_bar: bool,
     pub input_method: bool,
+    pub copy_on_right_click: bool,
     pub save_on_focus_loss: bool,
     pub save_after_pause: u32,
     pub text_width: Option<u32>,
@@ -348,6 +354,7 @@ impl Settings {
             line_numbers,
             status_bar,
             input_method,
+            copy_on_right_click,
             save_on_focus_loss,
             save_after_pause,
             text_width,
@@ -365,6 +372,7 @@ impl Settings {
             line_numbers,
             status_bar,
             input_method,
+            copy_on_right_click,
             save_on_focus_loss,
             save_after_pause,
             text_width,
@@ -439,6 +447,7 @@ impl Settings {
             Row::LineNumbers => on_off(self.line_numbers),
             Row::StatusBar => on_off(self.status_bar),
             Row::InputMethod => on_off(self.input_method),
+            Row::CopyOnRightClick => on_off(self.copy_on_right_click),
             Row::TextWidth => Shown::Stepped(width_label(self.text_width)),
             Row::SaveOnFocusLoss => on_off(self.save_on_focus_loss),
             Row::SaveAfterPause => Shown::Stepped(autosave::pause_label(self.save_after_pause)),
@@ -503,6 +512,10 @@ impl Settings {
             Row::InputMethod => {
                 self.input_method = !self.input_method;
                 Action::SetInputMethod(self.input_method)
+            }
+            Row::CopyOnRightClick => {
+                self.copy_on_right_click = !self.copy_on_right_click;
+                Action::SetCopyOnRightClick(self.copy_on_right_click)
             }
             Row::SaveOnFocusLoss => {
                 self.save_on_focus_loss = !self.save_on_focus_loss;
@@ -959,6 +972,7 @@ mod tests {
             line_numbers: false,
             status_bar: false,
             input_method: false,
+            copy_on_right_click: false,
             save_on_focus_loss: false,
             save_after_pause: 0,
             text_width: None,
@@ -1023,6 +1037,7 @@ mod tests {
             line_numbers: s.line_numbers,
             status_bar: s.status_bar,
             input_method: s.input_method,
+            copy_on_right_click: s.copy_on_right_click,
             save_on_focus_loss: s.save_on_focus_loss,
             save_after_pause: s.save_after_pause,
             text_width: s.text_width,
@@ -1042,6 +1057,10 @@ mod tests {
             (Row::LineNumbers, before.line_numbers != now.line_numbers),
             (Row::StatusBar, before.status_bar != now.status_bar),
             (Row::InputMethod, before.input_method != now.input_method),
+            (
+                Row::CopyOnRightClick,
+                before.copy_on_right_click != now.copy_on_right_click,
+            ),
             (
                 Row::SaveOnFocusLoss,
                 before.save_on_focus_loss != now.save_on_focus_loss,
@@ -1082,6 +1101,9 @@ mod tests {
             (Row::LineNumbers, Action::SetLineNumbers(on)) => *on == s.line_numbers,
             (Row::StatusBar, Action::SetStatusBar(on)) => *on == s.status_bar,
             (Row::InputMethod, Action::SetInputMethod(on)) => *on == s.input_method,
+            (Row::CopyOnRightClick, Action::SetCopyOnRightClick(on)) => {
+                *on == s.copy_on_right_click
+            }
             (Row::SaveOnFocusLoss, Action::SetSaveOnFocusLoss(on)) => *on == s.save_on_focus_loss,
             (Row::SaveAfterPause, Action::SetSaveAfterPause(seconds)) => {
                 *seconds == s.save_after_pause
@@ -1235,6 +1257,7 @@ mod tests {
         let rows = Tab::General.rows();
         assert_eq!(rows.first(), Some(&Row::BodyFont));
         assert_eq!(rows.get(7), Some(&Row::InputMethod));
+        assert_eq!(rows.last(), Some(&Row::CopyOnRightClick));
     }
 
     #[test]
@@ -1433,6 +1456,7 @@ mod tests {
             Row::LineNumbers,
             Row::StatusBar,
             Row::InputMethod,
+            Row::CopyOnRightClick,
             Row::SaveOnFocusLoss,
         ] {
             let mut s = settings();
@@ -1454,6 +1478,7 @@ mod tests {
                     Action::SetLineNumbers(on)
                     | Action::SetStatusBar(on)
                     | Action::SetInputMethod(on)
+                    | Action::SetCopyOnRightClick(on)
                     | Action::SetSaveOnFocusLoss(on) => on,
                     _ => panic!("{row:?} gives an on or an off"),
                 });
@@ -1723,7 +1748,10 @@ mod tests {
             heights.windows(2).all(|pair| pair[0] == pair[1]),
             "{heights:?}"
         );
-        assert!(heights[0] <= 600.0 - 100.0, "inside the first window");
+        // The first window is 600 px high: the panel leaves 40 px
+        // above and under it. With nine rows it is 516 px, and a tenth
+        // row in a tab asks the question again.
+        assert!(heights[0] <= 600.0 - 80.0, "inside the first window");
     }
 
     /// The read of Task 419 found a line that ran past the border of

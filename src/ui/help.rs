@@ -21,8 +21,8 @@ pub fn welcome(tip: usize) -> String {
          `{}` shows or hides the folder sidebar, where you browse and open files.\n\n\
          `{}` opens the settings: fonts, sizes and the interface scale, \
          if the page looks too small or too large on this screen, and the \
-         line numbers, the status bar, the text width, autosave and the \
-         input method.\n\n\
+         line numbers, the status bar, the text width, autosave, the \
+         input method and copy on right click.\n\n\
          `{}` lists the shortcuts, the markdown syntax and the math commands.\n\n\
          {}\n\
          You can also drag and drop a file here.\n\n\
@@ -607,7 +607,7 @@ pub const TIPS: &[Tip] = &[
     Tip {
         kind: TipKind::Tip,
         area: Area::Looks,
-        text: r#"`Ctrl+,` opens the settings: the body font and the code font, their sizes, the interface scale, the line numbers, the status bar, the text width, autosave and the input method."#,
+        text: r#"`Ctrl+,` opens the settings: the body font and the code font, their sizes, the interface scale, the line numbers, the status bar, the text width, autosave, the input method and copy on right click."#,
     },
     Tip {
         kind: TipKind::Tip,

@@ -1448,6 +1448,18 @@ impl Rows {
     }
 }
 
+/// Whether a press of the right button copies the selection, as
+/// `Ctrl+C` does: the row "Copy on right click" is on, the document
+/// has a selection, and the press is on the page, wherever on it.
+/// `target` is where a wheel step at the pointer would land
+/// (`pan_target`), and `on_field` whether the pointer is on the search
+/// bar, the go to line field or the path field. With nothing selected
+/// nothing is copied: in the editor `Ctrl+C` then copies the caret's
+/// line, and a right click does not.
+fn right_click_copies(setting: bool, selected: bool, target: PanTarget, on_field: bool) -> bool {
+    setting && selected && target == PanTarget::Document && !on_field
+}
+
 /// The pointer's height on the page, from its height in the window:
 /// less the margin above the page, and held on the page's rows, so
 /// that a press in a margin acts on the nearest row.
@@ -2185,6 +2197,32 @@ impl App {
         };
         let bar = self.bar_px(height);
         bar > 0 && y >= f64::from(height - bar)
+    }
+
+    /// Whether a press of the right button at the pointer copies the
+    /// selection (`right_click_copies`). A dialog owns the mouse as it
+    /// does for the other buttons, and a touch pan mutes it.
+    fn right_press_copies(&self) -> bool {
+        if self.mouse_muted() {
+            return false;
+        }
+        let selected = self.selection.is_some_and(|sel| !sel.is_empty());
+        let on_sidebar = self.sidebar.is_some() && (self.cursor.x as f32) < self.inset();
+        let target = pan_target(
+            self.overlay.is_some() || self.confirm.is_some(),
+            self.over_status_bar(),
+            on_sidebar,
+        );
+        let (x, y) = self.ui_cursor();
+        let on_field = self.logical_width().is_some_and(|width| {
+            let search = self.search.as_ref().is_some_and(|state| {
+                search::bar_hit(width, state.replace.is_some(), x, y).is_some()
+            });
+            search
+                || (self.goto.is_some() && goto::bar_hit(width, x, y))
+                || (self.path_ask.is_some() && pathfield::bar_hit(width, x, y))
+        });
+        right_click_copies(self.config.copy_on_right_click, selected, target, on_field)
     }
 
     /// The caret's line, and its column when it is counted, both from
@@ -7742,6 +7780,7 @@ impl App {
                     line_numbers: self.config.line_numbers,
                     status_bar: self.config.status_bar,
                     input_method: self.config.input_method,
+                    copy_on_right_click: self.config.copy_on_right_click,
                     save_on_focus_loss: self.config.save_on_focus_loss,
                     save_after_pause: self.config.save_after_pause,
                     text_width: self.config.text_width,
@@ -9347,6 +9386,10 @@ impl App {
             }
             OverlayResult::Apply(Action::SetInputMethod(on)) => {
                 self.config.input_method = on;
+                self.view_dirty = true;
+            }
+            OverlayResult::Apply(Action::SetCopyOnRightClick(on)) => {
+                self.config.copy_on_right_click = on;
                 self.view_dirty = true;
             }
             OverlayResult::Apply(Action::SetTextWidth(chars)) => {
@@ -11339,6 +11382,19 @@ impl ApplicationHandler for App {
                     if let Some(path) = self.sidebar.as_ref().and_then(|s| s.file_at(x, y)) {
                         self.open_beside(&path);
                     }
+                }
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Right,
+                ..
+            } => {
+                // The one thing the right button does: with the row
+                // "Copy on right click" on, what `Ctrl+C` does to the
+                // selection. The selection, the bars and the keys stay
+                // as they are.
+                if self.right_press_copies() {
+                    self.copy_selection(false);
                 }
             }
             WindowEvent::MouseInput {
@@ -13668,6 +13724,30 @@ mod tests {
             super::disk_verdict(seen, Some(later), 0, true),
             super::DiskVerdict::Back,
             "back after the mark: the mark clears and the file reloads"
+        );
+    }
+
+    /// A right click copies with the setting on, a selection in the
+    /// document and the pointer on the page: not on a dialog, the
+    /// status bar, the sidebar or a field's bar.
+    #[test]
+    fn a_right_click_copies_the_selection_on_the_page_alone() {
+        use super::{right_click_copies, PanTarget};
+        assert!(right_click_copies(true, true, PanTarget::Document, false));
+        assert!(
+            !right_click_copies(false, true, PanTarget::Document, false),
+            "the setting is off"
+        );
+        assert!(
+            !right_click_copies(true, false, PanTarget::Document, false),
+            "nothing is selected"
+        );
+        for target in [PanTarget::Overlay, PanTarget::Nothing, PanTarget::Sidebar] {
+            assert!(!right_click_copies(true, true, target, false));
+        }
+        assert!(
+            !right_click_copies(true, true, PanTarget::Document, true),
+            "on a field's bar"
         );
     }
 

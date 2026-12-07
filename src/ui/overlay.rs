@@ -51,6 +51,9 @@ pub enum Action {
     /// Cap the text column at this many characters, None for
     /// the page's width, and persist the choice.
     SetTextWidth(Option<u32>),
+    /// Copy the selection at a right click on the page, or stop doing
+    /// so, and persist the choice.
+    SetCopyOnRightClick(bool),
 }
 
 /// What the app should do after an overlay handled an event.
