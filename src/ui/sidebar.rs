@@ -1156,6 +1156,11 @@ impl Sidebar {
                 return SideClick::Thumb;
             }
         }
+        // The pads above and under the list show no row: the list's
+        // clip ends there, and a row it hides takes no click.
+        if y < top || y >= top + self.list_h {
+            return SideClick::None;
+        }
         match self.tab {
             Tab::Files => {
                 let index = ((y - PAD - CAPTION_H + self.scroll) / ROW_H).floor();
@@ -2758,6 +2763,51 @@ mod tests {
             !names(&side).contains(&".gitignore".to_string()),
             "the other dot entries stay out"
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A click in the pad above or under the list acts on no row: the
+    /// rows the list's clip hides there take no click, as they take no
+    /// hover. A click on a row in view still does.
+    #[test]
+    fn a_click_in_the_pad_above_or_under_the_list_acts_on_no_row() {
+        let dir = session_tree("pad-click");
+        let theme = Theme::default_dark();
+        let source: String = (1..=12).map(|i| format!("# Heading {i}\n\n")).collect();
+        let mut outline = OutlineTree::build(&markdown::parse(&*source));
+        let mut side = Sidebar::new(&dir);
+        // A panel 200 high: the list's rows are between 44 and 190.
+        side.scene(&theme, &mut outline, None, false, 200.0);
+        side.scroll = 45.0;
+        let (names_before, selected) = (names(&side), side.selected);
+        assert_eq!(
+            side.click(60.0, 195.0, &mut outline),
+            SideClick::None,
+            "the pad under the list"
+        );
+        assert_eq!(
+            side.click(60.0, 40.0, &mut outline),
+            SideClick::None,
+            "the pad above the list"
+        );
+        assert_eq!(names(&side), names_before, "no folder was opened");
+        assert_eq!(side.selected, selected, "no row was selected");
+        assert!(
+            matches!(side.click(60.0, 185.0, &mut outline), SideClick::Open(_)),
+            "the last row in view opens its file"
+        );
+
+        side.set_tab(Tab::Outline);
+        side.scene(&theme, &mut outline, None, false, 200.0);
+        outline.scroll = 45.0;
+        outline.selected = 0;
+        assert_eq!(side.click(60.0, 195.0, &mut outline), SideClick::None);
+        assert_eq!(side.click(60.0, 40.0, &mut outline), SideClick::None);
+        assert_eq!(outline.selected, 0, "no heading was selected");
+        assert!(matches!(
+            side.click(60.0, 185.0, &mut outline),
+            SideClick::Jump(_)
+        ));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
