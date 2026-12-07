@@ -25,7 +25,7 @@ pub enum Icon {
     Modified,
     DirectionLtr,
     DirectionRtl,
-    /// Oryx works in the background: a ring open at the top.
+    /// Oryx works in the background: a filled diamond.
     Busy,
 }
 

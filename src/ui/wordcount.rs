@@ -25,11 +25,11 @@ const RADIUS: f32 = 6.0;
 const RIGHT: f32 = STRIP_WIDTH + 4.0;
 const BOTTOM: f32 = 8.0;
 
-/// The room of the busy sign, its width and height. The sign is a ring
-/// open at the top (`Icon::Busy`), drawn in a square of `icons::SIDE`
-/// centered on the room. The square is wider than the room: the ring's
-/// ink is about 9 px wide, and the pads of the plate and of the status
-/// bar hold what passes the room.
+/// The room of the busy sign, its width and height. The sign is a
+/// filled diamond (`Icon::Busy`), drawn in a square of `icons::SIDE`
+/// centered on the room. The square is wider than the room: the
+/// diamond is about 10 px from tip to tip, and the pads of the plate
+/// and of the status bar hold what passes the room.
 pub const BUSY: f32 = 8.0;
 /// How far the room's middle is above the plate's.
 const BUSY_RISE: f32 = 2.0;
@@ -54,8 +54,8 @@ pub fn busy(width: f32, height: f32) -> (f32, f32) {
 }
 
 /// Draws the busy sign on its plate, in the theme's `strike` color.
-/// `scale` is the painter's, for the size of the ring, and `icons`
-/// keeps the ring as rendered, by size.
+/// `scale` is the painter's, for the size of the sign, and `icons`
+/// keeps the sign as rendered, by size.
 pub fn draw(
     painter: &mut Painter,
     theme: &Theme,
@@ -100,11 +100,11 @@ mod tests {
         assert_eq!(busy(1000.0, 600.0), (1000.0 - RIGHT - PAD - BUSY, 575.0));
     }
 
-    /// In the corner the busy sign is the ring of the status bar: the
-    /// middle of its room is the plate's color, with ink on both sides
-    /// and under it, and none above it.
+    /// In the corner the busy sign is the diamond of the status bar:
+    /// inked in the middle of its room, as far to the left of it as to
+    /// the right, and empty on its four diagonals.
     #[test]
-    fn the_corner_shows_an_open_ring_centered_on_its_room() {
+    fn the_corner_shows_a_diamond_centered_on_its_room() {
         use crate::style::fonts::FontStore;
         use tiny_skia::Pixmap;
         let mut fonts = FontStore::new();
@@ -131,32 +131,39 @@ mod tests {
                     && (pixel.red(), pixel.green(), pixel.blue()) != (paper.r, paper.g, paper.b)
             };
             let reach = (7.0 * scale).ceil() as i32;
-            assert!(
-                !inked(cx, cy),
-                "at {scale}: the middle of the ring is empty"
-            );
-            assert!(
-                !(cy - reach..cy).any(|y| inked(cx, y)),
-                "at {scale}: the ring is open at the top"
-            );
-            assert!(
-                (cy + 1..=cy + reach).any(|y| inked(cx, y)),
-                "at {scale}: the ring is closed at the bottom"
-            );
-            let row: Vec<i32> = (cx - reach..=cx + reach)
+            assert!(inked(cx, cy), "at {scale}: the middle is inked");
+            let across: Vec<i32> = (cx - reach..=cx + reach)
                 .filter(|x| inked(*x, cy))
                 .collect();
-            let (first, last) = (row[0], row[row.len() - 1]);
-            assert!(first < cx && cx < last, "at {scale}: {first} and {last}");
+            let (first, last) = (across[0], across[across.len() - 1]);
+            assert_eq!(across.len() as i32, last - first + 1, "at {scale}: no hole");
             assert!(
                 ((cx - first) - (last - cx)).abs() <= 1,
                 "at {scale}: {first}, {cx}, {last}"
+            );
+            // A diamond covers half the square of its tips, where a
+            // disc of that width covers 0.79 of it and a square all.
+            let lit = theme.text.strike;
+            let cover = |x: i32, y: i32| {
+                let pixel = pixmap.pixel(x as u32, y as u32).unwrap();
+                (paper.r as f32 - pixel.red() as f32) / (paper.r as f32 - lit.r as f32)
+            };
+            let area: f32 = (cy - reach..=cy + reach)
+                .flat_map(|y| (cx - reach..=cx + reach).map(move |x| (x, y)))
+                .map(|(x, y)| cover(x, y))
+                .sum();
+            // The diamond is 10.4 px from tip to tip in its square of 14.
+            let tips = 10.4 / 14.0 * (icons::SIDE * scale).round();
+            let share = area / (tips * tips);
+            assert!(
+                (0.44..=0.56).contains(&share),
+                "at {scale}: {share} of the square"
             );
         }
     }
 
     /// A window too narrow for the sign: its room is at the left edge
-    /// and the ring starts before the canvas. What is outside is not
+    /// and its square starts before the canvas. What is outside is not
     /// painted.
     #[test]
     fn a_window_too_narrow_for_the_sign_paints_what_fits() {

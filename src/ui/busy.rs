@@ -1,7 +1,7 @@
-//! The busy sign: a small ring, open at the top, in the page's bottom
-//! right corner while Oryx works in the background, and nothing when
-//! it is idle. This module says when it shows. `ui::wordcount` draws
-//! it in the corner, and the status bar at its right end.
+//! The busy sign: a small diamond in the page's bottom right corner
+//! while Oryx works in the background, and nothing when it is idle.
+//! This module says when it shows. `ui::wordcount` draws it in the
+//! corner, and the status bar at its right end.
 
 use std::time::{Duration, Instant};
 

@@ -237,7 +237,7 @@ pub const TIPS: &[Tip] = &[
     Tip {
         kind: TipKind::Note,
         area: Area::Files,
-        text: r#"When Oryx is busy, a small ring shows in the bottom right corner. You can read and type meanwhile, and the ring goes out when the work is done."#,
+        text: r#"When Oryx is busy, a small diamond shows in the bottom right corner. You can read and type meanwhile, and the diamond goes out when the work is done."#,
     },
     Tip {
         kind: TipKind::Tip,

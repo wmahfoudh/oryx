@@ -559,7 +559,7 @@ pub fn draw(
         text(painter, x + (room - own).max(0.0), count);
     }
     if facts.busy {
-        // The ring's square is wider than its room and centered on it.
+        // The sign's square is wider than its room and centered on it.
         let lead = (side as f32 / scale - BUSY) / 2.0;
         icon(painter, Icon::Busy, places.busy - lead, lit);
     }
@@ -715,37 +715,16 @@ mod tests {
         }
     }
 
-    /// Where the ink of a ring is along the row and the column through
-    /// `(cx, cy)`, in a square of `reach` pixels around it: the first
-    /// and the last inked pixel of the row, whether the middle is
-    /// inked, whether anything is inked straight above the middle, and
-    /// whether anything is straight under it.
-    fn ring_ink(
-        pixmap: &tiny_skia::Pixmap,
-        paper: Rgba,
-        (cx, cy): (i32, i32),
-        reach: i32,
-    ) -> (i32, i32, bool, bool, bool) {
-        let inked = |x: i32, y: i32| {
-            let pixel = pixmap.pixel(x as u32, y as u32).unwrap();
-            (pixel.red(), pixel.green(), pixel.blue()) != (paper.r, paper.g, paper.b)
-        };
-        let row: Vec<i32> = (cx - reach..=cx + reach)
-            .filter(|x| inked(*x, cy))
-            .collect();
-        let first = row.first().copied().unwrap_or(cx);
-        let last = row.last().copied().unwrap_or(cx);
-        let above = (cy - reach..cy).any(|y| inked(cx, y));
-        let under = (cy + 1..=cy + reach).any(|y| inked(cx, y));
-        (first, last, inked(cx, cy), above, under)
-    }
+    /// The diamond of the busy sign from tip to tip, as a share of the
+    /// side of its square: 10.4 px in 14.
+    const TIPS: f32 = 10.4 / 14.0;
 
-    /// The busy sign is a ring open at the top, centered on its room:
-    /// the middle of the room is the bar's own color, the ring is as
-    /// far to the left of the middle as to its right, and it is about
-    /// 9 px wide at a scale of 1.
+    /// The busy sign is a plain diamond centered on its room: inked in
+    /// the middle, as far to the left of it as to the right, about
+    /// 10 px from tip to tip at a scale of 1, and empty on its four
+    /// diagonals, where a disc or a square of that width has ink.
     #[test]
-    fn the_busy_sign_is_an_open_ring_centered_on_its_room() {
+    fn the_busy_sign_is_a_diamond_centered_on_its_room() {
         use crate::style::fonts::FontStore;
         use tiny_skia::Pixmap;
         let mut fonts = FontStore::new();
@@ -783,22 +762,43 @@ mod tests {
                 scale,
             );
             drop(painter);
+            let inked = |x: i32, y: i32| {
+                let pixel = pixmap.pixel(x as u32, y as u32).unwrap();
+                (pixel.red(), pixel.green(), pixel.blue()) != (paper.r, paper.g, paper.b)
+            };
             let room = places(0.0, 300.0, ROOMS).busy;
             let cx = ((room + BUSY / 2.0) * scale).floor() as i32;
             let cy = ((8.0 + HEIGHT / 2.0 + 0.5) * scale).floor() as i32;
             let reach = (ICON * scale / 2.0).ceil() as i32;
-            let (first, last, middle, above, under) = ring_ink(&pixmap, paper, (cx, cy), reach);
-            assert!(!middle, "at {scale}: the middle of the ring is empty");
-            assert!(!above, "at {scale}: the ring is open at the top");
-            assert!(under, "at {scale}: the ring is closed at the bottom");
-            assert!(
-                first < cx && cx < last,
-                "at {scale}: ink on both sides, {first} and {last}"
-            );
+            assert!(inked(cx, cy), "at {scale}: the middle is inked");
+            let across: Vec<i32> = (cx - reach..=cx + reach)
+                .filter(|x| inked(*x, cy))
+                .collect();
+            let (first, last) = (across[0], across[across.len() - 1]);
+            assert_eq!(across.len() as i32, last - first + 1, "at {scale}: no hole");
             let off = (cx - first) - (last - cx);
             assert!(off.abs() <= 1, "at {scale}: {first}, {cx}, {last}");
-            let wide = (last - first + 1) as f32 / scale;
-            assert!((8.0..=10.5).contains(&wide), "at {scale}: {wide} px wide");
+            let wide = across.len() as f32 / scale;
+            assert!((9.0..=11.5).contains(&wide), "at {scale}: {wide} px wide");
+            let high = (cy - reach..=cy + reach).filter(|y| inked(cx, *y)).count() as f32 / scale;
+            assert!((9.0..=11.5).contains(&high), "at {scale}: {high} px high");
+            // A diamond covers half the square of its tips, where a
+            // disc of that width covers 0.79 of it and a square all.
+            let lit = theme.text.strike;
+            let cover = |x: i32, y: i32| {
+                let pixel = pixmap.pixel(x as u32, y as u32).unwrap();
+                (paper.r as f32 - pixel.red() as f32) / (paper.r as f32 - lit.r as f32)
+            };
+            let area: f32 = (cy - reach..=cy + reach)
+                .flat_map(|y| (cx - reach..=cx + reach).map(move |x| (x, y)))
+                .map(|(x, y)| cover(x, y))
+                .sum();
+            let tips = TIPS * (ICON * scale).round();
+            let share = area / (tips * tips);
+            assert!(
+                (0.44..=0.56).contains(&share),
+                "at {scale}: {share} of the square"
+            );
         }
     }
 
