@@ -835,6 +835,19 @@ fn row_height(doc: &Document, cfg: &ViewConfig) -> f32 {
     metrics::LINE_HEIGHT * size
 }
 
+/// What a document set aside takes back from its stash before its
+/// kept layout is weighed: its direction, which `Ctrl+D` can change on
+/// the help page, and what its layout was made with and the help page
+/// has none of, the room for line numbers and the cap on the text
+/// column. The next frame weighs both against the settings of the
+/// moment (`sync_gutter`, `sync_column`) and lays nothing out again
+/// when they agree.
+fn give_view_back(cfg: &mut ViewConfig, stashed: &ViewConfig) {
+    cfg.direction = stashed.direction;
+    cfg.gutter = stashed.gutter;
+    cfg.column = stashed.column;
+}
+
 /// Whether two view settings lay a page out the same: the fonts, their
 /// sizes, the zoom, the reading direction and the justification. Each
 /// can change while a page is set aside: the fonts in the settings
@@ -8929,13 +8942,9 @@ impl App {
         self.new_file = stash.new_file;
         // The document takes its direction and its justification back
         // before its kept layout is weighed against the settings of the
-        // moment.
-        self.cfg.direction = stash.cfg.direction;
+        // moment, with the room and the cap that layout was made with.
+        give_view_back(&mut self.cfg, &stash.cfg);
         self.cfg.justify = justify_pref(&self.config, &self.document);
-        // The cap its layout was made with: the next frame weighs it
-        // against the setting of the moment (`sync_column`), and lays
-        // nothing out again when the two agree.
-        self.cfg.column = stash.cfg.column;
         // A view that the help page still kept is not this document's.
         self.view.kept_view = None;
         self.layout = stash.layout;
@@ -13168,9 +13177,26 @@ mod tests {
         assert_eq!(super::page_y(5.0, 0.0, 0.0), 0.0, "no row");
     }
 
-    /// The wheel and a swipe: an open dialog takes them wherever they
-    /// are, the status bar takes none, even over the sidebar's column,
-    /// then the sidebar or the page.
+    /// The help page has no line numbers and no cap. With numbers wider
+    /// than the page's margin, a return that left their room at zero
+    /// laid the whole file out again.
+    #[test]
+    fn a_return_from_the_help_page_gives_back_what_the_layout_was_made_with() {
+        use oryx::layout::{DirectionMode, ViewConfig};
+        let stashed = ViewConfig {
+            direction: DirectionMode::Rtl,
+            gutter: 96.0,
+            column: Some(600.5),
+            ..ViewConfig::default()
+        };
+        let mut cfg = ViewConfig::default();
+        assert_eq!((cfg.gutter, cfg.column), (0.0, None), "the help page's");
+        super::give_view_back(&mut cfg, &stashed);
+        assert_eq!(cfg.gutter, 96.0, "the room for line numbers");
+        assert_eq!(cfg.column, Some(600.5), "the cap on the text column");
+        assert_eq!(cfg.direction, DirectionMode::Rtl);
+    }
+
     #[test]
     fn the_text_width_caps_the_editor_of_a_markdown_file_and_of_a_text_file() {
         // Editing, a markdown file, a text file.
@@ -13188,6 +13214,9 @@ mod tests {
         }
     }
 
+    /// The wheel and a swipe: an open dialog takes them wherever they
+    /// are, the status bar takes none, even over the sidebar's column,
+    /// then the sidebar or the page.
     #[test]
     fn the_status_bar_takes_no_wheel_and_no_swipe() {
         use super::{pan_target, PanTarget};
