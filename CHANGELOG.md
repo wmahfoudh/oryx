@@ -23,11 +23,13 @@
 
 - You can now turn on a status bar in the settings (`Ctrl+,`). It is a row at the bottom of the window with the path of the file, the line and the column of the caret, the zoom, and the words, characters, lines and reading time. Icons show what has the keys, the mode, unsaved changes and the direction you set. Before, the settings had a word count alone, in the bottom right corner.
 - The `F1` page lists the icons of the status bar and what each one means.
+- The sign that Oryx is busy is now a small diamond, at the right end of the status bar or in the bottom right corner. Before, it was a dot, which the status bar now uses for unsaved changes.
 
 #### Settings
 
 - The settings dialog (`Ctrl+,`) now has tabs. `Tab` goes to the next tab and `Shift+Tab` to the previous one. Before, it was one list of ten rows.
 - A line under the rows now says what the selected row applies to. For `Body size` it says "markdown pages, books and text files". Before, nothing said that the body size does not apply to a code file.
+- You can now choose the most characters on a line, with `Text width` in the Editor tab: `max`, or a number from 40 up. The text is then a centered column, in text files and in markdown files while you edit them. Before, a line was as wide as the page.
 
 #### Display
 
@@ -55,6 +57,10 @@
 
 - The first line of the window, its line number and a picture cut by the top of the window no longer move by one pixel when you stop dragging the scrollbar or a selection. Before, they could be one pixel lower during the drag.
 - The background of a quote, the rows of a table and the boxes of a selection no longer move by one pixel when you stop dragging the scrollbar or a selection. Before, their lower edge could be one pixel lower during the drag.
+
+#### Line numbers
+
+- With line numbers on, in a file of 100,000 lines or more and a narrow window, leaving the `F1` page no longer measures the whole file again. On 120,000 lines, opening and closing the page costs 0.2 s of work. Before, it cost 3.5 s.
 
 #### Dialogs
 
