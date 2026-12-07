@@ -10,8 +10,10 @@
 //! dot, the count, the caret, the zoom, the forced direction. The path
 //! takes the room between the two groups.
 
+use std::collections::HashMap;
+
 use crate::doc::count::{self, Counts, Scope};
-use crate::paint::painter::Painter;
+use crate::paint::painter::{Drawn, Painter};
 use crate::style::fonts::BODY_FAMILY;
 use crate::style::theme::{Rgba, Theme};
 use crate::ui::icons::{Icon, Icons};
@@ -48,15 +50,127 @@ pub enum Forced {
     Rtl,
 }
 
-/// What the bar keeps between two frames: its icons, and where a
-/// capital's ink is in a line of its text, measured once per scale.
+/// The most text widths the bar keeps: the caret's text is another at
+/// each key, and past this count they are measured again.
+const WIDTHS_KEPT: usize = 64;
+
+/// What the bar keeps between two frames, so that a frame shapes and
+/// paints only what changed: its icons, where a capital's ink is in a
+/// line of its text, the widths of its texts, the path as cut for its
+/// room, and the bar as it was last drawn. A frame that shows what the
+/// last one showed draws that copy again.
 #[derive(Default)]
 pub struct Kept {
     icons: Icons,
     caps: Option<(f32, (f32, f32))>,
+    /// The widths measured at the scale beside them.
+    widths: (f32, HashMap<String, f32>),
+    fit: Option<Fit>,
+    last: Option<(Shown, Drawn)>,
+}
+
+/// The path as `fit_path` cut it for a room at a scale.
+struct Fit {
+    path: String,
+    room: f32,
+    scale: f32,
+    shown: String,
+}
+
+/// What a drawn bar showed: each thing `draw` reads.
+#[derive(PartialEq)]
+struct Shown {
+    active: Active,
+    editing: bool,
+    modified: bool,
+    path: String,
+    direction: Option<Forced>,
+    zoom: Option<u32>,
+    caret: Option<(usize, Option<usize>)>,
+    count: Option<String>,
+    count_scope: Option<Scope>,
+    dot: bool,
+    row: (f32, f32, f32),
+    /// The page's color, the quiet text's and the lit icon's.
+    colors: [Rgba; 3],
+    scale: f32,
+}
+
+impl Shown {
+    fn of(facts: &Facts, row: (f32, f32, f32), colors: [Rgba; 3], scale: f32) -> Shown {
+        Shown {
+            active: facts.active,
+            editing: facts.editing,
+            modified: facts.modified,
+            path: facts.path.to_string(),
+            direction: facts.direction,
+            zoom: facts.zoom,
+            caret: facts.caret,
+            count: facts.count.map(str::to_string),
+            count_scope: facts.count_scope,
+            dot: facts.dot,
+            row,
+            colors,
+            scale,
+        }
+    }
+
+    /// Whether a bar of these facts is this one, with no text copied.
+    fn is(&self, facts: &Facts, row: (f32, f32, f32), colors: [Rgba; 3], scale: f32) -> bool {
+        self.active == facts.active
+            && self.editing == facts.editing
+            && self.modified == facts.modified
+            && self.path == facts.path
+            && self.direction == facts.direction
+            && self.zoom == facts.zoom
+            && self.caret == facts.caret
+            && self.count.as_deref() == facts.count
+            && self.count_scope == facts.count_scope
+            && self.dot == facts.dot
+            && self.row == row
+            && self.colors == colors
+            && self.scale == scale
+    }
 }
 
 impl Kept {
+    /// The width of a text of the bar, measured once per scale.
+    fn width(&mut self, painter: &mut Painter, text: &str, scale: f32) -> f32 {
+        if self.widths.0 != scale {
+            self.widths = (scale, HashMap::new());
+        }
+        if let Some(width) = self.widths.1.get(text) {
+            return *width;
+        }
+        if self.widths.1.len() >= WIDTHS_KEPT {
+            self.widths.1.clear();
+        }
+        let width = painter.measure(text, BODY_FAMILY, SIZE, 400);
+        self.widths.1.insert(text.to_string(), width);
+        width
+    }
+
+    /// The path as the bar shows it in `room`, cut once per path, room
+    /// and scale.
+    fn fit(&mut self, painter: &mut Painter, path: &str, room: f32, scale: f32) -> &str {
+        let held = self
+            .fit
+            .as_ref()
+            .is_some_and(|fit| fit.path == path && fit.room == room && fit.scale == scale);
+        if !held {
+            let shown = fit_path(path, room, |text| {
+                painter.advances(text, BODY_FAMILY, SIZE, 400)
+            });
+            self.fit = Some(Fit {
+                path: path.to_string(),
+                room,
+                scale,
+                shown,
+            });
+        }
+        self.fit.as_ref().map_or("", |fit| fit.shown.as_str())
+    }
+
     /// The top and the bottom of a capital below the top of a line of
     /// the bar's text (`Painter::cap_bounds`).
     fn caps(&mut self, painter: &mut Painter, scale: f32) -> (f32, f32) {
@@ -283,9 +397,20 @@ pub fn draw(
     paper: Rgba,
     scale: f32,
 ) {
-    painter.fill(left, top, width, HEIGHT, 0.0, paper);
     let quiet = theme.syntax.comment;
     let lit = theme.text.strike;
+    // The copy of the last bar is the whole of what a painter drew, so
+    // it serves a painter that has drawn nothing yet.
+    let alone = painter.dirty().is_none();
+    let (row, colors) = ((left, top, width), [paper, quiet, lit]);
+    if alone {
+        if let Some((shown, drawn)) = &kept.last {
+            if shown.is(facts, row, colors, scale) && painter.put(drawn) {
+                return;
+            }
+        }
+    }
+    painter.fill(left, top, width, HEIGHT, 0.0, paper);
     let line = Rgba {
         a: (quiet.a as f32 * LINE) as u8,
         ..quiet
@@ -295,8 +420,8 @@ pub fn draw(
     let zoom = facts.zoom.map(|percent| format!("{percent}%"));
     let caret = facts.caret.map(|(line, column)| caret_text(line, column));
     let mut wide = |text: Option<&str>, usual: &str| {
-        let own = text.map_or(0.0, |text| painter.measure(text, BODY_FAMILY, SIZE, 400));
-        own.max(painter.measure(usual, BODY_FAMILY, SIZE, 400))
+        let own = text.map_or(0.0, |text| kept.width(painter, text, scale));
+        own.max(kept.width(painter, usual, scale))
     };
     let rooms = Rooms {
         zoom: wide(zoom.as_deref(), "300%"),
@@ -323,6 +448,11 @@ pub fn draw(
     // A quarter of a pixel in, so that the row holds when the painter
     // multiplies back.
     let text_y = (text_row + 0.25) / scale;
+    let shown_path = places
+        .path
+        .filter(|_| !facts.path.is_empty())
+        .map(|(x, room)| (x, kept.fit(painter, facts.path, room, scale).to_string()));
+    let count_width = facts.count.map(|count| kept.width(painter, count, scale));
     let icons = &mut kept.icons;
     let mut icon = |painter: &mut Painter, icon: Icon, x: f32, color: Rgba| {
         if let Some(mask) = icons.mask(icon, side) {
@@ -348,11 +478,8 @@ pub fn draw(
     if let Some(x) = places.modified.filter(|_| facts.modified) {
         icon(painter, Icon::Modified, x, quiet);
     }
-    if let Some((x, room)) = places.path.filter(|_| !facts.path.is_empty()) {
-        let shown = fit_path(facts.path, room, |text| {
-            painter.advances(text, BODY_FAMILY, SIZE, 400)
-        });
-        text(painter, x, &shown);
+    if let Some((x, shown)) = &shown_path {
+        text(painter, *x, shown);
     }
     if let (Some(x), Some(forced)) = (places.direction, facts.direction) {
         let which = match forced {
@@ -368,13 +495,17 @@ pub fn draw(
         text(painter, x, caret);
     }
     if let (Some((x, room)), Some(count)) = (places.count, facts.count) {
-        let own = painter.measure(count, BODY_FAMILY, SIZE, 400);
+        let own = count_width.unwrap_or(0.0);
         text(painter, x + (room - own).max(0.0), count);
     }
     if facts.dot {
         let y = top + (HEIGHT - DOT) / 2.0 + 0.5;
         painter.fill(places.dot, y, DOT, DOT, DOT / 2.0, lit);
     }
+    kept.last = match painter.drawn() {
+        Some(drawn) if alone => Some((Shown::of(facts, row, colors, scale), drawn)),
+        _ => None,
+    };
 }
 
 #[cfg(test)]
@@ -702,5 +833,281 @@ mod tests {
     fn the_caret_reads_its_line_and_its_column() {
         assert_eq!(caret_text(12, Some(40)), "Ln 12, Col 40");
         assert_eq!(caret_text(1, None), "Ln 1");
+    }
+
+    const PATHS: [&str; 4] = [
+        "",
+        "~/notes/journal.md",
+        "~/a/long/folder/of/many/parts/and/more/parts/still/to/go/the-journal-of-the-year.md",
+        "~/\u{643}\u{62a}\u{627}\u{628}/notes.md",
+    ];
+    const COUNTS: [Option<&str>; 3] = [
+        None,
+        Some("9 words"),
+        Some("12,204 words \u{b7} 78,310 characters \u{b7} 1,512 lines \u{b7} 61 min"),
+    ];
+    /// A canvas's width and height in pixels, and its scale.
+    const CANVASES: [(u32, u32, f32); 4] = [
+        (900, 60, 1.0),
+        (1100, 80, 1.25),
+        (300, 60, 1.0),
+        (900, 60, 1.25),
+    ];
+
+    /// One frame of a bar: what it shows, by index and by bit, and the
+    /// canvas it is painted on.
+    #[derive(Debug, Clone, Copy)]
+    struct Frame {
+        path: usize,
+        count: usize,
+        column: usize,
+        bits: u8,
+        zoom: Option<u32>,
+        canvas: usize,
+        tint: u8,
+    }
+
+    impl Frame {
+        fn facts(&self) -> Facts<'static> {
+            let editing = self.bits & 4 != 0;
+            Facts {
+                active: [Active::Alone, Active::Document, Active::Sidebar]
+                    [(self.bits % 3) as usize],
+                editing,
+                modified: self.bits & 8 != 0,
+                path: PATHS[self.path],
+                direction: [None, Some(Forced::Ltr), Some(Forced::Rtl)]
+                    [(self.bits >> 4) as usize % 3],
+                zoom: self.zoom,
+                caret: editing.then_some((
+                    12 + self.column * 9_000,
+                    (self.column % 5 != 4).then_some(self.column + 1),
+                )),
+                count: COUNTS[self.count],
+                count_scope: (self.count != 0 || self.bits & 64 != 0).then_some(Scope::Prose),
+                dot: self.bits & 128 != 0,
+            }
+        }
+    }
+
+    /// Paints the frames through one `Kept`, as the window does (one
+    /// canvas for a size, wiped where the last frame painted), and each
+    /// frame again with nothing kept on a clear canvas. The two canvases
+    /// are equal after each frame, byte for byte, and so are the painted
+    /// bounds.
+    fn kept_equals_whole(fonts: &mut crate::style::fonts::FontStore, frames: &[Frame]) {
+        use tiny_skia::Pixmap;
+        let theme = Theme::default_dark();
+        let mut kept = Kept::default();
+        // The window's canvas: which of `CANVASES` it is, its pixels,
+        // and where its last frame painted.
+        struct Window {
+            canvas: usize,
+            pixels: Pixmap,
+            stale: Option<(f32, f32, f32, f32)>,
+        }
+        let mut window: Option<Window> = None;
+        for (at, frame) in frames.iter().enumerate() {
+            let (w, h, scale) = CANVASES[frame.canvas];
+            let paper = Rgba {
+                r: frame.tint,
+                g: 22,
+                b: 30,
+                a: 255,
+            };
+            let row = (
+                0.0,
+                (h as f32 - (HEIGHT * scale).round()) / scale,
+                w as f32 / scale,
+            );
+            let facts = frame.facts();
+            if window.as_ref().map(|window| window.canvas) != Some(frame.canvas) {
+                window = Some(Window {
+                    canvas: frame.canvas,
+                    pixels: Pixmap::new(w, h).unwrap(),
+                    stale: None,
+                });
+            }
+            let Window { pixels, stale, .. } = window.as_mut().unwrap();
+            let mut painter = Painter::new(pixels, fonts, stale.take(), scale);
+            draw(&mut painter, &theme, &mut kept, &facts, row, paper, scale);
+            let dirty = painter.dirty();
+            *stale = dirty;
+            drop(painter);
+
+            let mut clear = Pixmap::new(w, h).unwrap();
+            let mut painter = Painter::new(&mut clear, fonts, None, scale);
+            draw(
+                &mut painter,
+                &theme,
+                &mut Kept::default(),
+                &facts,
+                row,
+                paper,
+                scale,
+            );
+            assert_eq!(
+                dirty,
+                painter.dirty(),
+                "the bounds of frame {at}: {frame:?}"
+            );
+            drop(painter);
+            assert!(
+                pixels.data() == clear.data(),
+                "frame {at} differs from the bar painted whole: {frame:?}"
+            );
+        }
+    }
+
+    /// The bar that keeps its widths, its cut path and its last picture
+    /// is the bar painted whole, over the frames of a session: a file
+    /// opened, keys typed, the same frame again, a count that comes, a
+    /// zoom, a narrow window, another scale, another page color.
+    #[test]
+    fn a_bar_that_keeps_what_it_drew_is_the_bar_painted_whole() {
+        let first = Frame {
+            path: 1,
+            count: 0,
+            column: 0,
+            bits: 0,
+            zoom: None,
+            canvas: 0,
+            tint: 20,
+        };
+        let typed = |column| Frame {
+            column,
+            bits: 4 | 8,
+            count: 1,
+            ..first
+        };
+        let frames = [
+            first,
+            first,
+            Frame { count: 2, ..first },
+            Frame { count: 2, ..first },
+            typed(1),
+            typed(2),
+            typed(2),
+            typed(3),
+            typed(4),
+            Frame {
+                count: 2,
+                ..typed(4)
+            },
+            Frame {
+                bits: 4 | 8 | 128,
+                ..typed(4)
+            },
+            Frame {
+                zoom: Some(110),
+                ..typed(4)
+            },
+            Frame {
+                zoom: Some(300),
+                bits: 4 | 16,
+                ..typed(5)
+            },
+            Frame {
+                path: 2,
+                ..typed(5)
+            },
+            Frame {
+                path: 2,
+                canvas: 2,
+                ..typed(5)
+            },
+            Frame {
+                path: 2,
+                canvas: 2,
+                ..typed(6)
+            },
+            Frame {
+                path: 3,
+                canvas: 1,
+                ..typed(6)
+            },
+            Frame {
+                path: 3,
+                canvas: 1,
+                ..typed(6)
+            },
+            Frame {
+                path: 3,
+                canvas: 3,
+                ..typed(6)
+            },
+            Frame {
+                path: 3,
+                canvas: 0,
+                ..typed(6)
+            },
+            Frame { tint: 240, ..first },
+            first,
+            Frame {
+                path: 0,
+                bits: 1,
+                ..first
+            },
+        ];
+        let mut fonts = crate::style::fonts::FontStore::new();
+        kept_equals_whole(&mut fonts, &frames);
+        // More texts than the bar keeps the widths of.
+        let many: Vec<_> = (0..WIDTHS_KEPT + 10).map(typed).collect();
+        kept_equals_whole(&mut fonts, &many);
+    }
+
+    /// Any order of frames: the bar that keeps what it drew is the bar
+    /// painted whole.
+    #[test]
+    #[ignore]
+    fn fuzz_bar_kept() {
+        use proptest::prelude::*;
+        fn frame() -> impl Strategy<Value = Frame> {
+            (
+                0..PATHS.len(),
+                0..COUNTS.len(),
+                0usize..12,
+                any::<u8>(),
+                prop::sample::select(vec![None, Some(90), Some(110), Some(300)]),
+                prop::sample::select(vec![0usize, 0, 0, 1, 2, 3]),
+                prop::sample::select(vec![20u8, 20, 240]),
+            )
+                .prop_map(|(path, count, column, bits, zoom, canvas, tint)| Frame {
+                    path,
+                    count,
+                    column,
+                    bits,
+                    zoom,
+                    canvas,
+                    tint,
+                })
+        }
+        // A frame, then the frames after it that differ from it by one
+        // thing or by nothing: the bar's usual frames.
+        fn run() -> impl Strategy<Value = Vec<Frame>> {
+            (frame(), prop::collection::vec((0usize..8, frame()), 1..8)).prop_map(
+                |(mut now, changes)| {
+                    let mut frames = vec![now];
+                    for (which, other) in changes {
+                        match which {
+                            0 => now.path = other.path,
+                            1 => now.count = other.count,
+                            2 | 3 => now.column = other.column,
+                            4 => now.bits = other.bits,
+                            5 => now.zoom = other.zoom,
+                            6 => now.canvas = other.canvas,
+                            _ => {}
+                        }
+                        frames.push(now);
+                    }
+                    frames
+                },
+            )
+        }
+        let fonts = std::cell::RefCell::new(crate::style::fonts::FontStore::new());
+        proptest!(|(runs in prop::collection::vec(run(), 1..6))| {
+            let frames: Vec<Frame> = runs.into_iter().flatten().collect();
+            kept_equals_whole(&mut fonts.borrow_mut(), &frames);
+        });
     }
 }

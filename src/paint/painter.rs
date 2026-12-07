@@ -30,6 +30,20 @@ pub struct Painter<'a> {
     mask: Option<Mask>,
 }
 
+/// What a painter drew, copied so that a later frame can draw it again
+/// as it was: the rows of its painted bounds.
+pub struct Drawn {
+    /// The size of the canvas it was copied from.
+    canvas: (u32, u32),
+    /// The painted bounds, as `Painter::dirty` gives them.
+    dirty: (f32, f32, f32, f32),
+    /// The copied rows' place and width, in physical pixels.
+    left: usize,
+    top: usize,
+    width: usize,
+    rows: Vec<u8>,
+}
+
 /// How much of a shape's bounding box the clip lets through.
 enum Reach {
     /// No clip, or the shape lies inside it: painted as it is.
@@ -529,25 +543,83 @@ impl<'a> Painter<'a> {
         let y0 = (y0.floor().max(0.0)) as usize;
         let x1 = (x1.ceil().max(0.0) as usize).min(width);
         let y1 = (y1.ceil().max(0.0) as usize).min(height);
+        if x0 >= x1 {
+            return;
+        }
         for y in y0..y1 {
-            for x in x0..x1 {
-                let i = (y * width + x) * 4;
-                let a = data[i + 3] as u32;
-                if a == 0 {
-                    continue;
+            let row = &data[(y * width + x0) * 4..(y * width + x1) * 4];
+            // A frame shorter than the canvas ends the rows it has.
+            let Some(out) = frame.get_mut(y * frame_width as usize + x0..) else {
+                return;
+            };
+            for (src, dst) in row.as_chunks::<4>().0.iter().zip(out) {
+                match src[3] {
+                    0 => {}
+                    // An opaque pixel replaces the one under it. The
+                    // blend below gives the same value, at three
+                    // divisions a pixel, and a panel is mostly opaque.
+                    255 => *dst = super::pixel(src[0], src[1], src[2]),
+                    a => {
+                        let a = u32::from(a);
+                        let (dr, dg, db) = ((*dst >> 16) & 0xFF, (*dst >> 8) & 0xFF, *dst & 0xFF);
+                        // Pixmap channels are premultiplied: source-over is add.
+                        let r = u32::from(src[0]) + dr * (255 - a) / 255;
+                        let g = u32::from(src[1]) + dg * (255 - a) / 255;
+                        let b = u32::from(src[2]) + db * (255 - a) / 255;
+                        *dst = super::pixel(r.min(255) as u8, g.min(255) as u8, b.min(255) as u8);
+                    }
                 }
-                let di = y * frame_width as usize + x;
-                let Some(dst) = frame.get_mut(di) else {
-                    continue;
-                };
-                let (dr, dg, db) = ((*dst >> 16) & 0xFF, (*dst >> 8) & 0xFF, *dst & 0xFF);
-                // Pixmap channels are premultiplied: source-over is add.
-                let r = data[i] as u32 + dr * (255 - a) / 255;
-                let g = data[i + 1] as u32 + dg * (255 - a) / 255;
-                let b = data[i + 2] as u32 + db * (255 - a) / 255;
-                *dst = super::pixel(r.min(255) as u8, g.min(255) as u8, b.min(255) as u8);
             }
         }
+    }
+
+    /// A copy of what this painter drew so far, to draw again with
+    /// `put`. None when it drew nothing.
+    pub fn drawn(&self) -> Option<Drawn> {
+        let dirty = self.dirty?;
+        let width = self.pixmap.width() as usize;
+        let height = self.pixmap.height() as usize;
+        let x0 = (dirty.0.floor().max(0.0) as usize).min(width);
+        let y0 = (dirty.1.floor().max(0.0) as usize).min(height);
+        let x1 = (dirty.2.ceil().max(0.0) as usize).min(width);
+        let y1 = (dirty.3.ceil().max(0.0) as usize).min(height);
+        if x0 >= x1 || y0 >= y1 {
+            return None;
+        }
+        let data = self.pixmap.data();
+        let mut rows = Vec::with_capacity((x1 - x0) * (y1 - y0) * 4);
+        for y in y0..y1 {
+            rows.extend_from_slice(&data[(y * width + x0) * 4..(y * width + x1) * 4]);
+        }
+        Some(Drawn {
+            canvas: (self.pixmap.width(), self.pixmap.height()),
+            dirty,
+            left: x0,
+            top: y0,
+            width: x1 - x0,
+            rows,
+        })
+    }
+
+    /// Draws again what `drawn` copied, where it was, in place of what
+    /// the canvas holds there. The clip does not apply. False, with
+    /// nothing drawn, on a canvas of another size.
+    pub fn put(&mut self, drawn: &Drawn) -> bool {
+        if drawn.canvas != (self.pixmap.width(), self.pixmap.height()) {
+            return false;
+        }
+        let width = self.pixmap.width() as usize;
+        let data = self.pixmap.data_mut();
+        for (at, row) in drawn.rows.chunks_exact(drawn.width * 4).enumerate() {
+            let start = ((drawn.top + at) * width + drawn.left) * 4;
+            data[start..start + row.len()].copy_from_slice(row);
+        }
+        let (x0, y0, x1, y1) = drawn.dirty;
+        self.dirty = Some(match self.dirty {
+            None => drawn.dirty,
+            Some(now) => (now.0.min(x0), now.1.min(y0), now.2.max(x1), now.3.max(y1)),
+        });
+        true
     }
 
     fn shape(&mut self, text: &str, family: &str, size: f32, weight: u16) -> Buffer {
@@ -681,6 +753,125 @@ mod tests {
             0x00FF_0000,
             "red over black"
         );
+    }
+
+    /// The blend of each pixel of the painted bounds, as `composite`
+    /// did it before an opaque pixel was a copy: the model of the test
+    /// below.
+    fn blend_each_pixel(
+        data: &[u8],
+        (width, height): (usize, usize),
+        dirty: (f32, f32, f32, f32),
+        frame: &mut [u32],
+        frame_width: u32,
+    ) {
+        let (x0, y0, x1, y1) = dirty;
+        let x0 = (x0.floor().max(0.0)) as usize;
+        let y0 = (y0.floor().max(0.0)) as usize;
+        let x1 = (x1.ceil().max(0.0) as usize).min(width);
+        let y1 = (y1.ceil().max(0.0) as usize).min(height);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let i = (y * width + x) * 4;
+                let a = data[i + 3] as u32;
+                if a == 0 {
+                    continue;
+                }
+                let di = y * frame_width as usize + x;
+                let Some(dst) = frame.get_mut(di) else {
+                    continue;
+                };
+                let (dr, dg, db) = ((*dst >> 16) & 0xFF, (*dst >> 8) & 0xFF, *dst & 0xFF);
+                let r = data[i] as u32 + dr * (255 - a) / 255;
+                let g = data[i + 1] as u32 + dg * (255 - a) / 255;
+                let b = data[i + 2] as u32 + db * (255 - a) / 255;
+                *dst = crate::paint::pixel(r.min(255) as u8, g.min(255) as u8, b.min(255) as u8);
+            }
+        }
+    }
+
+    /// `composite` gives the frame the blend of each pixel gives, bit
+    /// for bit: over clear, opaque and half-clear pixels, bounds that
+    /// pass the canvas, and a frame shorter or narrower than it.
+    #[test]
+    fn composite_equals_the_blend_of_each_pixel() {
+        let (width, height) = (37usize, 23usize);
+        let mut seed = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let mut fonts = FontStore::new();
+        for round in 0..200 {
+            let mut pixmap = Pixmap::new(width as u32, height as u32).unwrap();
+            for pixel in pixmap.data_mut().as_chunks_mut::<4>().0 {
+                let alpha = match next() % 4 {
+                    0 => 0,
+                    1 | 2 => 255,
+                    _ => (next() % 256) as u8,
+                };
+                // Premultiplied: a channel is at most its alpha.
+                for channel in &mut pixel[..3] {
+                    *channel = (next() % (u64::from(alpha) + 1)) as u8;
+                }
+                pixel[3] = alpha;
+            }
+            let mut edge = |span: usize| (next() % (span as u64 + 8)) as f32 - 4.0 + 0.37;
+            let (xa, xb, ya, yb) = (edge(width), edge(width), edge(height), edge(height));
+            let dirty = (xa.min(xb), ya.min(yb), xa.max(xb), ya.max(yb));
+            let frame_width = [width, width, width + 3, width - 5][round % 4] as u32;
+            let rows = [height, height - 4, height + 2][round % 3];
+            let under: Vec<u32> = (0..frame_width as usize * rows)
+                .map(|_| {
+                    crate::paint::pixel(next() as u8, (next() >> 8) as u8, (next() >> 16) as u8)
+                })
+                .collect();
+            let mut expected = under.clone();
+            blend_each_pixel(
+                pixmap.data(),
+                (width, height),
+                dirty,
+                &mut expected,
+                frame_width,
+            );
+            let mut painter = Painter::new(&mut pixmap, &mut fonts, None, 1.0);
+            painter.dirty = Some(dirty);
+            let mut frame = under.clone();
+            painter.composite(&mut frame, frame_width);
+            assert_eq!(frame, expected, "round {round}, bounds {dirty:?}");
+        }
+    }
+
+    /// What a painter drew comes back as it was with `put`, on a
+    /// canvas wiped since, with the same painted bounds. A canvas of
+    /// another size takes nothing.
+    #[test]
+    fn put_draws_again_what_was_drawn() {
+        let mut fonts = FontStore::new();
+        let mut pixmap = Pixmap::new(120, 40).unwrap();
+        let mut painter = Painter::new(&mut pixmap, &mut fonts, None, 1.25);
+        painter.fill(4.0, 6.0, 60.0, 14.0, 3.0, RED);
+        painter.text(8.0, 7.0, "Ln 12, Col 40", BODY_FAMILY, 12.0, 400, RED);
+        let dirty = painter.dirty();
+        let drawn = painter.drawn().expect("something was drawn");
+        drop(painter);
+        let first = pixmap.data().to_vec();
+
+        let mut painter = Painter::new(&mut pixmap, &mut fonts, dirty, 1.25);
+        assert!(painter.drawn().is_none(), "nothing drawn yet");
+        assert!(painter.put(&drawn));
+        assert_eq!(painter.dirty(), dirty);
+        drop(painter);
+        assert_eq!(pixmap.data(), &first[..], "the canvas as it was");
+
+        let mut other = Pixmap::new(121, 40).unwrap();
+        let mut painter = Painter::new(&mut other, &mut fonts, None, 1.25);
+        assert!(!painter.put(&drawn), "another size");
+        assert!(painter.dirty().is_none());
+        drop(painter);
+        assert!(other.data().iter().all(|byte| *byte == 0));
     }
 
     /// A clip with nothing inside it, a list viewport squeezed to no
