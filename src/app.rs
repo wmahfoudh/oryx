@@ -2393,8 +2393,12 @@ impl App {
             Command::Justify => self.toggle_justify(),
             Command::Direction => self.cycle_direction(),
             Command::SelectAll => self.select_all(),
-            Command::CopyText => self.copy_selection(false),
-            Command::CopyMarkdown => self.copy_selection(true),
+            Command::CopyText => {
+                self.copy_selection(false);
+            }
+            Command::CopyMarkdown => {
+                self.copy_selection(true);
+            }
             Command::Find => self.open_search(),
             Command::FindNext => self.step_search(true),
             Command::FindPrev => self.step_search(false),
@@ -9469,13 +9473,15 @@ impl App {
     /// Puts the selection on the clipboard, as markdown or plain text.
     /// In the editor with nothing selected, the caret's line goes, the
     /// same bytes under either key since the editor shows the source.
-    fn copy_selection(&mut self, as_markdown: bool) {
+    /// True when the clipboard took a text.
+    fn copy_selection(&mut self, as_markdown: bool) -> bool {
         let Some(sel) = self.selection.filter(|s| !s.is_empty()) else {
-            if let Some(take) = self.caret_line() {
-                self.set_clipboard(take.text.clone());
-                self.line_clip = Some(take.text);
-            }
-            return;
+            let Some(take) = self.caret_line() else {
+                return false;
+            };
+            let taken = self.set_clipboard_with(take.text.clone(), None);
+            self.line_clip = Some(take.text);
+            return taken;
         };
         let text = if as_markdown {
             selection::markdown(&sel, &self.document)
@@ -9483,7 +9489,7 @@ impl App {
             selection::plain_text(&sel, &self.document)
         };
         if text.is_empty() {
-            return;
+            return false;
         }
         // The page copies with an HTML version beside the text, so a
         // mail client or a word processor pastes it with its
@@ -9491,7 +9497,7 @@ impl App {
         // the bytes it shows, text alone.
         let html =
             (!as_markdown && self.mode == edit::Mode::Read).then(|| self.selection_html(&sel));
-        self.set_clipboard_with(text, html);
+        self.set_clipboard_with(text, html)
     }
 
     /// The selection as HTML in the export theme, its pictures from the
@@ -9513,23 +9519,26 @@ impl App {
     }
 
     /// Puts the text on the clipboard, with an HTML version beside it
-    /// when there is one; the receiving program picks.
-    fn set_clipboard_with(&mut self, text: String, html: Option<String>) {
+    /// when there is one; the receiving program picks. True when the
+    /// clipboard took it.
+    fn set_clipboard_with(&mut self, text: String, html: Option<String>) -> bool {
         self.line_clip = None;
         if self.clipboard.is_none() {
             self.clipboard = arboard::Clipboard::new()
                 .map_err(|err| eprintln!("oryx: no clipboard: {err}"))
                 .ok();
         }
-        if let Some(clipboard) = self.clipboard.as_mut() {
-            let result = match html {
-                Some(html) => clipboard.set().html(html, Some(text)),
-                None => clipboard.set_text(text),
-            };
-            if let Err(err) = result {
-                eprintln!("oryx: clipboard copy failed: {err}");
-            }
+        let Some(clipboard) = self.clipboard.as_mut() else {
+            return false;
+        };
+        let result = match html {
+            Some(html) => clipboard.set().html(html, Some(text)),
+            None => clipboard.set_text(text),
+        };
+        if let Err(err) = &result {
+            eprintln!("oryx: clipboard copy failed: {err}");
         }
+        result.is_ok()
     }
 
     /// Restarts the streaming layout in place: the scroll position holds
@@ -11392,9 +11401,10 @@ impl ApplicationHandler for App {
                 // The one thing the right button does: with the row
                 // "Copy on right click" on, what `Ctrl+C` does to the
                 // selection. The selection, the bars and the keys stay
-                // as they are.
-                if self.right_press_copies() {
-                    self.copy_selection(false);
+                // as they are, so a notice says that the text was
+                // copied: nothing else on the page shows it.
+                if self.right_press_copies() && self.copy_selection(false) {
+                    self.show_notice("Copied");
                 }
             }
             WindowEvent::MouseInput {
