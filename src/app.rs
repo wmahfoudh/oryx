@@ -853,8 +853,9 @@ fn give_view_back(cfg: &mut ViewConfig, stashed: &ViewConfig) {
 /// can change while a page is set aside: the fonts in the settings
 /// dialog, the direction with `Ctrl+D` in the editor, the justification
 /// with `Ctrl+J` on the help page. The comic's fit does not move while
-/// the page is away, and the room for line numbers and the cap on the
-/// text column are the editor's.
+/// the page is away. The room for line numbers and the cap on the text
+/// column reach a file of lines alone, and come back with the layout
+/// they made (`give_view_back`).
 fn same_layout(a: &ViewConfig, b: &ViewConfig) -> bool {
     a.body_family == b.body_family
         && a.code_family == b.code_family
@@ -1110,12 +1111,15 @@ fn justify_pref(config: &Config, doc: &Document) -> bool {
         }
 }
 
-/// Whether the "Text width" setting caps the text column: in the
-/// editor, on a markdown file and on a text file. A code file keeps the
-/// page's width, where a cap would wrap its lines, and so does a page
-/// that is read.
-fn column_capped(editing: bool, markdown: bool, text_file: bool) -> bool {
-    editing && (markdown || text_file)
+/// Whether the "Text width" setting caps the text column: on a text
+/// file, read or edited, and in the editor of a markdown file. A text
+/// file shows the same lines in the same face either way, so it has
+/// one column and nothing is laid out again between the two. A
+/// markdown page that is read keeps the page's width, and so does a
+/// code file, where a cap would wrap the lines. The notice of a file
+/// that did not open is a text of Oryx, not that file.
+fn column_capped(markdown_source: bool, text_file: bool, notice: bool) -> bool {
+    !notice && (markdown_source || text_file)
 }
 
 /// The comic display ladder, ordered by magnification: page width,
@@ -3732,10 +3736,11 @@ impl App {
         }
     }
 
-    /// The width of a character of the editor's column
+    /// The width of a character of the text column
     /// (`layout::average_char`), in the face and at the size the lines
-    /// of the open file are drawn in. A page that is read has the face
-    /// of its editor, the code face. Measured once per face and size.
+    /// of the open file are drawn in. A markdown page that is read has
+    /// the face of its editor, the code face. Measured once per face
+    /// and size.
     fn column_char(&mut self) -> f32 {
         let (family, size) = layout::line_face(&self.document, &self.cfg);
         let measured = self
@@ -3753,8 +3758,8 @@ impl App {
         }
     }
 
-    /// The whole characters a row of the editor holds at the page's
-    /// width, with no cap: what the "Text width" row counts its steps
+    /// The whole characters a row of the text column holds at the
+    /// page's width, with no cap: what the "Text width" row counts its steps
     /// from. A cap of that many characters leaves each row as it is, so
     /// the part of a character the page has beside them is not counted.
     /// Zero for a window with no size and for a face that shapes
@@ -3772,20 +3777,19 @@ impl App {
     }
 
     /// Keeps the layout's cap on the text column in step with the
-    /// "Text width" setting, the editor, the kind of the file, the face
-    /// and the zoom: the setting's characters as pixels, where the cap
-    /// applies (`column_capped`). The layout is restarted only when the
-    /// cap moves the text of a file of lines, and the view keeps its
-    /// place as it does at a new width of the window. Called in each
-    /// frame before a pass starts, and `layout_begin` alone reads the
-    /// cap: a pass has the cap of the frame that starts it.
+    /// "Text width" setting, the kind of the file, the editor of a
+    /// markdown file, the face and the zoom: the setting's characters
+    /// as pixels, where the cap applies (`column_capped`). The layout
+    /// is restarted only when the cap moves the text of a file of
+    /// lines, and the view keeps its place as it does at a new width of
+    /// the window. Called in each frame before a pass starts, and
+    /// `layout_begin` alone reads the cap: a pass has the cap of the
+    /// frame that starts it.
     fn sync_column(&mut self, avail: f32) {
         // With the setting at `max`, nothing is asked of the file.
-        let editing = self.mode == edit::Mode::Edit;
+        let text_file = self.document.plain_file;
         let wanted = match self.config.text_width {
-            Some(chars)
-                if column_capped(editing, self.markdown_source(), self.document.plain_file) =>
-            {
+            Some(chars) if column_capped(self.markdown_source(), text_file, self.open_failed) => {
                 let character = self.column_char();
                 (character > 0.0).then_some(chars as f32 * character + layout::COLUMN_SLACK)
             }
@@ -13198,20 +13202,24 @@ mod tests {
     }
 
     #[test]
-    fn the_text_width_caps_the_editor_of_a_markdown_file_and_of_a_text_file() {
-        // Editing, a markdown file, a text file.
-        assert!(super::column_capped(true, true, false));
-        assert!(super::column_capped(true, false, true));
+    fn the_text_width_caps_a_text_file_and_the_editor_of_a_markdown_file() {
+        // The markdown source in the editor, a text file, a notice.
         assert!(
-            !super::column_capped(true, false, false),
-            "a code file keeps the page's width in the editor"
+            super::column_capped(false, true, false),
+            "a text file, read or edited"
         );
-        for (markdown, text_file) in [(true, false), (false, true), (false, false)] {
-            assert!(
-                !super::column_capped(false, markdown, text_file),
-                "a page that is read keeps its width"
-            );
-        }
+        assert!(
+            super::column_capped(true, false, false),
+            "the editor of a markdown file"
+        );
+        assert!(
+            !super::column_capped(false, false, false),
+            "a markdown page that is read and a code file keep the page's width"
+        );
+        assert!(
+            !super::column_capped(false, true, true),
+            "the notice of a file that did not open is not that file"
+        );
     }
 
     /// The wheel and a swipe: an open dialog takes them wherever they

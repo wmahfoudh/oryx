@@ -306,8 +306,8 @@ pub struct Settings {
     save_on_focus_loss: bool,
     save_after_pause: u32,
     text_width: Option<u32>,
-    /// The whole characters a row of the editor holds at the page's
-    /// width (`Overlay::column_fits`).
+    /// The whole characters a row of the text column holds at the
+    /// page's width (`Overlay::column_fits`).
     fits: f32,
     /// The tabs the dialog shows: those that have a row.
     tabs: Vec<Tab>,
@@ -332,8 +332,8 @@ pub struct Values {
     pub save_on_focus_loss: bool,
     pub save_after_pause: u32,
     pub text_width: Option<u32>,
-    /// The whole characters a row of the editor holds at the page's
-    /// width.
+    /// The whole characters a row of the text column holds at the
+    /// page's width.
     pub fits: f32,
 }
 

@@ -75,8 +75,8 @@ pub struct Config {
     /// the text fields, to type Chinese, Japanese or Korean; off by
     /// default. An on/off row in the settings dialog.
     pub input_method: bool,
-    /// The most characters a line of the editor shows on a markdown
-    /// file and on a text file: the text column is capped at that
+    /// The most characters a line shows in a text file and in the
+    /// editor of a markdown file: the text column is capped at that
     /// width and centered. None, the default, is the page's width, and
     /// the file then has no key. A row in the settings dialog offers
     /// the multiples of 5 from 40 up; a value written by hand is

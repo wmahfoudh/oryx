@@ -184,9 +184,9 @@ An empty file opens directly in the editor. Books cannot be edited, and neither 
 
 ### Text width
 
-On a wide screen, the lines of the editor are long. With `Text width`, in the Editor tab of the settings (`Ctrl+,`), you choose the most characters on a line: `max`, the width of the page, or a number from 40 up, in steps of 5. The text is then a centered column, with the line numbers beside it.
+On a wide screen, the lines are long. With `Text width`, in the Editor tab of the settings (`Ctrl+,`), you choose the most characters on a line: `max`, the width of the page, or a number from 40 up, in steps of 5. The text is then a centered column, with the line numbers beside it.
 
-`Text width` applies to markdown and text files while you edit them. The page you read and code files are unaffected.
+`Text width` applies to text files, and to markdown files while you edit them. The markdown page you read and code files are unaffected.
 
 A text file is shown in the body font, where the letters have different widths. The number is then an average: a line has about that many letters of English text.
 

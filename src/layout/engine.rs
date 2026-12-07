@@ -51,8 +51,8 @@ pub struct ViewConfig {
     /// difference. A rendered page ignores it.
     pub gutter: f32,
     /// The widest the text of a file of lines may be, in pixels, None
-    /// for the page's own width: the editor's "Text width", which the
-    /// app sets in the editor of a markdown file and of a text file.
+    /// for the page's own width: the "Text width" setting, which the
+    /// app sets on a text file and in the editor of a markdown file.
     /// A cap narrower than the text centers it (`column_geometry`). A
     /// rendered page ignores it.
     pub column: Option<f32>,
