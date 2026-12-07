@@ -271,11 +271,79 @@ fn face_counts(fonts: &mut FontStore, face: &str) -> bool {
     counts
 }
 
+/// The text a character's width is averaged over: plain English, with
+/// the shares of letters, spaces and marks of an ordinary text.
+const SAMPLE: &str = "The morning was cold and the road was empty. \
+    She walked to the station with a book under her arm, and waited for the first train. \
+    Nobody spoke on the platform. \
+    When the doors opened, a man with two dogs got out and asked her the way to the river.";
+
+/// Added to a column of whole characters, in pixels. The shaper adds
+/// the widths of a row one by one, and the sum of N widths can pass N
+/// times the width by a rounding. Half a pixel is far more than that
+/// rounding and far less than a character.
+pub const COLUMN_SLACK: f32 = 0.5;
+
+/// The width of one character of `face` at `size`, for a column counted
+/// in characters: the width of `SAMPLE`, shaped as a line of a file is,
+/// divided by its count of characters. In a face whose characters share
+/// one width it is that width. In another face it is the average
+/// character of an English text: a column of 70 then holds about 70
+/// letters and spaces of such a text. Zero for a face that shapes
+/// nothing.
+pub fn average_char(fonts: &mut FontStore, face: &str, size: f32) -> f32 {
+    let width: f32 = shaped_glyphs(fonts, face, size, SAMPLE)
+        .iter()
+        .map(|glyph| glyph.width)
+        .sum();
+    width / SAMPLE.chars().count() as f32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::layout::engine::shaped_code_line_height;
     use crate::style::fonts::{BODY_FAMILY, CODE_FAMILY};
+
+    #[test]
+    fn a_character_of_the_code_face_is_its_one_width() {
+        let mut fonts = FontStore::new();
+        for size in [8.0, 17.0, 20.0, 21.25, 32.0, 60.0] {
+            let widths = Widths::of(&mut fonts, CODE_FAMILY, size).unwrap();
+            let one = widths.advance[usize::from(b'0')];
+            let average = average_char(&mut fonts, CODE_FAMILY, size);
+            assert!(
+                (average - one).abs() < 1e-3,
+                "size {size}: {average} for a width of {one}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_character_of_the_body_face_is_the_average_of_an_english_text() {
+        let mut fonts = FontStore::new();
+        let average = average_char(&mut fonts, BODY_FAMILY, 100.0) / 100.0;
+        assert!(
+            (0.45..0.55).contains(&average),
+            "{average} em, where an English text in DejaVu Sans is near 0.49"
+        );
+        let digit = shaped_glyphs(&mut fonts, BODY_FAMILY, 100.0, "0")[0].width / 100.0;
+        assert!(average < digit, "narrower than a digit, {digit} em");
+    }
+
+    #[test]
+    fn a_character_scales_with_the_size() {
+        let mut fonts = FontStore::new();
+        for face in [BODY_FAMILY, CODE_FAMILY] {
+            let at_20 = average_char(&mut fonts, face, 20.0);
+            let at_40 = average_char(&mut fonts, face, 40.0);
+            assert!(at_20 > 0.0);
+            assert!(
+                (at_40 - 2.0 * at_20).abs() < 1e-2,
+                "{face}: {at_20} {at_40}"
+            );
+        }
+    }
 
     fn check(fonts: &mut FontStore, widths: &Widths, line: &str, size: f32, wrap: f32) {
         let line_height = crate::layout::metrics::LINE_HEIGHT * size;

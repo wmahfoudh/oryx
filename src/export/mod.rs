@@ -282,6 +282,8 @@ impl ExportPass {
                 print: true,
                 // The PDF carries no line numbers, whatever the screen shows.
                 gutter: 0.0,
+                // Its page has its own width.
+                column: None,
             },
             geometry,
             target,

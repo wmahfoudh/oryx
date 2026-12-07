@@ -48,6 +48,9 @@ pub enum Action {
     /// Turn the system's input method on or off in the editor and in
     /// the text fields, and persist the choice.
     SetInputMethod(bool),
+    /// Cap the editor's text column at this many characters, None for
+    /// the page's width, and persist the choice.
+    SetTextWidth(Option<u32>),
 }
 
 /// What the app should do after an overlay handled an event.
@@ -258,6 +261,11 @@ pub trait Overlay {
     fn scroll(&mut self, _lines: f32) -> OverlayResult {
         OverlayResult::Open
     }
+    /// The whole characters a row of the editor holds at the page's
+    /// width, told before each `draw`: it changes with the window, the
+    /// sidebar, the zoom and the font. The settings dialog counts the
+    /// steps of its "Text width" row from it.
+    fn column_fits(&mut self, _chars: f32) {}
     /// Whether one of the overlay's text fields is open and has the
     /// keys, so the app runs the blink for its caret.
     fn field_has_keys(&self) -> bool {

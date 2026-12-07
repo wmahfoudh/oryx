@@ -61,6 +61,7 @@ enum Row {
     LineNumbers,
     StatusBar,
     InputMethod,
+    TextWidth,
     SaveOnFocusLoss,
     SaveAfterPause,
 }
@@ -89,7 +90,7 @@ impl Tab {
                 Row::InputMethod,
             ],
             Tab::Reader => &[],
-            Tab::Editor => &[Row::SaveOnFocusLoss, Row::SaveAfterPause],
+            Tab::Editor => &[Row::TextWidth, Row::SaveOnFocusLoss, Row::SaveAfterPause],
         }
     }
 }
@@ -105,6 +106,7 @@ impl Row {
             Row::LineNumbers => "Line numbers",
             Row::StatusBar => "Status bar",
             Row::InputMethod => "Input method",
+            Row::TextWidth => "Text width",
             Row::SaveOnFocusLoss => "Save on focus loss",
             Row::SaveAfterPause => "Save after a pause",
         }
@@ -120,6 +122,7 @@ impl Row {
             Row::LineNumbers => "code files, text files and the markdown editor",
             Row::StatusBar => "the path, the caret and the count, at the bottom",
             Row::InputMethod => "to type Chinese, Japanese or Korean",
+            Row::TextWidth => "characters per line, in markdown and text files",
             Row::SaveOnFocusLoss => "saves the file when you switch to another window",
             Row::SaveAfterPause => "saves the file once you stop typing",
         }
@@ -212,6 +215,45 @@ pub fn step_ui_scale(scale: f32, delta: f32) -> f32 {
     stepped(scale, delta).clamp(UI_SCALE_MIN, UI_SCALE_MAX)
 }
 
+/// The text width's bounds and step, in characters. A value written by
+/// hand in the settings file is held between the two bounds.
+pub const WIDTH_MIN: u32 = 40;
+pub const WIDTH_MOST: u32 = 1000;
+pub const WIDTH_STEP: u32 = 5;
+
+/// What the "Text width" row shows: `max` for the page's width, else
+/// the characters.
+pub fn width_label(chars: Option<u32>) -> String {
+    chars.map_or("max".to_string(), |chars| chars.to_string())
+}
+
+/// One step of the "Text width" row. `chars` is the row's value, None
+/// for `max`, and `fits` the characters a row holds at the page's
+/// width.
+///
+/// A step down goes to the multiple of `WIDTH_STEP` under what the
+/// column shows, the smaller of the value and `fits`: a value that the
+/// page already holds would change nothing, so the step passes it. A
+/// step up goes to the multiple over the value, and to `max` when the
+/// page holds that one. A value written by hand between two multiples
+/// steps to the nearest. The row stays as it is at `WIDTH_MIN`, at
+/// `max`, and on a page that holds no more than `WIDTH_MIN`.
+pub fn step_width(chars: Option<u32>, fits: f32, delta: i32) -> Option<u32> {
+    if delta > 0 {
+        let over = (chars? / WIDTH_STEP + 1) * WIDTH_STEP;
+        return (over <= WIDTH_MOST && (over as f32) < fits).then_some(over);
+    }
+    // A page can hold more than the widest value: the first step down
+    // from `max` is then that value.
+    let widest = (WIDTH_MOST + WIDTH_STEP) as f32;
+    let shown = chars.map_or(fits, |chars| (chars as f32).min(fits));
+    if delta == 0 || shown.is_nan() || shown <= WIDTH_MIN as f32 {
+        return chars;
+    }
+    let under = (shown.min(widest) / WIDTH_STEP as f32).ceil() as u32 - 1;
+    Some((under * WIDTH_STEP).max(WIDTH_MIN))
+}
+
 /// The scale as a signed percent around the detected baseline, "0" at
 /// the baseline itself.
 pub fn ui_scale_label(scale: f32) -> String {
@@ -263,6 +305,10 @@ pub struct Settings {
     input_method: bool,
     save_on_focus_loss: bool,
     save_after_pause: u32,
+    text_width: Option<u32>,
+    /// The whole characters a row of the editor holds at the page's
+    /// width (`Overlay::column_fits`).
+    fits: f32,
     /// The tabs the dialog shows: those that have a row.
     tabs: Vec<Tab>,
     tab: Tab,
@@ -285,6 +331,10 @@ pub struct Values {
     pub input_method: bool,
     pub save_on_focus_loss: bool,
     pub save_after_pause: u32,
+    pub text_width: Option<u32>,
+    /// The whole characters a row of the editor holds at the page's
+    /// width.
+    pub fits: f32,
 }
 
 impl Settings {
@@ -300,6 +350,8 @@ impl Settings {
             input_method,
             save_on_focus_loss,
             save_after_pause,
+            text_width,
+            fits,
         } = values;
         let tabs = shown_tabs();
         let tab = tabs.first().copied().unwrap_or(Tab::General);
@@ -315,6 +367,8 @@ impl Settings {
             input_method,
             save_on_focus_loss,
             save_after_pause,
+            text_width,
+            fits,
             tabs,
             tab,
             row: 0,
@@ -385,6 +439,7 @@ impl Settings {
             Row::LineNumbers => on_off(self.line_numbers),
             Row::StatusBar => on_off(self.status_bar),
             Row::InputMethod => on_off(self.input_method),
+            Row::TextWidth => Shown::Stepped(width_label(self.text_width)),
             Row::SaveOnFocusLoss => on_off(self.save_on_focus_loss),
             Row::SaveAfterPause => Shown::Stepped(autosave::pause_label(self.save_after_pause)),
         }
@@ -458,6 +513,7 @@ impl Settings {
             | Row::BodySize
             | Row::CodeSize
             | Row::InterfaceScale
+            | Row::TextWidth
             | Row::SaveAfterPause => return None,
         };
         Some(OverlayResult::Apply(action))
@@ -472,6 +528,10 @@ impl Settings {
             Some(Row::CodeSize) => self.code_size = step_size(self.code_size, delta),
             Some(Row::InterfaceScale) => {
                 self.ui_scale = step_ui_scale(self.ui_scale, delta * UI_SCALE_STEP);
+            }
+            Some(Row::TextWidth) => {
+                self.text_width = step_width(self.text_width, self.fits, delta as i32);
+                return OverlayResult::Apply(Action::SetTextWidth(self.text_width));
             }
             // The pause row steps through `autosave::PAUSES`.
             Some(Row::SaveAfterPause) => {
@@ -857,6 +917,10 @@ impl Overlay for Settings {
         }
         OverlayResult::Open
     }
+
+    fn column_fits(&mut self, chars: f32) {
+        self.fits = chars;
+    }
 }
 
 #[cfg(test)]
@@ -897,6 +961,10 @@ mod tests {
             input_method: false,
             save_on_focus_loss: false,
             save_after_pause: 0,
+            text_width: None,
+            // A page 1920 wide in the code face at 20: 1612.8 px of
+            // text, 11.99 px a character.
+            fits: 134.0,
         }
     }
 
@@ -957,6 +1025,8 @@ mod tests {
             input_method: s.input_method,
             save_on_focus_loss: s.save_on_focus_loss,
             save_after_pause: s.save_after_pause,
+            text_width: s.text_width,
+            fits: s.fits,
         }
     }
 
@@ -980,6 +1050,7 @@ mod tests {
                 Row::SaveAfterPause,
                 before.save_after_pause != now.save_after_pause,
             ),
+            (Row::TextWidth, before.text_width != now.text_width),
         ];
         pairs
             .into_iter()
@@ -1015,6 +1086,7 @@ mod tests {
             (Row::SaveAfterPause, Action::SetSaveAfterPause(seconds)) => {
                 *seconds == s.save_after_pause
             }
+            (Row::TextWidth, Action::SetTextWidth(chars)) => *chars == s.text_width,
             _ => false,
         }
     }
@@ -1176,6 +1248,8 @@ mod tests {
 
     /// The right arrow on a row changes the setting the row names and
     /// no other, and the action says so. A font row leaves the arrows.
+    /// The text width opens at `max`, its widest: its left arrow is the
+    /// one that moves it.
     #[test]
     fn the_right_arrow_changes_the_setting_of_its_row_alone() {
         for tab in shown_tabs() {
@@ -1183,7 +1257,11 @@ mod tests {
                 let mut s = settings();
                 select(&mut s, row);
                 let before = held(&s);
-                let result = press(&mut s, NamedKey::ArrowRight);
+                let key = match row {
+                    Row::TextWidth => NamedKey::ArrowLeft,
+                    _ => NamedKey::ArrowRight,
+                };
+                let result = press(&mut s, key);
                 if row.is_font() {
                     assert!(matches!(result, OverlayResult::Open), "{row:?}");
                     assert!(changed(&before, &s).is_empty(), "{row:?}");
@@ -1402,6 +1480,101 @@ mod tests {
             seen.push(seconds);
         }
         assert_eq!(seen, [0, 5, 15, 5], "Left at off stays off");
+        assert!(
+            matches!(press(&mut s, NamedKey::Enter), OverlayResult::Open),
+            "a number has nothing to flip"
+        );
+    }
+
+    /// The rule of the arrows, on the cases of its table in the plan
+    /// (Task 487).
+    #[test]
+    fn the_text_width_steps_by_five_under_what_the_page_holds() {
+        /// The value, what fits, after Left, after Right.
+        type Case = (Option<u32>, f32, Option<u32>, Option<u32>);
+        let cases: [Case; 16] = [
+            (None, 134.4, Some(130), None),
+            (None, 130.0, Some(125), None),
+            (None, 40.5, Some(40), None),
+            (None, 40.0, None, None),
+            (None, 38.0, None, None),
+            (Some(130), 134.4, Some(125), None),
+            (Some(125), 134.4, Some(120), Some(130)),
+            (Some(70), 134.4, Some(65), Some(75)),
+            (Some(72), 134.4, Some(70), Some(75)),
+            (Some(42), 134.4, Some(40), Some(45)),
+            (Some(40), 134.4, Some(40), Some(45)),
+            // A value the page does not hold: 120 where 90 fit.
+            (Some(120), 90.0, Some(85), None),
+            (Some(85), 90.5, Some(80), Some(90)),
+            (Some(90), 90.5, Some(85), None),
+            (Some(70), 38.0, Some(70), None),
+            (Some(1000), 2000.0, Some(995), None),
+        ];
+        for (chars, fits, left, right) in cases {
+            assert_eq!(
+                step_width(chars, fits, -1),
+                left,
+                "{chars:?} of {fits}, left"
+            );
+            assert_eq!(
+                step_width(chars, fits, 1),
+                right,
+                "{chars:?} of {fits}, right"
+            );
+            assert_eq!(step_width(chars, fits, 0), chars);
+        }
+        assert_eq!(step_width(None, 5000.0, -1), Some(1000), "the widest value");
+        // What fits is a division by a character's width: no value of
+        // it takes the row out of its range.
+        for fits in [f32::NAN, f32::INFINITY, f32::MAX, 0.0, -3.0] {
+            for chars in [None, Some(40), Some(70), Some(1000)] {
+                for delta in [-1, 1] {
+                    let stepped = step_width(chars, fits, delta);
+                    assert!(
+                        stepped.is_none_or(|chars| (WIDTH_MIN..=WIDTH_MOST).contains(&chars)),
+                        "{chars:?} of {fits}, {delta}: {stepped:?}"
+                    );
+                }
+            }
+        }
+        assert_eq!(step_width(None, f32::INFINITY, -1), Some(1000));
+        assert_eq!(width_label(None), "max");
+        assert_eq!(width_label(Some(70)), "70");
+    }
+
+    /// Each step down from `max` narrows the column, down to the least
+    /// value, and each step up widens it, back to `max`.
+    #[test]
+    fn the_text_width_row_walks_from_max_to_its_least_value_and_back() {
+        let mut s = settings();
+        select(&mut s, Row::TextWidth);
+        assert!(matches!(s.shown(Row::TextWidth), Shown::Stepped(text) if text == "max"));
+        let step = |s: &mut Settings, key| {
+            let OverlayResult::Apply(Action::SetTextWidth(chars)) = press(s, key) else {
+                panic!("{key:?} steps the row");
+            };
+            chars
+        };
+        let mut down = Vec::new();
+        for _ in 0..25 {
+            down.push(step(&mut s, NamedKey::ArrowLeft));
+        }
+        let expected: Vec<Option<u32>> = (8..=26).rev().map(|n| Some(n * 5)).collect();
+        assert_eq!(down[..19], expected[..], "130 down to 40 in 19 presses");
+        assert!(down[19..].iter().all(|chars| *chars == Some(40)));
+        assert!(matches!(s.shown(Row::TextWidth), Shown::Stepped(text) if text == "40"));
+        let mut up = Vec::new();
+        for _ in 0..20 {
+            up.push(step(&mut s, NamedKey::ArrowRight));
+        }
+        assert_eq!(up[17], Some(130));
+        assert_eq!(up[18..], [None, None], "past what the page holds is max");
+        // The page gets narrower while the dialog is open: the steps
+        // count from what it holds now.
+        s.text_width = Some(120);
+        s.column_fits(90.0);
+        assert_eq!(step(&mut s, NamedKey::ArrowLeft), Some(85));
         assert!(
             matches!(press(&mut s, NamedKey::Enter), OverlayResult::Open),
             "a number has nothing to flip"

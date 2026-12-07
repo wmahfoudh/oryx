@@ -464,6 +464,7 @@ pub fn run(
         dot_shown: false,
         open_failed: refused_at_start,
         gutter_measured: None,
+        column_measured: None,
         // A portable copy whose `data` folder refuses a file says at
         // each launch where the settings go.
         notice: folders::get()
@@ -839,7 +840,8 @@ fn row_height(doc: &Document, cfg: &ViewConfig) -> f32 {
 /// can change while a page is set aside: the fonts in the settings
 /// dialog, the direction with `Ctrl+D` in the editor, the justification
 /// with `Ctrl+J` on the help page. The comic's fit does not move while
-/// the page is away, and the room for line numbers is the editor's.
+/// the page is away, and the room for line numbers and the cap on the
+/// text column are the editor's.
 fn same_layout(a: &ViewConfig, b: &ViewConfig) -> bool {
     a.body_family == b.body_family
         && a.code_family == b.code_family
@@ -1093,6 +1095,14 @@ fn justify_pref(config: &Config, doc: &Document) -> bool {
         } else {
             config.justify_markdown
         }
+}
+
+/// Whether the "Text width" setting caps the text column: in the
+/// editor, on a markdown file and on a text file. A code file keeps the
+/// page's width, where a cap would wrap its lines, and so does a page
+/// that is read.
+fn column_capped(editing: bool, markdown: bool, text_file: bool) -> bool {
+    editing && (markdown || text_file)
 }
 
 /// The comic display ladder, ordered by magnification: page width,
@@ -1988,6 +1998,9 @@ struct App {
     /// it was measured for: the face, the size and the digits. The
     /// measure shapes text, so a frame repeats it only on a change.
     gutter_measured: Option<((String, u32, usize), f32)>,
+    /// The width of a character of the editor's column, with the face
+    /// and the size it was measured for (`column_char`).
+    column_measured: Option<((String, u32), f32)>,
 }
 
 /// A finished count: the number of the count that asked, and the
@@ -3704,6 +3717,79 @@ impl App {
             self.layout = None;
             self.band = None;
         }
+    }
+
+    /// The width of a character of the editor's column
+    /// (`layout::average_char`), in the face and at the size the lines
+    /// of the open file are drawn in. A page that is read has the face
+    /// of its editor, the code face. Measured once per face and size.
+    fn column_char(&mut self) -> f32 {
+        let (family, size) = layout::line_face(&self.document, &self.cfg);
+        let measured = self
+            .column_measured
+            .as_ref()
+            .filter(|((face, bits), _)| face == family && *bits == size.to_bits())
+            .map(|(_, width)| *width);
+        match measured {
+            Some(width) => width,
+            None => {
+                let width = layout::average_char(&mut self.fonts, family, size);
+                self.column_measured = Some(((family.to_string(), size.to_bits()), width));
+                width
+            }
+        }
+    }
+
+    /// The whole characters a row of the editor holds at the page's
+    /// width, with no cap: what the "Text width" row counts its steps
+    /// from. A cap of that many characters leaves each row as it is, so
+    /// the part of a character the page has beside them is not counted.
+    /// Zero for a window with no size and for a face that shapes
+    /// nothing, where the row offers `max` alone.
+    fn column_fits(&mut self) -> f32 {
+        let Some(avail) = self.page_width() else {
+            return 0.0;
+        };
+        let character = self.column_char();
+        if character <= 0.0 {
+            return 0.0;
+        }
+        let (_, width) = layout::column_geometry(true, self.cfg.gutter, None, avail);
+        (width / character).floor()
+    }
+
+    /// Keeps the layout's cap on the text column in step with the
+    /// "Text width" setting, the editor, the kind of the file, the face
+    /// and the zoom: the setting's characters as pixels, where the cap
+    /// applies (`column_capped`). The layout is restarted only when the
+    /// cap moves the text of a file of lines, and the view keeps its
+    /// place as it does at a new width of the window. Called in each
+    /// frame before a pass starts, and `layout_begin` alone reads the
+    /// cap: a pass has the cap of the frame that starts it.
+    fn sync_column(&mut self, avail: f32) {
+        // With the setting at `max`, nothing is asked of the file.
+        let editing = self.mode == edit::Mode::Edit;
+        let wanted = match self.config.text_width {
+            Some(chars)
+                if column_capped(editing, self.markdown_source(), self.document.plain_file) =>
+            {
+                let character = self.column_char();
+                (character > 0.0).then_some(chars as f32 * character + layout::COLUMN_SLACK)
+            }
+            _ => None,
+        };
+        if wanted == self.cfg.column {
+            return;
+        }
+        let lines = paint::gutter::numbered(&self.document);
+        let gutter = self.cfg.gutter;
+        let geometry = |cap| layout::column_geometry(lines, gutter, cap, avail);
+        if geometry(wanted) != geometry(self.cfg.column) {
+            self.keep_view();
+            self.layout = None;
+            self.band = None;
+        }
+        self.cfg.column = wanted;
     }
 
     /// An edit schedules its count itself. Two edits inside one frame
@@ -7618,6 +7704,7 @@ impl App {
         if self.overlay.is_some() {
             self.overlay_result(OverlayResult::Close);
         } else {
+            let fits = self.column_fits();
             self.overlay = Some(Box::new(Settings::new(
                 self.fonts.families(),
                 settings::Values {
@@ -7631,6 +7718,8 @@ impl App {
                     input_method: self.config.input_method,
                     save_on_focus_loss: self.config.save_on_focus_loss,
                     save_after_pause: self.config.save_after_pause,
+                    text_width: self.config.text_width,
+                    fits,
                 },
             )));
             self.request_redraw();
@@ -8843,6 +8932,10 @@ impl App {
         // moment.
         self.cfg.direction = stash.cfg.direction;
         self.cfg.justify = justify_pref(&self.config, &self.document);
+        // The cap its layout was made with: the next frame weighs it
+        // against the setting of the moment (`sync_column`), and lays
+        // nothing out again when the two agree.
+        self.cfg.column = stash.cfg.column;
         // A view that the help page still kept is not this document's.
         self.view.kept_view = None;
         self.layout = stash.layout;
@@ -9232,6 +9325,11 @@ impl App {
             }
             OverlayResult::Apply(Action::SetInputMethod(on)) => {
                 self.config.input_method = on;
+                self.view_dirty = true;
+            }
+            OverlayResult::Apply(Action::SetTextWidth(chars)) => {
+                // The next frame gives the column its cap (`sync_column`).
+                self.config.text_width = chars;
                 self.view_dirty = true;
             }
             OverlayResult::Apply(Action::SetSaveAfterPause(seconds)) => {
@@ -9908,6 +10006,10 @@ impl App {
         let (top_px, view_px, bar_px) = (rows.margin, rows.view, rows.bar);
         let above_px = rows.above_bar();
         self.sync_gutter(avail);
+        self.sync_column(avail);
+        // What the page's width holds, for a dialog whose choices count
+        // from it.
+        let column_fits = self.overlay.is_some().then(|| self.column_fits());
         self.sync_comic_viewport(view_px as f32);
         let budget = if self.start_pass(avail) {
             OPEN_SLICE
@@ -10606,6 +10708,9 @@ impl App {
             }
         }
         if let Some(overlay) = self.overlay.as_mut() {
+            if let Some(chars) = column_fits {
+                overlay.column_fits(chars);
+            }
             let fits = self
                 .overlay_canvas
                 .as_ref()
@@ -13066,6 +13171,23 @@ mod tests {
     /// The wheel and a swipe: an open dialog takes them wherever they
     /// are, the status bar takes none, even over the sidebar's column,
     /// then the sidebar or the page.
+    #[test]
+    fn the_text_width_caps_the_editor_of_a_markdown_file_and_of_a_text_file() {
+        // Editing, a markdown file, a text file.
+        assert!(super::column_capped(true, true, false));
+        assert!(super::column_capped(true, false, true));
+        assert!(
+            !super::column_capped(true, false, false),
+            "a code file keeps the page's width in the editor"
+        );
+        for (markdown, text_file) in [(true, false), (false, true), (false, false)] {
+            assert!(
+                !super::column_capped(false, markdown, text_file),
+                "a page that is read keeps its width"
+            );
+        }
+    }
+
     #[test]
     fn the_status_bar_takes_no_wheel_and_no_swipe() {
         use super::{pan_target, PanTarget};

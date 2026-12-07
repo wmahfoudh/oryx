@@ -50,6 +50,12 @@ pub struct ViewConfig {
     /// nothing moves; a wider need steps the lines right by the
     /// difference. A rendered page ignores it.
     pub gutter: f32,
+    /// The widest the text of a file of lines may be, in pixels, None
+    /// for the page's own width: the editor's "Text width", which the
+    /// app sets in the editor of a markdown file and of a text file.
+    /// A cap narrower than the text centers it (`column_geometry`). A
+    /// rendered page ignores it.
+    pub column: Option<f32>,
 }
 
 impl Default for ViewConfig {
@@ -65,6 +71,7 @@ impl Default for ViewConfig {
             direction: DirectionMode::Auto,
             print: false,
             gutter: 0.0,
+            column: None,
         }
     }
 }
@@ -2361,22 +2368,39 @@ pub fn layout(
     out
 }
 
+/// The left margin and the width of the text on a page
+/// `viewport_width` wide. `lines` says the page is a file of lines. Such
+/// a file keeps room for its line numbers on the left (`gutter`): the
+/// margin itself while the digits fit it, more when they do not. A
+/// `cap` narrower than its text centers the text: each margin takes
+/// half of what the cap leaves. A rendered page has neither.
+pub fn column_geometry(
+    lines: bool,
+    gutter: f32,
+    cap: Option<f32>,
+    viewport_width: f32,
+) -> (f32, f32) {
+    let right = metrics::MARGIN_RATIO * viewport_width;
+    let margin = if lines { right.max(gutter) } else { right };
+    let width = (viewport_width - margin - right).max(50.0);
+    match cap.filter(|_| lines) {
+        Some(cap) if cap < width => {
+            let cap = cap.max(50.0);
+            (margin + (width - cap) / 2.0, cap)
+        }
+        _ => (margin, width),
+    }
+}
+
 /// Starts a pass: derives the geometry and the block order.
 pub fn layout_begin(
     doc: &Document,
     cfg: &ViewConfig,
     viewport_width: f32,
 ) -> (LayoutDoc, LayoutPass) {
-    let right = metrics::MARGIN_RATIO * viewport_width;
-    // A file of lines keeps room for its line numbers on the left: the
-    // margin itself while the digits fit it, more when they do not.
-    let margin = if doc.code_file || doc.plain_file {
-        right.max(cfg.gutter)
-    } else {
-        right
-    };
+    let lines = doc.code_file || doc.plain_file;
+    let (margin, content_width) = column_geometry(lines, cfg.gutter, cfg.column, viewport_width);
     let vertical_margin = metrics::VERTICAL_MARGIN_EM * cfg.body_size * cfg.zoom;
-    let content_width = (viewport_width - margin - right).max(50.0);
 
     // Footnote definitions collect at the document end under a rule,
     // wherever the source declared them. Model indices stay untouched so
@@ -10155,5 +10179,172 @@ mod tests {
             let off = runs_drawn_off(&mut fonts.borrow_mut(), &text, width);
             prop_assert!(off.is_empty(), "{width} wide, {text:?}: {off:?}");
         });
+    }
+
+    /// The left margin and the width of the text as `layout_begin`
+    /// computed them before the cap: what `column_geometry` answers
+    /// where no cap applies.
+    fn margins_with_no_cap(lines: bool, gutter: f32, viewport_width: f32) -> (f32, f32) {
+        let right = metrics::MARGIN_RATIO * viewport_width;
+        let margin = if lines { right.max(gutter) } else { right };
+        (margin, (viewport_width - margin - right).max(50.0))
+    }
+
+    #[test]
+    fn with_no_cap_the_margins_are_those_of_before_to_the_bit() {
+        let bits = |(margin, width): (f32, f32)| (margin.to_bits(), width.to_bits());
+        let widths = (0..=4000).map(|w| w as f32).chain([333.3, 1037.5, 7680.0]);
+        for viewport in widths {
+            for gutter in [0.0, 12.5, 60.0, 83.0, 400.0] {
+                for lines in [false, true] {
+                    let before = margins_with_no_cap(lines, gutter, viewport);
+                    let at = format!("{viewport} wide, a room of {gutter}, lines {lines}");
+                    assert_eq!(
+                        bits(column_geometry(lines, gutter, None, viewport)),
+                        bits(before),
+                        "{at}"
+                    );
+                    // A cap that the text already fits changes nothing.
+                    for cap in [before.1, before.1 + 0.5, 1e9] {
+                        assert_eq!(
+                            bits(column_geometry(lines, gutter, Some(cap), viewport)),
+                            bits(before),
+                            "{at}, a cap of {cap}"
+                        );
+                    }
+                    if !lines {
+                        assert_eq!(
+                            bits(column_geometry(false, gutter, Some(60.0), viewport)),
+                            bits(before),
+                            "{at}: a rendered page has no cap"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_cap_narrower_than_the_text_centers_it() {
+        // A page 1000 wide has margins of 80 and a text of 840.
+        assert_eq!(
+            column_geometry(true, 0.0, Some(600.0), 1000.0),
+            (200.0, 600.0)
+        );
+        // Line numbers that need 120: the text is 800, and each side
+        // takes half of the 200 the cap leaves.
+        assert_eq!(
+            column_geometry(true, 120.0, Some(600.0), 1000.0),
+            (220.0, 600.0)
+        );
+        // The text is never under the 50 pixels of a page with no cap.
+        assert_eq!(
+            column_geometry(true, 0.0, Some(10.0), 1000.0),
+            (475.0, 50.0)
+        );
+    }
+
+    /// The rows each line of a file of lines takes, from the tops of the
+    /// lines: the last line is left out, having no line under it.
+    fn rows_of_lines(lay: &LayoutDoc, lines: usize) -> Vec<usize> {
+        let seats: Vec<LineSeat> = (0..lines)
+            .map(|line| lay.code_line_seat(0, line).unwrap())
+            .collect();
+        seats
+            .windows(2)
+            .map(|pair| {
+                (crate::layout::length_f32(pair[1].y - pair[0].y) / pair[0].height).round() as usize
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_column_of_n_characters_holds_n_characters_on_a_row() {
+        let mut fonts = FontStore::new();
+        let mut media = MediaCache::new(PathBuf::from("."));
+        let theme = Theme::default();
+        let faces = [
+            (Some("md"), false, "x"),
+            (None, true, "x"),
+            (Some("md"), false, "W"),
+        ];
+        for (size, zoom) in [
+            (20.0, 1.0),
+            (17.0, 1.25),
+            (17.0, 1.1),
+            (13.0, 0.9),
+            (20.0, 2.3),
+        ] {
+            for chars in [40_usize, 70, 85, 120] {
+                for (language, plain, letter) in faces {
+                    let text = format!(
+                        "{}\n{}\n{}\nend\n",
+                        letter.repeat(chars),
+                        letter.repeat(chars + 1),
+                        "word ".repeat(chars),
+                    );
+                    let doc = if plain {
+                        load::text_document(&text)
+                    } else {
+                        load::code_document(language, &text)
+                    };
+                    let mut cfg = ViewConfig {
+                        body_family: CODE_FAMILY.to_string(),
+                        body_size: size,
+                        code_size: size,
+                        zoom,
+                        ..ViewConfig::default()
+                    };
+                    let (face, face_size) = line_face(&doc, &cfg);
+                    let character = crate::layout::average_char(&mut fonts, face, face_size);
+                    let cap = chars as f32 * character + crate::layout::COLUMN_SLACK;
+                    cfg.column = Some(cap);
+                    let viewport = 6000.0;
+                    let lay = layout(&doc, &theme, &mut fonts, &mut media, &cfg, viewport);
+                    let at = format!("{chars} characters at {size} and {zoom}, {letter}");
+                    assert_eq!(
+                        rows_of_lines(&lay, 4)[..2],
+                        [1, 2],
+                        "{at}: a line of the column's width is one row, a character more is two"
+                    );
+                    // Five characters a word: the words of a row hold
+                    // the column's count at most.
+                    let widest = lay
+                        .runs
+                        .iter()
+                        .map(|run| run.x + run.width)
+                        .fold(0.0, f32::max);
+                    let left = lay.code_line_seat(0, 0).unwrap().x;
+                    assert!(widest <= left + cap, "{at}: a row ends at {widest}");
+                    assert!(
+                        (viewport - left - cap - left).abs() < 0.01,
+                        "{at}: the text starts at {left}, as far from the left as it ends from the right"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_rendered_page_keeps_its_width_whatever_the_cap() {
+        let doc = markdown::parse("# Title\n\nSome text of a page.\n\n```rust\nlet a = 1;\n```\n");
+        let mut fonts = FontStore::new();
+        let mut media = MediaCache::new(PathBuf::from("."));
+        let theme = Theme::default();
+        let without = layout(
+            &doc,
+            &theme,
+            &mut fonts,
+            &mut media,
+            &ViewConfig::default(),
+            1000.0,
+        );
+        let cfg = ViewConfig {
+            column: Some(300.0),
+            ..ViewConfig::default()
+        };
+        let with = layout(&doc, &theme, &mut fonts, &mut media, &cfg, 1000.0);
+        assert_eq!(without.runs, with.runs);
+        assert_eq!(without.rects, with.rects);
     }
 }

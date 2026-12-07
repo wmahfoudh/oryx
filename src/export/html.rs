@@ -827,6 +827,7 @@ impl Pictures for PagePictures<'_> {
         let cfg = ViewConfig {
             zoom: MATH_SCALE,
             gutter: 0.0,
+            column: None,
             print: true,
             ..self.cfg.clone()
         };

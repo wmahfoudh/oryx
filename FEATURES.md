@@ -182,6 +182,14 @@ Code and text files are edited directly on the page. A markdown file shows its s
 
 An empty file opens directly in the editor. Books cannot be edited, and neither can a file whose text could not be read cleanly, because Oryx could not write it back as it was. A notice in the corner says so.
 
+### Text width
+
+On a wide screen, the lines of the editor are long. With `Text width`, in the Editor tab of the settings (`Ctrl+,`), you choose the most characters on a line: `max`, the width of the page, or a number from 40 up, in steps of 5. The text is then a centered column, with the line numbers beside it.
+
+`Text width` applies to markdown and text files while you edit them. The page you read and code files are unaffected.
+
+A text file is shown in the body font, where the letters have different widths. The number is then an average: a line has about that many letters of English text.
+
 ### Writing
 
 The usual keys work: typing, selecting, `Ctrl+X` and `Ctrl+V`, `Ctrl+Z` to undo, `Ctrl+Shift+Z` or `Ctrl+Y` to redo. Typing stays instant in a file of several megabytes.

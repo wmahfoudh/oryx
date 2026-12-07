@@ -13,7 +13,9 @@ use serde::{Deserialize, Serialize};
 use crate::export::ExportSettings;
 use crate::platform::{folders, save};
 use crate::style::fonts::{BODY_FAMILY, CODE_FAMILY};
-use crate::ui::settings::{whole_percent, SIZE_MAX, SIZE_MIN, UI_SCALE_MAX, UI_SCALE_MIN};
+use crate::ui::settings::{
+    whole_percent, SIZE_MAX, SIZE_MIN, UI_SCALE_MAX, UI_SCALE_MIN, WIDTH_MIN, WIDTH_MOST,
+};
 use crate::ui::sidebar::{MAX_WIDTH, MIN_WIDTH};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -73,6 +75,14 @@ pub struct Config {
     /// the text fields, to type Chinese, Japanese or Korean; off by
     /// default. An on/off row in the settings dialog.
     pub input_method: bool,
+    /// The most characters a line of the editor shows on a markdown
+    /// file and on a text file: the text column is capped at that
+    /// width and centered. None, the default, is the page's width, and
+    /// the file then has no key. A row in the settings dialog offers
+    /// the multiples of 5 from 40 up; a value written by hand is
+    /// honored as it stands, from 40 to 1000, and 0 is no cap.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_width: Option<u32>,
     /// Where the welcome page's tips stand in their rotation: the index
     /// of the next tip to show. Advances each time the page shows one,
     /// at a launch with no file or on the link under the tip.
@@ -143,6 +153,7 @@ impl Default for Config {
             save_on_focus_loss: false,
             save_after_pause: 0,
             input_method: false,
+            text_width: None,
             tip: 0,
             export: None,
             window: None,
@@ -409,6 +420,10 @@ impl Config {
             UI_SCALE_MAX,
         ));
         self.save_after_pause = self.save_after_pause.min(crate::edit::autosave::PAUSE_MAX);
+        self.text_width = self
+            .text_width
+            .filter(|&chars| chars > 0)
+            .map(|chars| chars.clamp(WIDTH_MIN, WIDTH_MOST));
         self.sidebar_width = held(
             self.sidebar_width,
             defaults.sidebar_width,
@@ -792,6 +807,7 @@ mod tests {
             save_on_focus_loss: true,
             save_after_pause: 5,
             input_method: true,
+            text_width: Some(70),
             tip: 7,
             export: None,
             window: None,
@@ -1188,6 +1204,61 @@ mod tests {
         let loaded = load_from(&path);
         std::fs::remove_file(&path).unwrap();
         assert_eq!(loaded.save_after_pause, 7, "kept as written");
+    }
+
+    #[test]
+    fn the_text_width_has_no_key_until_it_is_set() {
+        assert_eq!(Config::default().text_width, None);
+        let path = temp_path("no-text-width.toml");
+        std::fs::write(&path, "theme = \"nord\"\n").unwrap();
+        let mut config = load_from(&path);
+        assert_eq!(config.text_width, None);
+        save_to(&path, &config);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("text_width"), "{text}");
+        config.text_width = Some(70);
+        save_to(&path, &config);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("text_width = 70"), "{text}");
+        assert_eq!(load_from(&path).text_width, Some(70));
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn a_text_width_back_at_max_leaves_the_file() {
+        let path = temp_path("text-width-max.toml");
+        let mut config = Config {
+            text_width: Some(85),
+            ..Config::default()
+        };
+        let seen = save_changes(&path, &config, &toml::Table::new());
+        assert!(std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("text_width = 85"));
+        config.text_width = None;
+        save_changes(&path, &config, &seen);
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let _ = std::fs::remove_file(path.with_extension("lock"));
+        assert!(!text.contains("text_width"), "{text}");
+    }
+
+    #[test]
+    fn a_hand_edited_text_width_is_held_to_its_range() {
+        for (written, read) in [
+            ("72", Some(72)),
+            ("40", Some(40)),
+            ("12", Some(40)),
+            ("0", None),
+            ("1000", Some(1000)),
+            ("250000", Some(1000)),
+        ] {
+            let path = temp_path("odd-text-width.toml");
+            std::fs::write(&path, format!("text_width = {written}\n")).unwrap();
+            let loaded = load_from(&path);
+            std::fs::remove_file(&path).unwrap();
+            assert_eq!(loaded.text_width, read, "text_width = {written}");
+        }
     }
 
     #[test]
