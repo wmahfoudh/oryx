@@ -1,16 +1,16 @@
-//! The busy dot: a small round mark in the page's bottom right corner
-//! while Oryx works in the background, and nothing when it is idle.
-//! This module says when it shows. `ui::wordcount` draws it, since the
-//! corner is the word count's.
+//! The busy sign: a small ring, open at the top, in the page's bottom
+//! right corner while Oryx works in the background, and nothing when
+//! it is idle. This module says when it shows. `ui::wordcount` draws
+//! it in the corner, and the status bar at its right end.
 
 use std::time::{Duration, Instant};
 
-/// How long work must have lasted before the dot shows, so that a key
+/// How long work must have lasted before the sign shows, so that a key
 /// in a small file does not flash it.
 pub const DELAY: Duration = Duration::from_millis(300);
 
-/// How long a dot that went on stays, so that work which ends right
-/// after the delay shows a dot the eye can read, not a flash.
+/// How long a sign that went on stays, so that work which ends right
+/// after the delay shows a sign the eye can read, not a flash.
 pub const LEAST: Duration = Duration::from_millis(300);
 
 /// How often the loop asks again while work runs. The end of the
@@ -39,14 +39,14 @@ impl Work {
     }
 }
 
-/// Since when work has run without a stop, and until when a dot that
+/// Since when work has run without a stop, and until when a sign that
 /// went on stays after its work.
 #[derive(Debug, Default)]
 pub struct Busy {
     since: Option<Instant>,
-    /// The work was read running once its delay had passed: its dot
+    /// The work was read running once its delay had passed: its sign
     /// went on. An end read late, at the delay or after it, leaves
-    /// this unset, and no dot is owed its least time.
+    /// this unset, and no sign is owed its least time.
     lit: bool,
     until: Option<Instant>,
 }
@@ -54,7 +54,7 @@ pub struct Busy {
 impl Busy {
     /// Takes the answer of the moment: work that goes on keeps its
     /// start, and work that stopped forgets it. Work that stops with
-    /// its dot on for less than `LEAST` leaves the dot its time.
+    /// its sign on for less than `LEAST` leaves the sign its time.
     pub fn note(&mut self, working: bool, now: Instant) {
         if self.until.is_some_and(|until| until <= now) {
             self.until = None;
@@ -70,7 +70,7 @@ impl Busy {
         }
     }
 
-    /// Whether the dot shows at `now`.
+    /// Whether the sign shows at `now`.
     pub fn shows(&self, now: Instant) -> bool {
         self.since
             .is_some_and(|since| now.saturating_duration_since(since) >= DELAY)
@@ -78,8 +78,8 @@ impl Busy {
     }
 
     /// The next instant the loop is needed: the end of the delay, then
-    /// the next check, and the end of a dot's least time. None when
-    /// idle with no dot.
+    /// the next check, and the end of a sign's least time. None when
+    /// idle with no sign.
     pub fn wake(&self, now: Instant) -> Option<Instant> {
         let work = self.since.map(|since| {
             let lit = since + DELAY;
@@ -132,7 +132,7 @@ mod tests {
     }
 
     #[test]
-    fn the_dot_shows_once_work_has_lasted_the_delay() {
+    fn the_sign_shows_once_work_has_lasted_the_delay() {
         let start = Instant::now();
         let mut busy = Busy::default();
         assert!(!busy.shows(start));
@@ -146,7 +146,7 @@ mod tests {
     }
 
     #[test]
-    fn work_that_stops_before_the_delay_shows_no_dot() {
+    fn work_that_stops_before_the_delay_shows_no_sign() {
         let start = Instant::now();
         let mut busy = Busy::default();
         busy.note(true, start);
@@ -160,7 +160,7 @@ mod tests {
     }
 
     #[test]
-    fn the_dot_goes_out_when_the_work_ends() {
+    fn the_sign_goes_out_when_the_work_ends() {
         let start = Instant::now();
         let mut busy = Busy::default();
         busy.note(true, start);
@@ -171,13 +171,13 @@ mod tests {
     }
 
     #[test]
-    fn a_dot_that_showed_stays_a_least_time() {
+    fn a_sign_that_showed_stays_a_least_time() {
         let start = Instant::now();
         let mut busy = Busy::default();
         busy.note(true, start);
-        // The loop wakes at the delay, reads the work and lights the dot.
+        // The loop wakes at the delay, reads the work and lights the sign.
         busy.note(true, start + DELAY);
-        // The work ends 100 ms after the dot went on.
+        // The work ends 100 ms after the sign went on.
         let end = start + DELAY + Duration::from_millis(100);
         busy.note(false, end);
         let out = start + DELAY + LEAST;
@@ -187,7 +187,7 @@ mod tests {
         assert_eq!(busy.wake(end), Some(out));
         busy.note(false, out);
         assert_eq!(busy.wake(out), None);
-        // Work that ended before the dot went on leaves nothing.
+        // Work that ended before the sign went on leaves nothing.
         busy.note(true, out);
         busy.note(false, out + Duration::from_millis(100));
         assert!(!busy.shows(out + Duration::from_millis(100)));
@@ -195,10 +195,10 @@ mod tests {
     }
 
     #[test]
-    fn work_whose_end_is_read_late_shows_no_dot() {
+    fn work_whose_end_is_read_late_shows_no_sign() {
         // The coloring can end right after the loop last read it
         // running. The loop then sleeps until the delay, and reads the
-        // end there: the dot never went on, so nothing stays.
+        // end there: the sign never went on, so nothing stays.
         let start = Instant::now();
         let mut busy = Busy::default();
         busy.note(true, start);

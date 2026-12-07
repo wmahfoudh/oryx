@@ -7,7 +7,7 @@
 //! Each fact has a zone with a place and a room of its own, so that a
 //! zone that fills or empties moves no other. From the left: what has
 //! the keys, the mode, modified, the path. From the right: the busy
-//! dot, the count, the caret, the zoom, the forced direction. The path
+//! sign, the count, the caret, the zoom, the forced direction. The path
 //! takes the room between the two groups.
 
 use std::collections::HashMap;
@@ -16,13 +16,13 @@ use crate::doc::count::{self, Counts, Scope};
 use crate::paint::painter::{Drawn, Painter};
 use crate::style::fonts::BODY_FAMILY;
 use crate::style::theme::{Rgba, Theme};
-use crate::ui::icons::{Icon, Icons};
+use crate::ui::icons::{self, Icon, Icons};
 use crate::ui::sidebar;
-use crate::ui::wordcount::{DOT, SIZE};
+use crate::ui::wordcount::{BUSY, SIZE};
 
 /// The bar's height, its hairline included.
 pub const HEIGHT: f32 = 24.0;
-const ICON: f32 = 14.0;
+const ICON: f32 = icons::SIDE;
 /// At each end of the bar.
 const PAD: f32 = 10.0;
 /// Between two zones.
@@ -89,7 +89,7 @@ struct Shown {
     caret: Option<(usize, Option<usize>)>,
     count: Option<String>,
     count_scope: Option<Scope>,
-    dot: bool,
+    busy: bool,
     row: (f32, f32, f32),
     /// The page's color, the quiet text's and the lit icon's.
     colors: [Rgba; 3],
@@ -108,7 +108,7 @@ impl Shown {
             caret: facts.caret,
             count: facts.count.map(str::to_string),
             count_scope: facts.count_scope,
-            dot: facts.dot,
+            busy: facts.busy,
             row,
             colors,
             scale,
@@ -126,7 +126,7 @@ impl Shown {
             && self.caret == facts.caret
             && self.count.as_deref() == facts.count
             && self.count_scope == facts.count_scope
-            && self.dot == facts.dot
+            && self.busy == facts.busy
             && self.row == row
             && self.colors == colors
             && self.scale == scale
@@ -134,6 +134,12 @@ impl Shown {
 }
 
 impl Kept {
+    /// The icons rendered so far. The busy sign of the corner is one
+    /// of them, drawn with the bar off.
+    pub fn icons(&mut self) -> &mut Icons {
+        &mut self.icons
+    }
+
     /// The width of a text of the bar, measured once per scale.
     fn width(&mut self, painter: &mut Painter, text: &str, scale: f32) -> f32 {
         if self.widths.0 != scale {
@@ -203,7 +209,7 @@ pub struct Facts<'a> {
     /// The kind of count the open file gets, which sizes the count's
     /// room before a count has come. None for a file with no count.
     pub count_scope: Option<Scope>,
-    pub dot: bool,
+    pub busy: bool,
 }
 
 /// The room of each zone of text: the width of its widest usual text,
@@ -228,11 +234,11 @@ pub struct Places {
     pub caret: Option<f32>,
     /// The count's left and its room: the text ends at the room's end.
     pub count: Option<(f32, f32)>,
-    pub dot: f32,
+    pub busy: f32,
 }
 
 /// The zones that leave a bar too narrow for them, in the order they
-/// leave. The two icons at the left and the dot stay. The path is
+/// leave. The two icons at the left and the busy sign stay. The path is
 /// shown wherever the zones that are left leave it 60 px, so it can
 /// come back when a wide zone leaves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -255,11 +261,11 @@ const LEAVING: [Leaves; 5] = [
 /// Places the zones in a bar that starts at `left` and is `width`
 /// wide. A zone keeps its room whether it shows something or not.
 pub fn places(left: f32, width: f32, rooms: Rooms) -> Places {
-    let dot = left + width - PAD - DOT;
+    let busy = left + width - PAD - BUSY;
     let mut gone = 0;
     loop {
         let shown = |zone: Leaves| !LEAVING[..gone].contains(&zone);
-        let mut x = dot;
+        let mut x = busy;
         let mut seat = |room: f32| {
             x -= GAP + room;
             x
@@ -287,7 +293,7 @@ pub fn places(left: f32, width: f32, rooms: Rooms) -> Places {
             zoom,
             caret,
             count: count.map(|x| (x, rooms.count)),
-            dot,
+            busy,
         };
     }
 }
@@ -552,9 +558,10 @@ pub fn draw(
         let own = count_width.unwrap_or(0.0);
         text(painter, x + (room - own).max(0.0), count);
     }
-    if facts.dot {
-        let y = top + (HEIGHT - DOT) / 2.0 + 0.5;
-        painter.fill(places.dot, y, DOT, DOT, DOT / 2.0, lit);
+    if facts.busy {
+        // The ring's square is wider than its room and centered on it.
+        let lead = (side as f32 / scale - BUSY) / 2.0;
+        icon(painter, Icon::Busy, places.busy - lead, lit);
     }
     kept.last = match painter.drawn() {
         Some(drawn) if alone => Some((Shown::of(facts, row, colors, scale), drawn)),
@@ -603,7 +610,7 @@ mod tests {
             caret: Some((12, Some(40))),
             count: Some("9 words"),
             count_scope: Some(Scope::Prose),
-            dot: true,
+            busy: true,
         };
         let mut pixmap = Pixmap::new(900, 60).unwrap();
         let mut painter = Painter::new(&mut pixmap, &mut fonts, None, 1.0);
@@ -662,7 +669,7 @@ mod tests {
             caret: None,
             count: None,
             count_scope: None,
-            dot: false,
+            busy: false,
         };
         for scale in [
             1.0_f32,
@@ -708,6 +715,93 @@ mod tests {
         }
     }
 
+    /// Where the ink of a ring is along the row and the column through
+    /// `(cx, cy)`, in a square of `reach` pixels around it: the first
+    /// and the last inked pixel of the row, whether the middle is
+    /// inked, whether anything is inked straight above the middle, and
+    /// whether anything is straight under it.
+    fn ring_ink(
+        pixmap: &tiny_skia::Pixmap,
+        paper: Rgba,
+        (cx, cy): (i32, i32),
+        reach: i32,
+    ) -> (i32, i32, bool, bool, bool) {
+        let inked = |x: i32, y: i32| {
+            let pixel = pixmap.pixel(x as u32, y as u32).unwrap();
+            (pixel.red(), pixel.green(), pixel.blue()) != (paper.r, paper.g, paper.b)
+        };
+        let row: Vec<i32> = (cx - reach..=cx + reach)
+            .filter(|x| inked(*x, cy))
+            .collect();
+        let first = row.first().copied().unwrap_or(cx);
+        let last = row.last().copied().unwrap_or(cx);
+        let above = (cy - reach..cy).any(|y| inked(cx, y));
+        let under = (cy + 1..=cy + reach).any(|y| inked(cx, y));
+        (first, last, inked(cx, cy), above, under)
+    }
+
+    /// The busy sign is a ring open at the top, centered on its room:
+    /// the middle of the room is the bar's own color, the ring is as
+    /// far to the left of the middle as to its right, and it is about
+    /// 9 px wide at a scale of 1.
+    #[test]
+    fn the_busy_sign_is_an_open_ring_centered_on_its_room() {
+        use crate::style::fonts::FontStore;
+        use tiny_skia::Pixmap;
+        let mut fonts = FontStore::new();
+        let theme = Theme::default_dark();
+        let paper = Rgba {
+            r: 250,
+            g: 250,
+            b: 250,
+            a: 255,
+        };
+        let facts = Facts {
+            active: Active::Document,
+            editing: false,
+            modified: false,
+            path: "",
+            direction: None,
+            zoom: None,
+            caret: None,
+            count: None,
+            count_scope: None,
+            busy: true,
+        };
+        for scale in [1.0_f32, 1.25, 1.3125, 2.0] {
+            let (w, h) = ((300.0 * scale) as u32, (40.0 * scale) as u32);
+            let mut pixmap = Pixmap::new(w, h).unwrap();
+            let mut painter = Painter::new(&mut pixmap, &mut fonts, None, scale);
+            let row = (0.0, 8.0, 300.0);
+            draw(
+                &mut painter,
+                &theme,
+                &mut Kept::default(),
+                &facts,
+                row,
+                paper,
+                scale,
+            );
+            drop(painter);
+            let room = places(0.0, 300.0, ROOMS).busy;
+            let cx = ((room + BUSY / 2.0) * scale).floor() as i32;
+            let cy = ((8.0 + HEIGHT / 2.0 + 0.5) * scale).floor() as i32;
+            let reach = (ICON * scale / 2.0).ceil() as i32;
+            let (first, last, middle, above, under) = ring_ink(&pixmap, paper, (cx, cy), reach);
+            assert!(!middle, "at {scale}: the middle of the ring is empty");
+            assert!(!above, "at {scale}: the ring is open at the top");
+            assert!(under, "at {scale}: the ring is closed at the bottom");
+            assert!(
+                first < cx && cx < last,
+                "at {scale}: ink on both sides, {first} and {last}"
+            );
+            let off = (cx - first) - (last - cx);
+            assert!(off.abs() <= 1, "at {scale}: {first}, {cx}, {last}");
+            let wide = (last - first + 1) as f32 / scale;
+            assert!((8.0..=10.5).contains(&wide), "at {scale}: {wide} px wide");
+        }
+    }
+
     #[test]
     fn the_zones_stand_in_their_order_and_do_not_touch() {
         let p = places(200.0, 1000.0, ROOMS);
@@ -722,12 +816,12 @@ mod tests {
             p.zoom.unwrap(),
             p.caret.unwrap(),
             count,
-            p.dot,
+            p.busy,
         ];
         assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{order:?}");
         assert_eq!(p.active, 200.0 + PAD, "from the bar's left");
-        assert_eq!(p.dot + DOT, 1200.0 - PAD, "to its right");
-        assert_eq!(count + count_room + GAP, p.dot);
+        assert_eq!(p.busy + BUSY, 1200.0 - PAD, "to its right");
+        assert_eq!(count + count_room + GAP, p.busy);
         assert_eq!(p.caret.unwrap() + ROOMS.caret + GAP, count);
         assert_eq!(p.zoom.unwrap() + ROOMS.zoom + GAP, p.caret.unwrap());
         assert_eq!(p.direction.unwrap() + ICON + GAP, p.zoom.unwrap());
@@ -736,7 +830,7 @@ mod tests {
     }
 
     /// A file with no count has no room for one, and the zones at its
-    /// left stand nearer the dot.
+    /// left stand nearer the busy sign.
     #[test]
     fn a_file_with_no_count_gives_its_room_to_the_path() {
         let with = places(0.0, 1000.0, ROOMS);
@@ -749,14 +843,14 @@ mod tests {
             },
         );
         assert!(without.count.is_none());
-        assert_eq!(without.caret.unwrap() + ROOMS.caret + GAP, without.dot);
+        assert_eq!(without.caret.unwrap() + ROOMS.caret + GAP, without.busy);
         let room = |p: Places| p.path.unwrap().1;
         assert_eq!(room(without), room(with) + ROOMS.count + GAP);
     }
 
     /// As the bar narrows, the count leaves first, then the zoom, the
     /// direction, the caret and modified. The two icons at the left
-    /// and the dot stay. The path has 60 px or is not shown, and it is
+    /// and the busy sign stay. The path has 60 px or is not shown, and it is
     /// back once the count has left.
     #[test]
     fn a_narrow_bar_loses_its_zones_in_their_order() {
@@ -800,7 +894,7 @@ mod tests {
     /// While a zone is shown, no two zones overlap, at any width.
     #[test]
     fn no_two_zones_overlap_at_any_width() {
-        let least = PAD + ICON + GAP + ICON + GAP + GAP + DOT + PAD;
+        let least = PAD + ICON + GAP + ICON + GAP + GAP + BUSY + PAD;
         let mut width = 2000.0;
         while width >= least {
             let p = places(0.0, width, ROOMS);
@@ -811,7 +905,7 @@ mod tests {
             spans.extend(p.zoom.map(|x| (x, ROOMS.zoom)));
             spans.extend(p.caret.map(|x| (x, ROOMS.caret)));
             spans.extend(p.count);
-            spans.push((p.dot, DOT));
+            spans.push((p.busy, BUSY));
             for pair in spans.windows(2) {
                 let ((a, room), (b, _)) = (pair[0], pair[1]);
                 assert!(a + room <= b, "at {width}: {spans:?}");
@@ -1000,7 +1094,7 @@ mod tests {
                 )),
                 count: COUNTS[self.count],
                 count_scope: (self.count != 0 || self.bits & 64 != 0).then_some(Scope::Prose),
-                dot: self.bits & 128 != 0,
+                busy: self.bits & 128 != 0,
             }
         }
     }

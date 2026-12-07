@@ -146,9 +146,9 @@ The status bar is a row at the bottom of the window. It shows:
 
 The count reads the text as the page shows it, without the markdown marks. For a code file, it shows the lines and characters. A book or a comic has no count.
 
-### Busy dot
+### Busy ring
 
-While Oryx is busy with the open file, a small dot shows in the bottom right corner, at the right end of the status bar when it is on. Oryx is busy while it reads, measures or colors a big file, counts its words or exports it to PDF. You can read and type meanwhile. The dot goes out when the work is done.
+While Oryx is busy with the open file, a small ring shows in the bottom right corner, at the right end of the status bar when it is on. Oryx is busy while it reads, measures or colors a big file, counts its words or exports it to PDF. You can read and type meanwhile. The ring goes out when the work is done.
 
 ### Zoom, display scale and touch
 

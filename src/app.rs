@@ -461,7 +461,7 @@ pub fn run(
         count_asked: 0,
         count_live: Arc::new(()),
         busy: Busy::default(),
-        dot_shown: false,
+        busy_shown: false,
         open_failed: refused_at_start,
         gutter_measured: None,
         column_measured: None,
@@ -2004,11 +2004,11 @@ struct App {
     /// Each count that is out holds a clone, and lets it go when its
     /// figures are ready: more than one owner means a count runs.
     count_live: Arc<()>,
-    /// Since when work has run in the background, for the corner's dot.
+    /// Since when work has run in the background, for the busy sign.
     busy: Busy,
-    /// Whether the dot showed at the last frame, or at the last frame
+    /// Whether the busy sign showed at the last frame, or at the last frame
     /// asked for it: a frame is asked once when the answer changes.
-    dot_shown: bool,
+    busy_shown: bool,
     /// The page shows an open error's message, not the file's text.
     open_failed: bool,
     /// The room the line numbers were last measured to need, with what
@@ -2198,7 +2198,7 @@ impl App {
     }
 
     /// What the status bar shows, but for the path, the count and the
-    /// dot, which the frame hands over.
+    /// sign, which the frame hands over.
     fn bar_facts(&self) -> statusbar::Facts<'static> {
         let active = if self.sidebar.is_none() {
             statusbar::Active::Alone
@@ -2233,7 +2233,7 @@ impl App {
             caret: self.caret_place(),
             count: None,
             count_scope,
-            dot: false,
+            busy: false,
         }
     }
 
@@ -3893,7 +3893,7 @@ impl App {
             });
     }
 
-    /// The work that runs in the background, for the corner's dot.
+    /// The work that runs in the background, for the busy sign.
     fn work(&self) -> busy::Work {
         busy::Work {
             parse: self.parse_pending,
@@ -3901,7 +3901,7 @@ impl App {
             // A key cancels the sweep and the loop's next turn starts
             // it again: the coloring it owes is work between the two.
             // This holds while `REHIGHLIGHT_REST` is shorter than the
-            // dot's delay: a longer rest would light the dot after a
+            // sign's delay: a longer rest would light the sign after a
             // key in a small file, with nothing running.
             coloring: self.highlighter.is_running() || self.rehighlight_at.is_some(),
             count: Arc::strong_count(&self.count_live) > 1,
@@ -10279,13 +10279,13 @@ impl App {
         // Read before the frame borrows the graphics: the outline's end
         // of the page waits for a layout still pending.
         let pending = self.layout_pending();
-        // The corner's dot, read here for the same reason, after the
-        // frame's slice: a pass that ended in this frame shows no dot.
+        // The busy sign, read here for the same reason, after the
+        // frame's slice: a pass that ended in this frame shows no sign.
         let working = self.work().any();
         let now = Instant::now();
         self.busy.note(working, now);
-        let dot = self.busy.shows(now);
-        self.dot_shown = dot;
+        let busy = self.busy.shows(now);
+        self.busy_shown = busy;
         let bar_facts = (bar_px > 0).then(|| self.bar_facts());
         let bar_path = self
             .path
@@ -10585,13 +10585,13 @@ impl App {
             }
         }
         // The status bar, across the window. With the bar off the busy
-        // dot alone is in the corner, where a notice takes its place
+        // sign alone is in the corner, where a notice takes its place
         // for its two seconds.
         let noticed = self
             .notice
             .as_ref()
             .is_some_and(|notice| notice.alpha(Instant::now()).is_some());
-        if bar_facts.is_some() || (!noticed && dot) {
+        if bar_facts.is_some() || (!noticed && busy) {
             let fits = self
                 .notice_canvas
                 .as_ref()
@@ -10607,7 +10607,7 @@ impl App {
                         let facts = statusbar::Facts {
                             path: bar_path.as_deref().unwrap_or(""),
                             count: self.count_line.as_deref(),
-                            dot,
+                            busy,
                             ..facts
                         };
                         let row = (
@@ -10628,9 +10628,11 @@ impl App {
                     None => wordcount::draw(
                         &mut painter,
                         &self.theme,
+                        self.bar.icons(),
                         paint::paper(&self.document, &self.theme),
                         size.width as f32 / self.scale,
                         size.height as f32 / self.scale,
+                        self.scale,
                     ),
                 }
                 painter.composite(&mut buffer, size.width);
@@ -10874,14 +10876,14 @@ impl ApplicationHandler for App {
         self.ask_caret_seam();
         self.step_fling(&mut wake);
         self.step_edge_scroll(&mut wake);
-        // The corner's dot: one frame when its answer changes, and a
+        // The busy sign: one frame when its answer changes, and a
         // wake while work runs, since the end of the coloring sends no
         // sure one.
         let now = Instant::now();
         self.busy.note(self.work().any(), now);
-        let dot = self.busy.shows(now);
-        if dot != self.dot_shown {
-            self.dot_shown = dot;
+        let busy = self.busy.shows(now);
+        if busy != self.busy_shown {
+            self.busy_shown = busy;
             self.request_redraw();
         }
         if let Some(at) = self.busy.wake(now) {

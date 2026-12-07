@@ -8,6 +8,10 @@ use image::RgbaImage;
 
 use crate::style::theme::Rgba;
 
+/// The side of an icon where the window draws one, in logical pixels:
+/// in the status bar, and for the busy sign of the corner.
+pub const SIDE: f32 = 14.0;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Icon {
     /// The sidebar has the keys.
@@ -21,10 +25,12 @@ pub enum Icon {
     Modified,
     DirectionLtr,
     DirectionRtl,
+    /// Oryx works in the background: a ring open at the top.
+    Busy,
 }
 
 impl Icon {
-    pub const ALL: [Icon; 8] = [
+    pub const ALL: [Icon; 9] = [
         Icon::PaneSidebar,
         Icon::PaneDocument,
         Icon::PaneAlone,
@@ -33,6 +39,7 @@ impl Icon {
         Icon::Modified,
         Icon::DirectionLtr,
         Icon::DirectionRtl,
+        Icon::Busy,
     ];
 
     /// The icon's name, its file's.
@@ -46,6 +53,7 @@ impl Icon {
             Icon::Modified => "modified",
             Icon::DirectionLtr => "direction-ltr",
             Icon::DirectionRtl => "direction-rtl",
+            Icon::Busy => "busy",
         }
     }
 
@@ -59,6 +67,7 @@ impl Icon {
             Icon::Modified => include_str!("../../assets/icons/modified.svg"),
             Icon::DirectionLtr => include_str!("../../assets/icons/direction-ltr.svg"),
             Icon::DirectionRtl => include_str!("../../assets/icons/direction-rtl.svg"),
+            Icon::Busy => include_str!("../../assets/icons/busy.svg"),
         }
     }
 }
@@ -74,7 +83,7 @@ pub struct Mask {
 
 /// The masks rendered so far, by icon and by side in pixels. A display
 /// scale or an interface scale that changes asks for another side, and
-/// the older masks stay: eight icons a few hundred bytes each.
+/// the older masks stay: nine icons a few hundred bytes each.
 #[derive(Default)]
 pub struct Icons {
     masks: HashMap<(Icon, u32), Option<Mask>>,

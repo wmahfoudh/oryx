@@ -237,7 +237,7 @@ pub const TIPS: &[Tip] = &[
     Tip {
         kind: TipKind::Note,
         area: Area::Files,
-        text: r#"When Oryx is busy, a small dot shows in the bottom right corner. You can read and type meanwhile, and the dot goes out when the work is done."#,
+        text: r#"When Oryx is busy, a small ring shows in the bottom right corner. You can read and type meanwhile, and the ring goes out when the work is done."#,
     },
     Tip {
         kind: TipKind::Tip,
@@ -881,6 +881,7 @@ const BAR_LEGEND: &[(Icon, &str, &str)] = &[
         "Direction:",
         "right to left, set with `Ctrl+D`",
     ),
+    (Icon::Busy, "Busy:", "Oryx is working on the open file"),
 ];
 
 /// The legend as markdown: a line that names it, then its bullets.
