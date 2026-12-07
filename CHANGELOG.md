@@ -12,6 +12,7 @@
 #### Editor
 
 - A key in the editor now costs 8 to 14 ms of work at the pace of fast typing. Before, it cost 28 to 37 ms. Oryx now paints only the line you typed in, where it painted five screens.
+- With the sidebar open, a key now costs 0.2 to 0.4 ms more than with it closed. Before, it cost 1.9 ms more.
 
 #### Search
 
@@ -21,11 +22,16 @@
 #### Status bar
 
 - You can now turn on a status bar in the settings (`Ctrl+,`). It is a row at the bottom of the window with the path of the file, the line and the column of the caret, the zoom, and the words, characters, lines and reading time. Icons show what has the keys, the mode, unsaved changes and the direction you set. Before, the settings had a word count alone, in the bottom right corner.
+- The `F1` page lists the icons of the status bar and what each one means.
 
 #### Settings
 
 - The settings dialog (`Ctrl+,`) now has tabs. `Tab` goes to the next tab and `Shift+Tab` to the previous one. Before, it was one list of ten rows.
 - A line under the rows now says what the selected row applies to. For `Body size` it says "markdown pages, books and text files". Before, nothing said that the body size does not apply to a code file.
+
+#### Display
+
+- The page now has a small margin at the top and at the bottom of the window. Before, the first or the last line of text could look cut by the edge of the window or by the status bar. A comic has no margin.
 
 ### Fixes
 
@@ -53,6 +59,14 @@
 #### Dialogs
 
 - Oryx no longer crashes when a dialog is open in a very small window, under 80 px wide or under 36 px high. Before, it crashed as the dialog opened.
+
+#### Sidebar
+
+- A click in the small gap above or under the list of the sidebar now does nothing. Before, it opened the file of a row hidden there.
+
+#### Settings
+
+- When you step the interface scale or the zoom up and back down, the value now comes back exactly. Before, it ended a hair off, and a size could be one pixel smaller.
 
 ## v1.4.0
 
