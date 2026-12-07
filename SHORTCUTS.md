@@ -136,6 +136,7 @@ With text selected, typing a bracket, a quote, `*`, `_` or a backtick wraps the 
 | Drag past the top or the bottom of the window | Scroll the page and keep selecting while you hold the button |
 | Click on a task box | Tick or untick it, without entering the editor |
 | Middle click on a file in the sidebar | Open it in a second window |
+| Right click on the page | Copy the selection, when `Copy on right click` is on in the settings |
 | `Ctrl` + mouse wheel | Zoom |
 | Back and forward mouse buttons | Same as `Alt+Left` / `Alt+Right` |
 

@@ -24,12 +24,14 @@
 - You can now turn on a status bar in the settings (`Ctrl+,`). It is a row at the bottom of the window with the path of the file, the line and the column of the caret, the zoom, and the words, characters, lines and reading time. Icons show what has the keys, the mode, unsaved changes and the direction you set. Before, the settings had a word count alone, in the bottom right corner.
 - The `F1` page lists the icons of the status bar and what each one means.
 - The sign that Oryx is busy is now a small diamond, at the right end of the status bar or in the bottom right corner. Before, it was a dot, which the status bar now uses for unsaved changes.
+- The status bar shows the size of the file after its path, such as `12 KB` or `8.2 MB`. It is the size on the disk: it changes when you save, not while you type. In a narrow window the size stays and the path is hidden.
 
 #### Settings
 
 - The settings dialog (`Ctrl+,`) now has tabs. `Tab` goes to the next tab and `Shift+Tab` to the previous one. Before, it was one list of ten rows.
 - A line under the rows now says what the selected row applies to. For `Body size` it says "markdown pages, books and text files". Before, nothing said that the body size does not apply to a code file.
 - You can now choose the most characters on a line, with `Text width` in the Editor tab: `max`, or a number from 40 up. The text is then a centered column, in text files and in markdown files while you edit them. Before, a line was as wide as the page.
+- You can now copy with a right click. Turn on `Copy on right click` in the General tab: a right click anywhere on the page then copies the selection, as `Ctrl+C` does, and a notice says `Copied`. It is off by default. Before, the right button did nothing.
 
 #### Display
 
