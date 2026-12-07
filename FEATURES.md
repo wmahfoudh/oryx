@@ -137,6 +137,7 @@ The status bar is a row at the bottom of the window. It shows:
 - an eye while you read, a pencil while you edit
 - a dot when the file has unsaved changes
 - the path of the file
+- the size of the file
 - the direction, when you set it with `Ctrl+D`
 - the zoom, when it is not 100%
 - the line and the column of the caret, in the editor
@@ -145,6 +146,8 @@ The status bar is a row at the bottom of the window. It shows:
 `F1` shows what each icon means.
 
 The count reads the text as the page shows it, without the markdown marks. For a code file, it shows the lines and characters. A book or a comic has no count.
+
+The size is the size of the file on the disk: it changes when you save, not while you type. 1 KB is 1,000 bytes. Where the bar is too short for the path and the size, it shows the size.
 
 ### Busy indicator
 

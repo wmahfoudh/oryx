@@ -1188,6 +1188,14 @@ fn disk_verdict(seen: DiskState, now: Option<DiskState>, misses: u8, deleted: bo
     }
 }
 
+/// The size the status bar shows for the open file: the one the disk
+/// gave at the last look (`disk_seen`). None for a file deleted on the
+/// disk, and for the note, whose file is a copy Oryx keeps and not a
+/// save.
+fn shown_size(seen: Option<DiskState>, deleted: bool, note: bool) -> Option<u64> {
+    seen.filter(|_| !deleted && !note).map(|(_, len)| len)
+}
+
 /// What the disk answers for a file: its identity, `None` when the file
 /// is not there, an error when the disk cannot tell (a folder that
 /// refuses the look, a share that stopped answering). An error is no
@@ -2228,6 +2236,7 @@ impl App {
             editing: self.mode == edit::Mode::Edit,
             modified,
             path: "",
+            size: shown_size(self.disk_seen, self.file_deleted, self.on_note()),
             direction,
             zoom: (percent != 100).then_some(percent),
             caret: self.caret_place(),
@@ -13660,6 +13669,18 @@ mod tests {
             super::DiskVerdict::Back,
             "back after the mark: the mark clears and the file reloads"
         );
+    }
+
+    /// The status bar shows the size the disk gave at the last look,
+    /// none for a file deleted on the disk and none for the note.
+    #[test]
+    fn the_bar_s_size_is_the_one_last_seen_on_the_disk() {
+        use std::time::{Duration, UNIX_EPOCH};
+        let seen = Some((UNIX_EPOCH + Duration::from_secs(10), 12_345));
+        assert_eq!(super::shown_size(seen, false, false), Some(12_345));
+        assert_eq!(super::shown_size(seen, true, false), None, "deleted");
+        assert_eq!(super::shown_size(seen, false, true), None, "the note");
+        assert_eq!(super::shown_size(None, false, false), None, "not saved yet");
     }
 
     /// A folder that refuses the look is not a deletion: the stat's

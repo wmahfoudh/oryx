@@ -6,9 +6,10 @@
 //!
 //! Each fact has a zone with a place and a room of its own, so that a
 //! zone that fills or empties moves no other. From the left: what has
-//! the keys, the mode, modified, the path. From the right: the busy
-//! sign, the count, the caret, the zoom, the forced direction. The path
-//! takes the room between the two groups.
+//! the keys, the mode, modified, the path with the file's size after
+//! it. From the right: the busy sign, the count, the caret, the zoom,
+//! the forced direction. The path and the size take the room between
+//! the two groups.
 
 use std::collections::HashMap;
 
@@ -69,12 +70,14 @@ pub struct Kept {
     last: Option<(Shown, Drawn)>,
 }
 
-/// The path as `fit_path` cut it for a room at a scale.
+/// The path as `fit_path` cut it for a room at a scale, and its width
+/// as shown.
 struct Fit {
     path: String,
     room: f32,
     scale: f32,
     shown: String,
+    width: f32,
 }
 
 /// What a drawn bar showed: each thing `draw` reads.
@@ -84,6 +87,7 @@ struct Shown {
     editing: bool,
     modified: bool,
     path: String,
+    size: Option<u64>,
     direction: Option<Forced>,
     zoom: Option<u32>,
     caret: Option<(usize, Option<usize>)>,
@@ -103,6 +107,7 @@ impl Shown {
             editing: facts.editing,
             modified: facts.modified,
             path: facts.path.to_string(),
+            size: facts.size,
             direction: facts.direction,
             zoom: facts.zoom,
             caret: facts.caret,
@@ -121,6 +126,7 @@ impl Shown {
             && self.editing == facts.editing
             && self.modified == facts.modified
             && self.path == facts.path
+            && self.size == facts.size
             && self.direction == facts.direction
             && self.zoom == facts.zoom
             && self.caret == facts.caret
@@ -156,9 +162,10 @@ impl Kept {
         width
     }
 
-    /// The path as the bar shows it in `room`, cut once per path, room
-    /// and scale.
-    fn fit(&mut self, painter: &mut Painter, path: &str, room: f32, scale: f32) -> &str {
+    /// The path as the bar shows it in `room`, and its width as
+    /// shown, where the size starts after a gap. Cut and measured once
+    /// per path, room and scale.
+    fn fit(&mut self, painter: &mut Painter, path: &str, room: f32, scale: f32) -> (&str, f32) {
         let held = self
             .fit
             .as_ref()
@@ -167,14 +174,20 @@ impl Kept {
             let shown = fit_path(path, room, |text| {
                 painter.advances(text, BODY_FAMILY, SIZE, 400)
             });
+            // The width of the path shaped whole, not the sum of its
+            // characters, which can be a hair under it.
+            let width = painter.measure(&shown, BODY_FAMILY, SIZE, 400);
             self.fit = Some(Fit {
                 path: path.to_string(),
                 room,
                 scale,
                 shown,
+                width,
             });
         }
-        self.fit.as_ref().map_or("", |fit| fit.shown.as_str())
+        self.fit
+            .as_ref()
+            .map_or(("", 0.0), |fit| (fit.shown.as_str(), fit.width))
     }
 
     /// The top and the bottom of a capital below the top of a line of
@@ -199,6 +212,9 @@ pub struct Facts<'a> {
     pub modified: bool,
     /// The path of the open file, empty when it has none.
     pub path: &'a str,
+    /// The file's size on the disk, in bytes. None for a file that has
+    /// none to show.
+    pub size: Option<u64>,
     pub direction: Option<Forced>,
     /// The zoom in percent, None at 100.
     pub zoom: Option<u32>,
@@ -216,6 +232,7 @@ pub struct Facts<'a> {
 /// or of its own text when that is wider. Zero for no zone.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rooms {
+    pub size: f32,
     pub zoom: f32,
     pub caret: f32,
     pub count: f32,
@@ -229,6 +246,9 @@ pub struct Places {
     pub modified: Option<f32>,
     /// The path's left and its room.
     pub path: Option<(f32, f32)>,
+    /// The size's left when the bar shows no path. After a path, the
+    /// size starts a gap after the path's text.
+    pub size: Option<f32>,
     pub direction: Option<f32>,
     pub zoom: Option<f32>,
     pub caret: Option<f32>,
@@ -238,8 +258,10 @@ pub struct Places {
 }
 
 /// The zones that leave a bar too narrow for them, in the order they
-/// leave. The two icons at the left and the busy sign stay. The path is
-/// shown wherever the zones that are left leave it 60 px, so it can
+/// leave. The two icons at the left and the busy sign stay. The size
+/// and the path share the room between the two groups: the size has
+/// its room first, and the path is shown wherever it is left 60 px. So
+/// in a short room the size stays and the path leaves, and both can
 /// come back when a wide zone leaves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Leaves {
@@ -284,11 +306,14 @@ pub fn places(left: f32, width: f32, rooms: Rooms) -> Places {
             gone += 1;
             continue;
         }
+        let sized = rooms.size > 0.0 && room >= rooms.size;
+        let left = if sized { room - rooms.size - GAP } else { room };
         return Places {
             active,
             mode,
             modified,
-            path: (room >= PATH_MIN).then_some((end + GAP, room)),
+            path: (left >= PATH_MIN).then_some((end + GAP, left)),
+            size: sized.then_some(end + GAP),
             direction,
             zoom,
             caret,
@@ -339,6 +364,32 @@ pub fn fit_path(path: &str, room: f32, mut widths: impl FnMut(&str) -> Vec<f32>)
             .map_or(0, |(at, _)| at);
     }
 }
+
+/// The size of a file as the bar shows it: whole bytes, whole KB, one
+/// decimal for MB and two for GB, rounded to the nearest. 1 KB is
+/// 1,000 bytes, as the public pages count a file. A size that rounds
+/// to 1000 of a unit is written in the next one.
+pub fn size_text(bytes: u64) -> String {
+    let rounded = |unit: u64| bytes.saturating_add(unit / 2) / unit;
+    if bytes < 1000 {
+        let word = if bytes == 1 { "byte" } else { "bytes" };
+        return format!("{bytes} {word}");
+    }
+    let kb = rounded(1000);
+    if kb < 1000 {
+        return format!("{kb} KB");
+    }
+    let tenths = rounded(100_000);
+    if tenths < 10_000 {
+        return format!("{}.{} MB", tenths / 10, tenths % 10);
+    }
+    let hundredths = rounded(10_000_000);
+    format!("{}.{:02} GB", hundredths / 100, hundredths % 100)
+}
+
+/// The widest usual size, which sizes the size's room: the digits of
+/// the bar's face have one width, and `bytes` is wider than a unit.
+const USUAL_SIZE: &str = "999 bytes";
 
 /// The path with the home folder written `~`. `path` is a file's
 /// canonical path, so the home folder is compared as given and as
@@ -479,6 +530,7 @@ pub fn draw(
 
     let zoom = facts.zoom.map(|percent| format!("{percent}%"));
     let caret = facts.caret.map(|(line, column)| caret_text(line, column));
+    let size = facts.size.map(size_text);
     let mut wide = |text: Option<&str>, usual: &str| {
         let own = text.map_or(0.0, |text| kept.width(painter, text, scale));
         own.max(kept.width(painter, usual, scale))
@@ -489,6 +541,12 @@ pub fn draw(
         count: match facts.count_scope {
             Some(scope) => wide(facts.count, &usual_count(scope)),
             None => 0.0,
+        },
+        // A size is shown for a file that has a path. A file with no
+        // size to show leaves the whole room to its path.
+        size: match size.as_deref() {
+            Some(size) if !facts.path.is_empty() => wide(Some(size), USUAL_SIZE),
+            _ => 0.0,
         },
     };
     let places = places(left, width, rooms);
@@ -511,7 +569,10 @@ pub fn draw(
     let shown_path = places
         .path
         .filter(|_| !facts.path.is_empty())
-        .map(|(x, room)| (x, kept.fit(painter, facts.path, room, scale).to_string()));
+        .map(|(x, room)| {
+            let (shown, width) = kept.fit(painter, facts.path, room, scale);
+            (x, shown.to_string(), width)
+        });
     let count_width = facts.count.map(|count| kept.width(painter, count, scale));
     let icons = &mut kept.icons;
     let mut icon = |painter: &mut Painter, icon: Icon, x: f32, color: Rgba| {
@@ -538,8 +599,12 @@ pub fn draw(
     if let Some(x) = places.modified.filter(|_| facts.modified) {
         icon(painter, Icon::Modified, x, quiet);
     }
-    if let Some((x, shown)) = &shown_path {
+    if let Some((x, shown, _)) = &shown_path {
         text(painter, *x, shown);
+    }
+    if let (Some(x), Some(size)) = (places.size, size.as_deref()) {
+        let after = shown_path.as_ref().map_or(0.0, |(_, _, width)| width + GAP);
+        text(painter, x + after, size);
     }
     if let (Some(x), Some(forced)) = (places.direction, facts.direction) {
         let which = match forced {
@@ -574,6 +639,7 @@ mod tests {
     use super::*;
 
     const ROOMS: Rooms = Rooms {
+        size: 0.0,
         zoom: 30.0,
         caret: 100.0,
         count: 300.0,
@@ -605,6 +671,7 @@ mod tests {
             editing: true,
             modified: true,
             path: "~/notes/journal.md",
+            size: Some(12_345),
             direction: Some(Forced::Rtl),
             zoom: Some(110),
             caret: Some((12, Some(40))),
@@ -664,6 +731,7 @@ mod tests {
             editing: false,
             modified: false,
             path: "",
+            size: None,
             direction: None,
             zoom: Some(200),
             caret: None,
@@ -740,6 +808,7 @@ mod tests {
             editing: false,
             modified: false,
             path: "",
+            size: None,
             direction: None,
             zoom: None,
             caret: None,
@@ -1044,6 +1113,234 @@ mod tests {
         assert_eq!(caret_text(1, None), "Ln 1");
     }
 
+    #[test]
+    fn a_size_reads_in_bytes_kb_mb_and_gb() {
+        let cases: [(u64, &str); 16] = [
+            (0, "0 bytes"),
+            (1, "1 byte"),
+            (999, "999 bytes"),
+            (1_000, "1 KB"),
+            (1_499, "1 KB"),
+            (1_500, "2 KB"),
+            (12_345, "12 KB"),
+            (999_499, "999 KB"),
+            // A size that rounds to 1000 of a unit is in the next one.
+            (999_500, "1.0 MB"),
+            (1_000_000, "1.0 MB"),
+            // Three files the public pages name: the 8 MB Markdown
+            // file, the program of 22.6 MB, the playlist of 194 MB.
+            (8_235_180, "8.2 MB"),
+            (22_629_272, "22.6 MB"),
+            (194_459_745, "194.5 MB"),
+            (999_949_999, "999.9 MB"),
+            (999_950_000, "1.00 GB"),
+            (1_234_567_890, "1.23 GB"),
+        ];
+        for (bytes, text) in cases {
+            assert_eq!(size_text(bytes), text, "{bytes} bytes");
+        }
+        assert!(size_text(u64::MAX).ends_with(" GB"));
+    }
+
+    /// The size and the path share the room between the two groups.
+    /// The size has its room first, and the path what is left, when
+    /// that is 60 px. As the bar narrows the path leaves before the
+    /// size, and the size changes nothing of the other zones.
+    #[test]
+    fn the_size_has_its_room_before_the_path() {
+        const SIZED: Rooms = Rooms {
+            size: 50.0,
+            ..ROOMS
+        };
+        let mut seen = [false; 3];
+        let mut width = 2000.0;
+        while width > 0.0 {
+            let (bare, sized) = (places(0.0, width, ROOMS), places(0.0, width, SIZED));
+            assert_eq!(
+                Places {
+                    path: None,
+                    size: None,
+                    ..sized
+                },
+                Places { path: None, ..bare },
+                "at {width}: the other zones are where they were"
+            );
+            assert_eq!(bare.size, None, "no size with no room for one");
+            // The room between the two groups, and where it starts.
+            let from = bare.modified.unwrap_or(bare.mode) + ICON + GAP;
+            let to = bare
+                .direction
+                .or(bare.zoom)
+                .or(bare.caret)
+                .or(bare.count.map(|(x, _)| x))
+                .unwrap_or(bare.busy);
+            let room = to - GAP - from;
+            assert_eq!(sized.size, (room >= 50.0).then_some(from), "at {width}");
+            let left = room - 50.0 - GAP;
+            assert_eq!(
+                sized.path,
+                (left >= PATH_MIN).then_some((from, left)),
+                "at {width}"
+            );
+            if let Some((x, path_room)) = sized.path {
+                assert_eq!(x + path_room + GAP + 50.0 + GAP, to, "at {width}");
+            }
+            match (sized.path.is_some(), sized.size.is_some()) {
+                (true, true) => seen[0] = true,
+                (false, true) => seen[1] = true,
+                (false, false) => seen[2] = true,
+                (true, false) => panic!("at {width}: a path and no size"),
+            }
+            width -= 1.0;
+        }
+        assert_eq!(seen, [true; 3], "both, the size alone, neither");
+    }
+
+    /// The size is drawn after the path, a gap between them, and a bar
+    /// with a size is the bar without it but for those columns. With
+    /// no path, a bar shows no size.
+    #[test]
+    fn the_size_is_after_the_path_and_moves_nothing_else() {
+        use crate::style::fonts::FontStore;
+        use tiny_skia::Pixmap;
+        let mut fonts = FontStore::new();
+        let theme = Theme::default_dark();
+        let paper = Rgba {
+            r: 250,
+            g: 250,
+            b: 250,
+            a: 255,
+        };
+        let bare = Facts {
+            active: Active::Document,
+            editing: true,
+            modified: true,
+            path: "~/notes/journal.md",
+            size: None,
+            direction: Some(Forced::Rtl),
+            zoom: Some(110),
+            caret: Some((12, Some(40))),
+            count: Some("9 words"),
+            count_scope: Some(Scope::Prose),
+            busy: true,
+        };
+        let mut paint = |facts: &Facts| {
+            let mut pixmap = Pixmap::new(900, 30).unwrap();
+            let mut painter = Painter::new(&mut pixmap, &mut fonts, None, 1.0);
+            let row = (0.0, 3.0, 900.0);
+            draw(
+                &mut painter,
+                &theme,
+                &mut Kept::default(),
+                facts,
+                row,
+                paper,
+                1.0,
+            );
+            let widths = (
+                painter.measure(facts.path, BODY_FAMILY, SIZE, 400),
+                painter.measure("12 KB", BODY_FAMILY, SIZE, 400),
+            );
+            drop(painter);
+            (pixmap, widths)
+        };
+        let (without, (path_w, size_w)) = paint(&bare);
+        let sized = Facts {
+            size: Some(12_345),
+            ..bare
+        };
+        let (with, _) = paint(&sized);
+        let differ: Vec<u32> = (0..900)
+            .filter(|&x| (0..30).any(|y| with.pixel(x, y) != without.pixel(x, y)))
+            .collect();
+        assert!(!differ.is_empty(), "the size is drawn");
+        let (first, last) = (differ[0] as f32, differ[differ.len() - 1] as f32);
+        let path_x = PAD + 3.0 * (ICON + GAP);
+        let start = path_x + path_w + GAP;
+        // A digit's ink begins a pixel or two after its place.
+        assert!(
+            (start - 1.0..=start + 3.0).contains(&first),
+            "the size begins at {first}, a gap after the path, which ends at {start}"
+        );
+        assert!(
+            (start + size_w - 4.0..=start + size_w + 1.0).contains(&last),
+            "the size ends at {last}, {size_w} px after {start}"
+        );
+        let none = Facts { path: "", ..bare };
+        let stray = Facts { path: "", ..sized };
+        assert!(
+            paint(&none).0.data() == paint(&stray).0.data(),
+            "no size without a path"
+        );
+    }
+
+    /// In a room too short for both, the bar shows the size at the
+    /// path's place and no path. The bar is 731 px wide, a window of
+    /// 960 px at a scale of 1.3125, with the count's room of a text
+    /// file: 93 px between the two groups.
+    #[test]
+    fn in_a_short_room_the_size_is_shown_and_the_path_is_not() {
+        use crate::style::fonts::FontStore;
+        use tiny_skia::Pixmap;
+        let mut fonts = FontStore::new();
+        let theme = Theme::default_dark();
+        let paper = Rgba {
+            r: 250,
+            g: 250,
+            b: 250,
+            a: 255,
+        };
+        // Nothing at the right of the mode's icon but the path and
+        // the size.
+        let facts = Facts {
+            active: Active::Alone,
+            editing: false,
+            modified: false,
+            path: "~/notes/journal.md",
+            size: Some(8_235_180),
+            direction: None,
+            zoom: None,
+            caret: None,
+            count: None,
+            count_scope: Some(Scope::Prose),
+            busy: false,
+        };
+        let mut pixmap = Pixmap::new(731, 30).unwrap();
+        let mut painter = Painter::new(&mut pixmap, &mut fonts, None, 1.0);
+        let row = (0.0, 3.0, 731.0);
+        draw(
+            &mut painter,
+            &theme,
+            &mut Kept::default(),
+            &facts,
+            row,
+            paper,
+            1.0,
+        );
+        let size_w = painter.measure("8.2 MB", BODY_FAMILY, SIZE, 400);
+        drop(painter);
+        let after_mode = (PAD + 2.0 * ICON + GAP) as u32 + 1;
+        let inked: Vec<u32> = (after_mode..731)
+            .filter(|&x| {
+                (5..27).any(|y| {
+                    let pixel = pixmap.pixel(x, y).unwrap();
+                    (pixel.red(), pixel.green(), pixel.blue()) != (250, 250, 250)
+                })
+            })
+            .collect();
+        assert!(!inked.is_empty(), "the size is drawn");
+        let (first, last) = (inked[0] as f32, inked[inked.len() - 1] as f32);
+        let start = PAD + 3.0 * (ICON + GAP);
+        assert!(
+            (start - 1.0..=start + 3.0).contains(&first),
+            "the size begins at {first}, where a path would begin, {start}"
+        );
+        assert!(
+            (start + size_w - 4.0..=start + size_w + 1.0).contains(&last),
+            "the ink ends at {last}: the size alone ends {size_w} px after {start}"
+        );
+    }
+
     const PATHS: [&str; 4] = [
         "",
         "~/notes/journal.md",
@@ -1055,6 +1352,8 @@ mod tests {
         Some("9 words"),
         Some("12,204 words \u{b7} 78,310 characters \u{b7} 1,512 lines \u{b7} 61 min"),
     ];
+    /// No size, then the three kinds of text.
+    const SIZES: [Option<u64>; 4] = [None, Some(980), Some(12_345), Some(8_235_180)];
     /// A canvas's width and height in pixels, and its scale.
     const CANVASES: [(u32, u32, f32); 4] = [
         (900, 60, 1.0),
@@ -1068,6 +1367,7 @@ mod tests {
     #[derive(Debug, Clone, Copy)]
     struct Frame {
         path: usize,
+        size: usize,
         count: usize,
         column: usize,
         bits: u8,
@@ -1085,6 +1385,7 @@ mod tests {
                 editing,
                 modified: self.bits & 8 != 0,
                 path: PATHS[self.path],
+                size: SIZES[self.size],
                 direction: [None, Some(Forced::Ltr), Some(Forced::Rtl)]
                     [(self.bits >> 4) as usize % 3],
                 zoom: self.zoom,
@@ -1171,11 +1472,13 @@ mod tests {
     /// The bar that keeps its widths, its cut path and its last picture
     /// is the bar painted whole, over the frames of a session: a file
     /// opened, keys typed, the same frame again, a count that comes, a
-    /// zoom, a narrow window, another scale, another page color.
+    /// size that changes at a save, comes and leaves, a zoom, a narrow
+    /// window, another scale, another page color.
     #[test]
     fn a_bar_that_keeps_what_it_drew_is_the_bar_painted_whole() {
         let first = Frame {
             path: 1,
+            size: 2,
             count: 0,
             column: 0,
             bits: 0,
@@ -1198,6 +1501,19 @@ mod tests {
             typed(2),
             typed(2),
             typed(3),
+            typed(4),
+            Frame {
+                size: 3,
+                ..typed(4)
+            },
+            Frame {
+                size: 0,
+                ..typed(4)
+            },
+            Frame {
+                size: 1,
+                ..typed(4)
+            },
             typed(4),
             Frame {
                 count: 2,
@@ -1228,6 +1544,17 @@ mod tests {
             Frame {
                 path: 2,
                 canvas: 2,
+                ..typed(6)
+            },
+            Frame {
+                path: 2,
+                size: 0,
+                canvas: 2,
+                ..typed(6)
+            },
+            Frame {
+                path: 2,
+                size: 3,
                 ..typed(6)
             },
             Frame {
@@ -1274,6 +1601,7 @@ mod tests {
         fn frame() -> impl Strategy<Value = Frame> {
             (
                 0..PATHS.len(),
+                0..SIZES.len(),
                 0..COUNTS.len(),
                 0usize..12,
                 any::<u8>(),
@@ -1281,20 +1609,23 @@ mod tests {
                 prop::sample::select(vec![0usize, 0, 0, 1, 2, 3]),
                 prop::sample::select(vec![20u8, 20, 240]),
             )
-                .prop_map(|(path, count, column, bits, zoom, canvas, tint)| Frame {
-                    path,
-                    count,
-                    column,
-                    bits,
-                    zoom,
-                    canvas,
-                    tint,
+                .prop_map(|(path, size, count, column, bits, zoom, canvas, tint)| {
+                    Frame {
+                        path,
+                        size,
+                        count,
+                        column,
+                        bits,
+                        zoom,
+                        canvas,
+                        tint,
+                    }
                 })
         }
         // A frame, then the frames after it that differ from it by one
         // thing or by nothing: the bar's usual frames.
         fn run() -> impl Strategy<Value = Vec<Frame>> {
-            (frame(), prop::collection::vec((0usize..8, frame()), 1..8)).prop_map(
+            (frame(), prop::collection::vec((0usize..9, frame()), 1..8)).prop_map(
                 |(mut now, changes)| {
                     let mut frames = vec![now];
                     for (which, other) in changes {
@@ -1305,6 +1636,7 @@ mod tests {
                             4 => now.bits = other.bits,
                             5 => now.zoom = other.zoom,
                             6 => now.canvas = other.canvas,
+                            7 => now.size = other.size,
                             _ => {}
                         }
                         frames.push(now);
