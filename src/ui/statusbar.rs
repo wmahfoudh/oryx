@@ -334,16 +334,70 @@ pub fn fit_path(path: &str, room: f32, mut widths: impl FnMut(&str) -> Vec<f32>)
     }
 }
 
-/// The path with the home folder written `~`.
+/// The path with the home folder written `~`. `path` is a file's
+/// canonical path, so the home folder is compared as given and as
+/// `canonicalize` gives it: it can be reached through a link, and on
+/// Windows a canonical path has the long form, which is not shown.
 pub fn home_short(path: &std::path::Path, home: Option<&std::path::Path>) -> String {
-    let rest = home.and_then(|home| path.strip_prefix(home).ok());
-    match rest {
-        Some(rest) if !rest.as_os_str().is_empty() => {
-            let sep = std::path::MAIN_SEPARATOR;
-            format!("~{sep}{}", rest.display())
+    let given = home.map(|home| home.display().to_string());
+    let real = home
+        .and_then(real_home)
+        .map(|home| home.display().to_string());
+    let homes: Vec<&str> = given.iter().chain(&real).map(String::as_str).collect();
+    short_text(&path.display().to_string(), &homes, cfg!(windows))
+}
+
+/// `home` as `canonicalize` gives it, asked once for a folder: the bar
+/// asks at each frame. None when the folder cannot be read.
+fn real_home(home: &std::path::Path) -> Option<std::path::PathBuf> {
+    use std::path::PathBuf;
+    use std::sync::{Mutex, PoisonError};
+    static REAL: Mutex<Option<(PathBuf, Option<PathBuf>)>> = Mutex::new(None);
+    let mut kept = REAL.lock().unwrap_or_else(PoisonError::into_inner);
+    match kept.as_ref() {
+        Some((of, real)) if of == home => real.clone(),
+        _ => {
+            let real = home.canonicalize().ok();
+            *kept = Some((home.to_path_buf(), real.clone()));
+            real
         }
-        _ => path.display().to_string(),
     }
+}
+
+/// The rule of `home_short`, on the text of the paths and with the
+/// platform as a value, so that its tests run on each platform: the
+/// first of `homes` that `path` is under is written `~`. On Windows the
+/// long form of a canonical path loses its prefix, a backslash ends the
+/// home folder's name as a slash does, and the case of a letter does
+/// not tell two folders apart.
+fn short_text(path: &str, homes: &[&str], windows: bool) -> String {
+    let plain = |text: &str| match (windows, text.strip_prefix(r"\\?\")) {
+        (true, Some(rest)) => match rest.strip_prefix(r"UNC\") {
+            Some(share) => format!(r"\\{share}"),
+            None => rest.to_string(),
+        },
+        _ => text.to_string(),
+    };
+    let is_sep = |c: char| c == '/' || (windows && c == '\\');
+    let path = plain(path);
+    for home in homes {
+        let home = plain(home);
+        let home = home.trim_end_matches(is_sep);
+        let Some((head, rest)) = path.split_at_checked(home.len()) else {
+            continue;
+        };
+        let same = if windows {
+            head.eq_ignore_ascii_case(home)
+        } else {
+            head == home
+        };
+        let under = rest.trim_start_matches(is_sep);
+        if same && under.len() < rest.len() && !under.is_empty() {
+            let sep = if windows { '\\' } else { '/' };
+            return format!("~{sep}{under}");
+        }
+    }
+    path
 }
 
 /// How far into its line a caret's column is counted, in bytes.
@@ -811,6 +865,67 @@ mod tests {
         );
         assert_eq!(home_short(home, Some(home)), "/home/reader");
         assert_eq!(home_short(Path::new("/tmp/a.md"), None), "/tmp/a.md");
+    }
+
+    /// The rule on the text of Windows' paths: the long form of a
+    /// canonical path is not shown, the home folder is found under it
+    /// whatever the case of its letters, and a share keeps its two
+    /// backslashes.
+    #[test]
+    fn a_windows_path_is_shown_without_its_long_form() {
+        let home = [r"C:\Users\reader"];
+        let short = |path: &str| short_text(path, &home, true);
+        assert_eq!(short(r"\\?\C:\Users\reader\notes\a.md"), r"~\notes\a.md");
+        assert_eq!(short(r"C:\Users\reader\notes\a.md"), r"~\notes\a.md");
+        assert_eq!(short(r"\\?\c:\users\Reader\a.md"), r"~\a.md");
+        assert_eq!(short(r"\\?\D:\Books\a.epub"), r"D:\Books\a.epub");
+        assert_eq!(short(r"\\?\UNC\server\share\a.md"), r"\\server\share\a.md");
+        assert_eq!(short(r"\\?\C:\Users\reader"), r"C:\Users\reader");
+        assert_eq!(
+            short(r"\\?\C:\Users\reader2\a.md"),
+            r"C:\Users\reader2\a.md",
+            "another folder whose name begins the same"
+        );
+        assert_eq!(
+            short_text(r"\\?\C:\Users\reader\a.md", &[r"\\?\C:\Users\reader"], true),
+            r"~\a.md",
+            "the home folder in its long form"
+        );
+    }
+
+    /// Elsewhere a backslash is a letter of a name, and nothing is
+    /// taken from a path's start.
+    #[test]
+    fn a_backslash_is_a_letter_where_it_is_not_a_separator() {
+        let home = ["/home/reader"];
+        let short = |path: &str| short_text(path, &home, false);
+        assert_eq!(short("/home/reader/notes/a.md"), "~/notes/a.md");
+        assert_eq!(short(r"/home/reader\x/a.md"), r"/home/reader\x/a.md");
+        assert_eq!(short("/home/Reader/a.md"), "/home/Reader/a.md");
+        assert_eq!(short(r"\\?\C:\a.md"), r"\\?\C:\a.md");
+        assert_eq!(short("/home/reader"), "/home/reader");
+        assert_eq!(short_text("/srv/a.md", &[], false), "/srv/a.md");
+    }
+
+    /// A home folder reached through a link is still written `~`: the
+    /// file's path is the real one, and the home folder is compared as
+    /// `canonicalize` gives it too.
+    #[cfg(unix)]
+    #[test]
+    fn a_home_folder_reached_through_a_link_is_still_short() {
+        let root = std::env::temp_dir().join(format!("oryx-bar-home-{}", std::process::id()));
+        // A run that failed can have left the folder: process ids come
+        // back.
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("real/notes")).unwrap();
+        let root = root.canonicalize().unwrap();
+        let link = root.join("link");
+        std::os::unix::fs::symlink(root.join("real"), &link).unwrap();
+        assert_eq!(
+            home_short(&root.join("real/notes/a.md"), Some(&link)),
+            "~/notes/a.md"
+        );
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
