@@ -441,6 +441,7 @@ pub fn run(
         input_method_on: false,
         composition: method::Composition::default(),
         text_caret: None,
+        shown_rows: Rows::default(),
         caret_sent: method::Sent::default(),
         caret_point: false,
         input_log: open_input_log(),
@@ -1368,6 +1369,72 @@ fn bar_rows(on: bool, scale: f32, window_h: u32) -> u32 {
     }
 }
 
+/// The margin above and under the page, in logical pixels: the pad the
+/// sidebar has under its list. A row the view cuts then ends before the
+/// title bar and before the status bar, not against them.
+const PAGE_MARGIN: f32 = 10.0;
+
+/// A window's rows from top to bottom: a margin, the page, a margin,
+/// the status bar.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Rows {
+    /// Each of the two margins, filled with the page's color.
+    margin: u32,
+    /// The page's rows: the view's height.
+    view: u32,
+    bar: u32,
+}
+
+impl Rows {
+    /// The rows of a window `window_h` rows high. `margins` is false
+    /// for a comic, whose pictures take the height. A window with
+    /// fewer than eight margins above its status bar has none: it
+    /// keeps its rows for the page.
+    fn of(status_bar: bool, margins: bool, scale: f32, window_h: u32) -> Rows {
+        let bar = bar_rows(status_bar, scale, window_h);
+        let above = window_h - bar;
+        let margin = (PAGE_MARGIN * scale).round() as u32;
+        let margin = if margins && above >= 8 * margin {
+            margin
+        } else {
+            0
+        };
+        Rows {
+            margin,
+            view: above - 2 * margin,
+            bar,
+        }
+    }
+
+    /// The rows above the status bar: the sidebar's height, and where
+    /// a notice and the status bar's top are counted from.
+    fn above_bar(self) -> u32 {
+        self.view + 2 * self.margin
+    }
+}
+
+/// The pointer's height on the page, from its height in the window:
+/// less the margin above the page, and held on the page's rows, so
+/// that a press in a margin acts on the nearest row.
+fn page_y(pointer_y: f32, margin: f32, view_h: f32) -> f32 {
+    (pointer_y - margin).clamp(0.0, (view_h - 1.0).max(0.0))
+}
+
+/// What the wheel or a swipe acts on, by where it is. An open dialog
+/// takes each of them. The status bar takes none, and shows nothing of
+/// the sidebar or of the page under it. Then the sidebar, or the page.
+fn pan_target(dialog: bool, on_bar: bool, on_sidebar: bool) -> PanTarget {
+    if dialog {
+        PanTarget::Overlay
+    } else if on_bar {
+        PanTarget::Nothing
+    } else if on_sidebar {
+        PanTarget::Sidebar
+    } else {
+        PanTarget::Document
+    }
+}
+
 /// The reader's home folder, asked once: the status bar writes it `~`.
 fn home_folder() -> Option<&'static Path> {
     static HOME: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
@@ -1846,6 +1913,9 @@ struct App {
     /// The text caret's bar in the last frame drawn, for the system's
     /// input method. None when that frame placed no text caret.
     text_caret: Option<method::Area>,
+    /// The rows of the last frame drawn: where its page began and how
+    /// many rows it had. A place of the pointer is read against them.
+    shown_rows: Rows,
     /// The caret's area the system was last given.
     caret_sent: method::Sent,
     /// The window's display takes a point for the caret and no area:
@@ -2002,6 +2072,8 @@ enum PanTarget {
     Document,
     Sidebar,
     Overlay,
+    /// The status bar: a wheel or a swipe on it moves nothing.
+    Nothing,
 }
 
 struct Gfx {
@@ -2025,14 +2097,36 @@ impl App {
         self.layout.as_ref().map(|l| l.height).unwrap_or(0.0)
     }
 
+    /// The page's rows: the view's height.
     fn viewport_h(&self) -> f32 {
         self.gfx
             .as_ref()
-            .map(|g| {
-                let height = g.window.inner_size().height;
-                (height - self.bar_px(height)) as f32
-            })
-            .unwrap_or(0.0)
+            .map_or(0.0, |g| self.rows(g.window.inner_size().height).view as f32)
+    }
+
+    /// The rows of a window `window_h` rows high.
+    fn rows(&self, window_h: u32) -> Rows {
+        Rows::of(
+            self.config.status_bar,
+            !self.document.comic_file,
+            self.scale,
+            window_h,
+        )
+    }
+
+    /// The margin above the page: the page's first row in the window,
+    /// as the last frame drew it. The pointer is read against that
+    /// frame, which is what it points at, and a read of the pointer
+    /// then asks the display nothing: under X11 the window's size is a
+    /// request and its answer.
+    fn page_top(&self) -> f32 {
+        self.shown_rows.margin as f32
+    }
+
+    /// The pointer's height on the page of the last frame (`page_y`).
+    fn pointer_y(&self) -> f32 {
+        let rows = self.shown_rows;
+        page_y(self.cursor.y as f32, rows.margin as f32, rows.view as f32)
     }
 
     /// The status bar's rows in a window `window_h` rows high.
@@ -2043,11 +2137,16 @@ impl App {
     /// Whether the pointer is on the status bar, which takes no click
     /// and shows nothing of the page or of the sidebar under it.
     fn over_status_bar(&self) -> bool {
+        self.on_status_bar(self.cursor.y)
+    }
+
+    /// Whether a height of the window is on the status bar.
+    fn on_status_bar(&self, y: f64) -> bool {
         let Some(height) = self.gfx.as_ref().map(|g| g.window.inner_size().height) else {
             return false;
         };
         let bar = self.bar_px(height);
-        bar > 0 && self.cursor.y >= f64::from(height - bar)
+        bar > 0 && y >= f64::from(height - bar)
     }
 
     /// The caret's line, and its column when it is counted, both from
@@ -5398,7 +5497,7 @@ impl App {
     /// A click while editing places the caret at the character.
     fn place_caret(&mut self) {
         let x = self.cursor.x as f32 - self.inset();
-        let y = DocY::from(self.cursor.y as f32) + self.view.scroll_y;
+        let y = DocY::from(self.pointer_y()) + self.view.scroll_y;
         let Some(lay) = self.layout.as_ref() else {
             return;
         };
@@ -5427,7 +5526,7 @@ impl App {
     /// on the layout as ever.
     fn press_on_picture(&mut self) -> bool {
         let x = self.cursor.x as f32 - self.inset();
-        let y = self.cursor.y as f32;
+        let y = self.pointer_y();
         let painted = self.preview.as_ref().and_then(|frame| frame.painted);
         let reads = {
             let (view, page) = self.page();
@@ -6655,7 +6754,7 @@ impl App {
     /// a following cursor move does not re-extend character-wise.
     fn select_unit(&mut self, paragraph: bool) {
         let x = self.cursor.x as f32 - self.inset();
-        let y = DocY::from(self.cursor.y as f32) + self.view.scroll_y;
+        let y = DocY::from(self.pointer_y()) + self.view.scroll_y;
         let Some(lay) = self.layout.as_ref() else {
             return;
         };
@@ -6694,7 +6793,7 @@ impl App {
     /// selection.
     fn begin_selection(&mut self) {
         let x = self.cursor.x as f32 - self.inset();
-        let y = DocY::from(self.cursor.y as f32) + self.view.scroll_y;
+        let y = DocY::from(self.pointer_y()) + self.view.scroll_y;
         let Some(lay) = self.layout.as_ref() else {
             return;
         };
@@ -6717,8 +6816,10 @@ impl App {
             return;
         };
         let x = self.cursor.x as f32 - self.inset();
-        let y = DocY::from(scroll::edge_clamp(self.cursor.y as f32, self.viewport_h()))
-            + self.view.scroll_y;
+        let y = DocY::from(scroll::edge_clamp(
+            self.cursor.y as f32 - self.page_top(),
+            self.viewport_h(),
+        )) + self.view.scroll_y;
         let Some(lay) = self.layout.as_ref() else {
             return;
         };
@@ -6966,14 +7067,12 @@ impl App {
         match act {
             touch::Act::None => {}
             touch::Act::PanStart => {
-                let start_x = self.touch.start().map_or(x, |(sx, _)| sx);
-                self.pan_target = if self.overlay.is_some() {
-                    PanTarget::Overlay
-                } else if self.sidebar.is_some() && start_x < self.inset() {
-                    PanTarget::Sidebar
-                } else {
-                    PanTarget::Document
-                };
+                let (start_x, start_y) = self.touch.start().unwrap_or((x, y));
+                self.pan_target = pan_target(
+                    self.overlay.is_some(),
+                    self.on_status_bar(f64::from(start_y)),
+                    self.sidebar.is_some() && start_x < self.inset(),
+                );
                 // The pre-slop tail of the gesture may have pressed the
                 // emulated mouse button; a swipe selects nothing, and the
                 // button counts as up, its release being muted.
@@ -6984,7 +7083,7 @@ impl App {
                 match self.pan_target {
                     PanTarget::Sidebar => self.move_ownership(PaneAct::WheelSidebar),
                     PanTarget::Document => self.move_ownership(PaneAct::WheelDocument),
-                    PanTarget::Overlay => {}
+                    PanTarget::Overlay | PanTarget::Nothing => {}
                 }
             }
             touch::Act::Pan { dy } => match self.pan_target {
@@ -7003,6 +7102,7 @@ impl App {
                         self.overlay_result(result);
                     }
                 }
+                PanTarget::Nothing => {}
             },
             touch::Act::Tap { x, y } => {
                 // Windows emulates a mouse click for every tap;
@@ -9297,7 +9397,7 @@ impl App {
             return;
         };
         let x = self.cursor.x as f32 - self.inset();
-        let y = DocY::from(self.cursor.y as f32) + self.view.scroll_y;
+        let y = DocY::from(self.pointer_y()) + self.view.scroll_y;
         if let Some(block) = lay.checkbox_at(x, y) {
             self.click_checkbox(block);
             return;
@@ -9409,7 +9509,7 @@ impl App {
             self.request_redraw();
         }
         let x = self.cursor.x as f32 - self.inset();
-        let y = DocY::from(self.cursor.y as f32) + self.view.scroll_y;
+        let y = DocY::from(self.pointer_y()) + self.view.scroll_y;
         let on_toggle = self.search.is_some()
             && self
                 .logical_width()
@@ -9454,7 +9554,7 @@ impl App {
         let Some((thumb_y, thumb_h)) = self.thumb() else {
             return;
         };
-        let (x, y) = (self.cursor.x as f32, self.cursor.y as f32);
+        let (x, y) = (self.cursor.x as f32, self.pointer_y());
         let width = self
             .gfx
             .as_ref()
@@ -9800,10 +9900,13 @@ impl App {
         };
         let avail_px = size.width.saturating_sub(inset).max(1);
         let avail = avail_px as f32;
-        // The page's rows: the window's, less the status bar's. Each
-        // read of the view's height in this frame takes it from here.
-        let bar_px = self.bar_px(size.height);
-        let view_px = size.height - bar_px;
+        // The window's rows: a margin, the page, a margin, the status
+        // bar. Each read of the view's height in this frame takes it
+        // from here, and so does what is counted from the bar's top.
+        let rows = self.rows(size.height);
+        self.shown_rows = rows;
+        let (top_px, view_px, bar_px) = (rows.margin, rows.view, rows.bar);
+        let above_px = rows.above_bar();
         self.sync_gutter(avail);
         self.sync_comic_viewport(view_px as f32);
         let budget = if self.start_pass(avail) {
@@ -10090,33 +10193,40 @@ impl App {
                 return;
             }
         };
-        if inset == 0 {
-            let len = view.len().min(buffer.len());
-            buffer[..len].copy_from_slice(&view[..len]);
-        } else {
-            // The band is narrower than the window: copy it row by row at
-            // the sidebar offset.
-            let bw = avail_px as usize;
-            let stride = size.width as usize;
-            for row in 0..view_px as usize {
-                let src = row * bw;
-                let dst = row * stride + inset as usize;
-                if src + bw > view.len() || dst + bw > buffer.len() {
-                    break;
+        // The page begins under the margin above it: its copy, the
+        // number strip, the scrollbar and the caret are drawn on the
+        // frame from that row, each for the page's rows alone.
+        let page_at = (top_px * size.width) as usize;
+        {
+            let page = &mut buffer[page_at..];
+            if inset == 0 {
+                let len = view.len().min(page.len());
+                page[..len].copy_from_slice(&view[..len]);
+            } else {
+                // The band is narrower than the window: copy it row by
+                // row at the sidebar offset.
+                let bw = avail_px as usize;
+                let stride = size.width as usize;
+                for row in 0..view_px as usize {
+                    let src = row * bw;
+                    let dst = row * stride + inset as usize;
+                    if src + bw > view.len() || dst + bw > page.len() {
+                        break;
+                    }
+                    page[dst..dst + bw].copy_from_slice(&view[src..src + bw]);
                 }
-                buffer[dst..dst + bw].copy_from_slice(&view[src..src + bw]);
             }
         }
-        // The status bar's rows, in the page's color and on whole
-        // pixels, across the window: the page's copy and the sidebar
-        // stop above them, and the bar is composited over them
-        // further down, its top on a fraction of a pixel at some
-        // scales.
-        if bar_px > 0 {
+        // The two margins and the status bar's rows, in the page's
+        // color and on whole pixels, across the window. The sidebar is
+        // composited over the margins further down, and the bar over
+        // its rows, its top on a fraction of a pixel at some scales.
+        {
             let paper = paint::paper(&self.document, &self.theme);
             let value = oryx::paint::pixel(paper.r, paper.g, paper.b);
             let stride = size.width as usize;
-            for row in view_px as usize..size.height as usize {
+            let under = (top_px + view_px) as usize;
+            for row in (0..top_px as usize).chain(under..size.height as usize) {
                 if let Some(cells) = buffer.get_mut(row * stride..(row + 1) * stride) {
                     cells.fill(value);
                 }
@@ -10141,7 +10251,14 @@ impl App {
                 paint::gutter::strip(&mut self.fonts, lay, &self.document, 0, line, paper, ink)
             });
             if let Some(strip) = strip {
-                draw_strip(&mut buffer, size.width, view_px, inset, frame_y, &strip);
+                draw_strip(
+                    &mut buffer[page_at..],
+                    size.width,
+                    view_px,
+                    inset,
+                    frame_y,
+                    &strip,
+                );
             }
         }
         if let Some(thumb) = thumb {
@@ -10150,7 +10267,14 @@ impl App {
             } else {
                 self.theme.ui.scrollbar
             };
-            scrollbar::draw(&mut buffer, size.width, view_px, thumb, color, self.scale);
+            scrollbar::draw(
+                &mut buffer[page_at..],
+                size.width,
+                view_px,
+                thumb,
+                color,
+                self.scale,
+            );
         }
         // The editing cue: a hairline in the selection role along the
         // document's top edge, the title's mode word visible in the
@@ -10177,12 +10301,18 @@ impl App {
             if let Some(c) = self.caret {
                 if let Some(b) = c.geometry(lay, &self.document, &mut self.fonts) {
                     let (w, h) = (size.width, view_px);
-                    self.text_caret = Some(caret_bar(w, h, inset, frame_y, self.scale, b));
+                    // The bar is counted from the page's first row, and
+                    // the input method reads it in the window.
+                    let bar = caret_bar(w, h, inset, frame_y, self.scale, b);
+                    self.text_caret = Some(method::Area {
+                        y: bar.y + top_px as i32,
+                        ..bar
+                    });
                     if composing.is_some() {
                         composing_at = Some((c, b));
                     } else if self.blink_visible {
                         draw_caret(
-                            &mut buffer,
+                            &mut buffer[page_at..],
                             size.width,
                             view_px,
                             inset,
@@ -10209,7 +10339,7 @@ impl App {
             if let Some((canvas, stale)) = self.notice_canvas.as_mut() {
                 let face = c.face(lay, &self.document);
                 let gutter = self.cfg.gutter;
-                let spot = compose_spot(
+                let mut spot = compose_spot(
                     size.width,
                     inset,
                     frame_y,
@@ -10219,6 +10349,11 @@ impl App {
                     face,
                     &self.theme,
                 );
+                // The spot is counted from the page's first row, and
+                // the canvas is the window's.
+                let top = top_px as f32 / self.scale;
+                spot.top += top;
+                spot.text_top += top;
                 let mut painter = Painter::new(canvas, &mut self.fonts, stale.take(), self.scale);
                 compose::draw(&mut painter, shown, spot);
                 painter.composite(&mut buffer, size.width);
@@ -10258,7 +10393,7 @@ impl App {
                     &mut self.outline,
                     current,
                     owns_keys,
-                    view_px as f32 / self.scale,
+                    above_px as f32 / self.scale,
                 );
                 kept.show(scene, &mut self.fonts, self.scale, &mut buffer, size.width);
             }
@@ -10362,7 +10497,7 @@ impl App {
                         };
                         let row = (
                             0.0,
-                            view_px as f32 / self.scale,
+                            above_px as f32 / self.scale,
                             size.width as f32 / self.scale,
                         );
                         statusbar::draw(
@@ -10410,7 +10545,7 @@ impl App {
                     n.text(),
                     alpha,
                     size.width as f32 / self.scale,
-                    view_px as f32 / self.scale,
+                    above_px as f32 / self.scale,
                 );
                 painter.composite(&mut buffer, size.width);
                 *stale = painter.dirty();
@@ -10969,18 +11104,27 @@ impl ApplicationHandler for App {
                     MouseScrollDelta::LineDelta(_, lines) => -lines,
                     MouseScrollDelta::PixelDelta(p) => -p.y as f32 / self.line_step(),
                 };
-                let over_sidebar = (self.cursor.x as f32) < self.inset();
-                if let Some(overlay) = self.overlay.as_mut() {
-                    let result = overlay.scroll(lines);
-                    self.overlay_result(result);
-                } else if let Some(side) = self.sidebar.as_mut().filter(|_| over_sidebar) {
-                    side.wheel(lines * 3.0, &mut self.outline);
-                    self.move_ownership(PaneAct::WheelSidebar);
-                    self.update_hover();
-                    self.request_redraw();
-                } else {
-                    self.scroll_by(lines * 3.0 * self.line_step());
-                    self.move_ownership(PaneAct::WheelDocument);
+                let on_sidebar = self.sidebar.is_some() && (self.cursor.x as f32) < self.inset();
+                match pan_target(self.overlay.is_some(), self.over_status_bar(), on_sidebar) {
+                    PanTarget::Overlay => {
+                        if let Some(overlay) = self.overlay.as_mut() {
+                            let result = overlay.scroll(lines);
+                            self.overlay_result(result);
+                        }
+                    }
+                    PanTarget::Nothing => {}
+                    PanTarget::Sidebar => {
+                        if let Some(side) = self.sidebar.as_mut() {
+                            side.wheel(lines * 3.0, &mut self.outline);
+                        }
+                        self.move_ownership(PaneAct::WheelSidebar);
+                        self.update_hover();
+                        self.request_redraw();
+                    }
+                    PanTarget::Document => {
+                        self.scroll_by(lines * 3.0 * self.line_step());
+                        self.move_ownership(PaneAct::WheelDocument);
+                    }
                 }
             }
             // A drop opens the way the dialog does, unsaved edits guarded;
@@ -11033,10 +11177,13 @@ impl ApplicationHandler for App {
                     }
                     self.request_redraw();
                 } else if self.drag.is_some() {
-                    self.drag_to(position.y as f32);
+                    self.drag_to(position.y as f32 - self.page_top());
                 } else if self.selecting() {
-                    self.edge_scroll
-                        .moved(position.y as f32, self.viewport_h(), Instant::now());
+                    self.edge_scroll.moved(
+                        position.y as f32 - self.page_top(),
+                        self.viewport_h(),
+                        Instant::now(),
+                    );
                     self.extend_selection();
                 } else {
                     self.update_hover();
@@ -12863,6 +13010,72 @@ mod tests {
             Some(0.0),
             "up from the top holds the start"
         );
+    }
+
+    /// A window's rows: a margin above and under the page, as high as
+    /// the sidebar's pad at each scale, then the status bar. They add
+    /// up to the window. A comic has no margin, and neither has a
+    /// window too low for them.
+    #[test]
+    fn a_window_has_a_margin_above_and_under_the_page() {
+        use super::Rows;
+        let rows = Rows::of(false, true, 1.0, 600);
+        assert_eq!((rows.margin, rows.view, rows.bar), (10, 580, 0));
+        assert_eq!(rows.above_bar(), 600);
+        let rows = Rows::of(true, true, 1.0, 600);
+        assert_eq!((rows.margin, rows.view, rows.bar), (10, 556, 24));
+        assert_eq!(rows.above_bar(), 576, "the sidebar ends at the bar");
+        let rows = Rows::of(true, true, 1.25, 600);
+        assert_eq!(
+            (rows.margin, rows.view, rows.bar),
+            (13, 544, 30),
+            "12.5 rows of margin, rounded"
+        );
+        assert_eq!(Rows::of(false, false, 1.0, 600).view, 600, "a comic");
+        assert_eq!(Rows::of(true, false, 1.0, 600).view, 576, "a comic");
+        assert_eq!(Rows::of(false, true, 1.0, 80).margin, 10, "eight margins");
+        assert_eq!(Rows::of(false, true, 1.0, 79).margin, 0);
+        assert_eq!(Rows::of(false, true, 1.0, 79).view, 79);
+        for window_h in 0..700 {
+            for scale in [1.0, 1.1, 1.25, 1.4375, 2.0] {
+                for (bar, margins) in [(false, false), (false, true), (true, false), (true, true)] {
+                    let rows = Rows::of(bar, margins, scale, window_h);
+                    assert_eq!(
+                        2 * rows.margin + rows.view + rows.bar,
+                        window_h,
+                        "{window_h} rows at {scale}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The pointer on the page: its height less the margin, and on the
+    /// nearest row of the page when it is in a margin.
+    #[test]
+    fn the_pointer_in_a_margin_is_on_the_nearest_row_of_the_page() {
+        assert_eq!(super::page_y(10.0, 10.0, 580.0), 0.0);
+        assert_eq!(super::page_y(110.0, 10.0, 580.0), 100.0);
+        assert_eq!(super::page_y(3.0, 10.0, 580.0), 0.0, "the margin above");
+        assert_eq!(super::page_y(589.0, 10.0, 580.0), 579.0, "the last row");
+        assert_eq!(super::page_y(597.0, 10.0, 580.0), 579.0, "the margin under");
+        assert_eq!(super::page_y(42.0, 0.0, 600.0), 42.0, "no margin");
+        assert_eq!(super::page_y(5.0, 0.0, 0.0), 0.0, "no row");
+    }
+
+    /// The wheel and a swipe: an open dialog takes them wherever they
+    /// are, the status bar takes none, even over the sidebar's column,
+    /// then the sidebar or the page.
+    #[test]
+    fn the_status_bar_takes_no_wheel_and_no_swipe() {
+        use super::{pan_target, PanTarget};
+        assert!(pan_target(false, true, true) == PanTarget::Nothing);
+        assert!(pan_target(false, true, false) == PanTarget::Nothing);
+        assert!(pan_target(false, false, true) == PanTarget::Sidebar);
+        assert!(pan_target(false, false, false) == PanTarget::Document);
+        for (on_bar, on_sidebar) in [(false, false), (false, true), (true, false), (true, true)] {
+            assert!(pan_target(true, on_bar, on_sidebar) == PanTarget::Overlay);
+        }
     }
 
     /// The status bar takes a whole number of pixels from the view, at
