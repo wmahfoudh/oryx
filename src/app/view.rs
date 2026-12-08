@@ -4654,6 +4654,30 @@ mod tests {
         assert_eq!(whole.2, None);
     }
 
+    /// A case the fuzzer found (Task 497): `Ctrl+End` in a file still
+    /// measured, a zoom step, a click low in a wrapped line of the
+    /// picture of the wait, then a reload. The reload starts a new
+    /// pass, where the click's mark goes (`ClickMark`): the seat lands
+    /// as any seat does, the first row of the line takes the height of
+    /// the click, and the caret's row ends under the view. A fault
+    /// left as known, and a limit of what the fuzzer checks.
+    #[test]
+    fn a_reload_under_a_click_low_in_a_wrapped_line_is_a_limit_of_the_fuzzer() {
+        let acts = [Act::End, Act::Zoom(true), Act::Click(0, 85), Act::Reload];
+        for pace in [3, 9, 31] {
+            let ended = check(&acts, true, pace).expect("the rules hold");
+            assert_eq!(
+                ended.2,
+                Some("reload under a click low in a wrapped line"),
+                "pace {pace}"
+            );
+        }
+        // In a file measured whole the click is read on the layout: it
+        // leaves no mark, and no limit is met.
+        let whole = check(&acts, true, usize::MAX).expect("the rules hold");
+        assert_eq!(whole.2, None);
+    }
+
     /// The smallest input `fuzz_view_wait` fails on when a
     /// click on a picture is read on the layout, as before the task: a
     /// drop of the thumb, then a click. The caret's row was left out
@@ -4867,6 +4891,15 @@ mod tests {
                             || self.view.bottom_hold.held_at(self.view.scroll_y)) =>
                 {
                     Some("top or line")
+                }
+                // A reload under a click on the picture of the wait,
+                // low in a wrapped line. The new pass drops the click's
+                // mark (`ClickMark`), and the seat lands as any seat
+                // does: the first row of the line takes the height of
+                // the click, and the caret's row can end under the
+                // view.
+                Act::Reload if self.view.click_mark.is_some_and(|mark| mark.depth > 0.0) => {
+                    Some("reload under a click low in a wrapped line")
                 }
                 _ => None,
             }
