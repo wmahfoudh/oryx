@@ -10657,6 +10657,7 @@ mod tests {
                                             g.w.to_bits(),
                                             g.start,
                                             g.end,
+                                            g.level,
                                         )
                                     })
                                     .collect();
