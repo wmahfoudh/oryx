@@ -2212,9 +2212,11 @@ impl App {
 
     /// Whether a press of the right button at the pointer copies the
     /// selection (`right_click_copies`). A dialog owns the mouse as it
-    /// does for the other buttons, and a touch pan mutes it.
+    /// does for the other buttons, and a touch pan mutes it. With the
+    /// setting off nothing is read: the pointer's place asks the
+    /// window for its size, a request to the X server each time.
     fn right_press_copies(&self) -> bool {
-        if self.mouse_muted() {
+        if !self.config.copy_on_right_click || self.mouse_muted() {
             return false;
         }
         let selected = self.selection.is_some_and(|sel| !sel.is_empty());
@@ -3824,12 +3826,10 @@ impl App {
     /// page's width, with no cap: what the "Text width" row counts its steps
     /// from. A cap of that many characters leaves each row as it is, so
     /// the part of a character the page has beside them is not counted.
-    /// Zero for a window with no size and for a face that shapes
-    /// nothing, where the row offers `max` alone.
-    fn column_fits(&mut self) -> f32 {
-        let Some(avail) = self.page_width() else {
-            return 0.0;
-        };
+    /// Zero for a face that shapes nothing, where the row offers `max`
+    /// alone. `avail` is the page's width: a frame has it, and the
+    /// opening of the dialog asks `page_width`.
+    fn column_fits(&mut self, avail: f32) -> f32 {
         let character = self.column_char();
         if character <= 0.0 {
             return 0.0;
@@ -7788,7 +7788,10 @@ impl App {
         if self.overlay.is_some() {
             self.overlay_result(OverlayResult::Close);
         } else {
-            let fits = self.column_fits();
+            // A window with no size offers `max` alone.
+            let fits = self
+                .page_width()
+                .map_or(0.0, |avail| self.column_fits(avail));
             self.overlay = Some(Box::new(Settings::new(
                 self.fonts.families(),
                 settings::Values {
@@ -10099,7 +10102,7 @@ impl App {
         self.sync_column(avail);
         // What the page's width holds, for a dialog whose choices count
         // from it.
-        let column_fits = self.overlay.is_some().then(|| self.column_fits());
+        let column_fits = self.overlay.is_some().then(|| self.column_fits(avail));
         self.sync_comic_viewport(view_px as f32);
         let budget = if self.start_pass(avail) {
             OPEN_SLICE

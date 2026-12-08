@@ -93,7 +93,7 @@ mod tests {
         assert_eq!(BUSY_RISE, 2.0);
     }
 
-    /// The room in a window of 1000 by 600, where `409-busy-read.py`
+    /// The room in a window of 1000 by 600, where `409-dot-read.py`
     /// reads the sign with the status bar off.
     #[test]
     fn the_room_is_where_the_recipe_reads_it() {
