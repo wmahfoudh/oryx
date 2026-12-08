@@ -62,6 +62,7 @@ enum Row {
     StatusBar,
     InputMethod,
     CopyOnRightClick,
+    CodeTextSpacing,
     TextWidth,
     SaveOnFocusLoss,
     SaveAfterPause,
@@ -92,6 +93,7 @@ impl Tab {
                 Row::CodeFont,
                 Row::BodySize,
                 Row::CodeSize,
+                Row::CodeTextSpacing,
                 Row::TextWidth,
                 Row::LineNumbers,
             ],
@@ -111,6 +113,7 @@ impl Row {
             Row::StatusBar => "Status bar",
             Row::InputMethod => "Input method",
             Row::CopyOnRightClick => "Copy on right click",
+            Row::CodeTextSpacing => "Code/text spacing",
             Row::TextWidth => "Text width",
             Row::SaveOnFocusLoss => "Save on focus loss",
             Row::SaveAfterPause => "Save after a pause",
@@ -124,7 +127,9 @@ impl Row {
             Row::BodyFont | Row::BodySize => "markdown pages, books and text files",
             Row::CodeFont | Row::CodeSize => "code files, code in a page and the markdown editor",
             Row::InterfaceScale => "the page, the sidebar and the dialogs",
-            Row::LineNumbers => "code files, text files and the markdown editor",
+            Row::LineNumbers | Row::CodeTextSpacing => {
+                "code files, text files and the markdown editor"
+            }
             Row::StatusBar => "the path, the caret and the count, at the bottom",
             Row::InputMethod => "to type Chinese, Japanese or Korean",
             Row::CopyOnRightClick => "a right click on the page copies the selection",
@@ -253,6 +258,27 @@ pub fn step_width(chars: Option<u32>, fits: f32, delta: i32) -> Option<u32> {
     Some((under * WIDTH_STEP).max(WIDTH_MIN))
 }
 
+/// The line spacing's ends and step, in percents of the standard space
+/// between the lines, and the value at install. A value written by
+/// hand in the settings file is held between the two ends.
+pub const SPACING_MIN: u32 = 40;
+pub const SPACING_MAX: u32 = 200;
+pub const SPACING_STEP: u32 = 10;
+pub const SPACING_STANDARD: u32 = 100;
+
+/// One step of a line spacing row: to the next multiple of
+/// `SPACING_STEP`, up or down, between the two ends. A value written by
+/// hand between two multiples steps to the nearest.
+pub fn step_spacing(percent: u32, delta: i32) -> u32 {
+    let percent = percent.clamp(SPACING_MIN, SPACING_MAX);
+    let stepped = match delta {
+        0 => percent,
+        up if up > 0 => (percent / SPACING_STEP + 1) * SPACING_STEP,
+        _ => (percent.div_ceil(SPACING_STEP) - 1) * SPACING_STEP,
+    };
+    stepped.clamp(SPACING_MIN, SPACING_MAX)
+}
+
 /// The scale as a signed percent around the detected baseline, "0" at
 /// the baseline itself.
 pub fn ui_scale_label(scale: f32) -> String {
@@ -305,6 +331,7 @@ pub struct Settings {
     copy_on_right_click: bool,
     save_on_focus_loss: bool,
     save_after_pause: u32,
+    code_text_spacing: u32,
     text_width: Option<u32>,
     /// The whole characters a row of the text column holds at the
     /// page's width (`Overlay::column_fits`).
@@ -330,6 +357,7 @@ pub struct Values {
     pub copy_on_right_click: bool,
     pub save_on_focus_loss: bool,
     pub save_after_pause: u32,
+    pub code_text_spacing: u32,
     pub text_width: Option<u32>,
     /// The whole characters a row of the text column holds at the
     /// page's width.
@@ -350,6 +378,7 @@ impl Settings {
             copy_on_right_click,
             save_on_focus_loss,
             save_after_pause,
+            code_text_spacing,
             text_width,
             fits,
         } = values;
@@ -366,6 +395,7 @@ impl Settings {
             copy_on_right_click,
             save_on_focus_loss,
             save_after_pause,
+            code_text_spacing,
             text_width,
             fits,
             tab: TABS[0],
@@ -433,6 +463,7 @@ impl Settings {
             Row::StatusBar => on_off(self.status_bar),
             Row::InputMethod => on_off(self.input_method),
             Row::CopyOnRightClick => on_off(self.copy_on_right_click),
+            Row::CodeTextSpacing => Shown::Stepped(format!("{}%", self.code_text_spacing)),
             Row::TextWidth => Shown::Stepped(width_label(self.text_width)),
             Row::SaveOnFocusLoss => on_off(self.save_on_focus_loss),
             Row::SaveAfterPause => Shown::Stepped(autosave::pause_label(self.save_after_pause)),
@@ -511,6 +542,7 @@ impl Settings {
             | Row::BodySize
             | Row::CodeSize
             | Row::InterfaceScale
+            | Row::CodeTextSpacing
             | Row::TextWidth
             | Row::SaveAfterPause => return None,
         };
@@ -526,6 +558,10 @@ impl Settings {
             Some(Row::CodeSize) => self.code_size = step_size(self.code_size, delta),
             Some(Row::InterfaceScale) => {
                 self.ui_scale = step_ui_scale(self.ui_scale, delta * UI_SCALE_STEP);
+            }
+            Some(Row::CodeTextSpacing) => {
+                self.code_text_spacing = step_spacing(self.code_text_spacing, delta as i32);
+                return OverlayResult::Apply(Action::SetCodeTextSpacing(self.code_text_spacing));
             }
             Some(Row::TextWidth) => {
                 self.text_width = step_width(self.text_width, self.fits, delta as i32);
@@ -956,6 +992,7 @@ mod tests {
             copy_on_right_click: false,
             save_on_focus_loss: false,
             save_after_pause: 0,
+            code_text_spacing: 100,
             text_width: None,
             // A page 1920 wide in the code face at 20: 1612.8 px of
             // text, 11.99 px a character.
@@ -1020,6 +1057,7 @@ mod tests {
             copy_on_right_click: s.copy_on_right_click,
             save_on_focus_loss: s.save_on_focus_loss,
             save_after_pause: s.save_after_pause,
+            code_text_spacing: s.code_text_spacing,
             text_width: s.text_width,
             fits: s.fits,
         }
@@ -1048,6 +1086,10 @@ mod tests {
             (
                 Row::SaveAfterPause,
                 before.save_after_pause != now.save_after_pause,
+            ),
+            (
+                Row::CodeTextSpacing,
+                before.code_text_spacing != now.code_text_spacing,
             ),
             (Row::TextWidth, before.text_width != now.text_width),
         ];
@@ -1088,6 +1130,9 @@ mod tests {
             (Row::SaveAfterPause, Action::SetSaveAfterPause(seconds)) => {
                 *seconds == s.save_after_pause
             }
+            (Row::CodeTextSpacing, Action::SetCodeTextSpacing(percent)) => {
+                *percent == s.code_text_spacing
+            }
             (Row::TextWidth, Action::SetTextWidth(chars)) => *chars == s.text_width,
             _ => false,
         }
@@ -1125,6 +1170,7 @@ mod tests {
                         "Code font",
                         "Body size",
                         "Code size",
+                        "Code/text spacing",
                         "Text width",
                         "Line numbers",
                     ]
@@ -1222,7 +1268,8 @@ mod tests {
     /// The recipes that open the dialog count the rows with Down:
     /// twice for "Input method" (`419-setting.sh`), three times for
     /// "Copy on right click" (`492-right.sh`), and `Tab` then four
-    /// times for "Text width" (`487-width.sh`).
+    /// times for "Code/text spacing" (`497-spacing.sh`), five times
+    /// for "Text width" (`487-width.sh`).
     #[test]
     fn the_rows_are_where_the_recipes_count_them() {
         let general = Tab::General.rows();
@@ -1230,7 +1277,8 @@ mod tests {
         assert_eq!(general.get(3), Some(&Row::CopyOnRightClick));
         assert_eq!(TABS[1], Tab::Text);
         assert_eq!(Tab::Text.rows().first(), Some(&Row::BodyFont));
-        assert_eq!(Tab::Text.rows().get(4), Some(&Row::TextWidth));
+        assert_eq!(Tab::Text.rows().get(4), Some(&Row::CodeTextSpacing));
+        assert_eq!(Tab::Text.rows().get(5), Some(&Row::TextWidth));
     }
 
     #[test]
@@ -1543,6 +1591,69 @@ mod tests {
         assert_eq!(width_label(Some(70)), "70");
     }
 
+    /// A spacing steps by ten between 40 and 200. A value written by
+    /// hand between two tens steps to the nearest.
+    #[test]
+    fn a_spacing_steps_by_ten_between_its_two_ends() {
+        // The value, after Left, after Right.
+        let cases = [
+            (100, 90, 110),
+            (50, 40, 60),
+            (40, 40, 50),
+            (190, 180, 200),
+            (200, 190, 200),
+            (115, 110, 120),
+            (41, 40, 50),
+            (199, 190, 200),
+        ];
+        for (percent, left, right) in cases {
+            assert_eq!(step_spacing(percent, -1), left, "{percent}, left");
+            assert_eq!(step_spacing(percent, 1), right, "{percent}, right");
+            assert_eq!(step_spacing(percent, 0), percent);
+        }
+        // A value out of the range, which the settings file holds
+        // before the dialog reads it, comes back inside at a step.
+        for percent in [0, 7, 39, 201, 5000, u32::MAX] {
+            for delta in [-1, 1] {
+                let stepped = step_spacing(percent, delta);
+                assert!(
+                    (SPACING_MIN..=SPACING_MAX).contains(&stepped),
+                    "{percent}, {delta}: {stepped}"
+                );
+            }
+        }
+    }
+
+    /// The row opens at 100%, walks up to 200% and down to 40%, and
+    /// stays at each end.
+    #[test]
+    fn the_code_text_spacing_row_walks_its_range_and_stays_at_its_ends() {
+        let mut s = settings();
+        select(&mut s, Row::CodeTextSpacing);
+        assert!(matches!(s.shown(Row::CodeTextSpacing), Shown::Stepped(text) if text == "100%"));
+        let step = |s: &mut Settings, key| {
+            let OverlayResult::Apply(Action::SetCodeTextSpacing(percent)) = press(s, key) else {
+                panic!("{key:?} steps the row");
+            };
+            percent
+        };
+        let up: Vec<u32> = (0..12)
+            .map(|_| step(&mut s, NamedKey::ArrowRight))
+            .collect();
+        assert_eq!(up[..10], [110, 120, 130, 140, 150, 160, 170, 180, 190, 200]);
+        assert_eq!(up[10..], [200, 200], "the row stays at 200%");
+        assert!(matches!(s.shown(Row::CodeTextSpacing), Shown::Stepped(text) if text == "200%"));
+        let down: Vec<u32> = (0..18).map(|_| step(&mut s, NamedKey::ArrowLeft)).collect();
+        let tens: Vec<u32> = (4..=19).rev().map(|ten| ten * 10).collect();
+        assert_eq!(down[..16], tens[..], "190 down to 40 in 16 presses");
+        assert_eq!(down[16..], [40, 40], "the row stays at 40%");
+        assert!(matches!(s.shown(Row::CodeTextSpacing), Shown::Stepped(text) if text == "40%"));
+        assert!(
+            matches!(press(&mut s, NamedKey::Enter), OverlayResult::Open),
+            "a number has nothing to flip"
+        );
+    }
+
     /// Each step down from `max` narrows the column, down to the least
     /// value, and each step up widens it, back to `max`.
     #[test]
@@ -1830,6 +1941,11 @@ mod tests {
         assert_eq!(Row::BodyFont.applies_to(), Row::BodySize.applies_to());
         assert_eq!(Row::CodeFont.applies_to(), Row::CodeSize.applies_to());
         assert_ne!(Row::BodySize.applies_to(), Row::CodeSize.applies_to());
+        // The spacing reaches the files that show line numbers.
+        assert_eq!(
+            Row::CodeTextSpacing.applies_to(),
+            Row::LineNumbers.applies_to()
+        );
         for tab in TABS {
             for row in tab.rows() {
                 assert!(!row.applies_to().is_empty(), "{row:?}");
@@ -1937,6 +2053,7 @@ mod tests {
                 prop_assert!((SIZE_MIN..=SIZE_MAX).contains(&s.body_size));
                 prop_assert!((SIZE_MIN..=SIZE_MAX).contains(&s.code_size));
                 prop_assert!((UI_SCALE_MIN..=UI_SCALE_MAX).contains(&s.ui_scale));
+                prop_assert!((SPACING_MIN..=SPACING_MAX).contains(&s.code_text_spacing));
                 match result {
                     OverlayResult::Open => prop_assert!(now.is_empty()),
                     OverlayResult::Apply(action) => {

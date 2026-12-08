@@ -24,6 +24,21 @@ impl Measures {
         gap: 1.0,
     };
 
+    /// The measures of a line spacing, a percent of the standard space.
+    /// The percent counts the space between the lines, not the row: a
+    /// row is its text and half the percent of it, so 40 gives 1.2
+    /// times the size, 100 the standard 1.5 and 200 gives 2. The space
+    /// around a block follows the percent itself.
+    pub fn spaced(percent: u32) -> Measures {
+        // In `f64`, so that each whole percent gives the `f32` nearest
+        // to its value, and 100 the standard to the bit.
+        let share = f64::from(percent) / 100.0;
+        Measures {
+            line: (1.0 + f64::from(LINE_HEIGHT - 1.0) * share) as f32,
+            gap: share as f32,
+        }
+    }
+
     /// The height of a row of text of `size`.
     pub fn row(&self, size: f32) -> f32 {
         self.line * size
@@ -99,5 +114,53 @@ pub fn heading_scale(level: u8) -> f32 {
         4 => 1.15,
         5 => 1.0,
         _ => 0.9,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// At 100 the spacing is the standard to the bit: a page laid out
+    /// with the setting at its install value is the page of before.
+    #[test]
+    fn a_spacing_of_100_is_the_standard_to_the_bit() {
+        let spaced = Measures::spaced(100);
+        assert_eq!(spaced.line.to_bits(), Measures::STANDARD.line.to_bits());
+        assert_eq!(spaced.gap.to_bits(), Measures::STANDARD.gap.to_bits());
+        for size in [8.0, 17.0, 20.0, 22.0, 24.2, 32.0] {
+            assert_eq!(
+                spaced.row(size).to_bits(),
+                Measures::STANDARD.row(size).to_bits(),
+                "a row of {size}"
+            );
+        }
+    }
+
+    /// The percent counts the space between the lines: a row keeps its
+    /// text, and the half of it that the standard adds follows the
+    /// percent.
+    #[test]
+    fn a_spacing_scales_the_space_and_leaves_the_text_its_height() {
+        let cases = [
+            (40, 1.2, 0.4),
+            (50, 1.25, 0.5),
+            (150, 1.75, 1.5),
+            (200, 2.0, 2.0),
+        ];
+        for (percent, line, gap) in cases {
+            let spaced = Measures::spaced(percent);
+            assert_eq!(spaced.line, line, "{percent}%");
+            assert_eq!(spaced.gap, gap, "{percent}%");
+        }
+        // At the code size of the install a step is a whole row.
+        let rows: Vec<f32> = (40..=200)
+            .step_by(10)
+            .map(|percent| Measures::spaced(percent).row(20.0))
+            .collect();
+        let whole: Vec<f32> = (24..=40).map(|row| row as f32).collect();
+        assert_eq!(rows, whole);
+        // The space under a block follows the percent.
+        assert_eq!(Measures::spaced(200).space_below(20.0), 14.0);
     }
 }

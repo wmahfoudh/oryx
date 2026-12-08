@@ -195,6 +195,12 @@ On a wide screen, the lines are long. With `Text width`, in the Text tab of the 
 
 A text file is shown in the body font, where the letters have different widths. The number is then an average: a line has about that many letters of English text.
 
+### Line spacing
+
+With `Code/text spacing`, in the Text tab of the settings (`Ctrl+,`), you choose the space between the lines: 100% is the standard, and you can go from 40% to 200% in steps of 10%. The size of the text does not change.
+
+`Code/text spacing` applies to code files and text files, and to markdown files while you edit them. The markdown page you read, books and the PDF are unaffected.
+
 ### Writing
 
 The usual keys work: typing, selecting, `Ctrl+X` and `Ctrl+V`, `Ctrl+Z` to undo, `Ctrl+Shift+Z` or `Ctrl+Y` to redo. Typing stays instant in a file of several megabytes.

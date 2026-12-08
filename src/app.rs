@@ -295,6 +295,11 @@ pub fn run(
         body_size: config.body_size,
         code_size: config.code_size,
         justify: justify_pref(&config, &document),
+        measures: line_measures(
+            &config,
+            paint::gutter::numbered(&document),
+            refused_at_start,
+        ),
         ..ViewConfig::default()
     };
     let theme_choice = theme_name.as_deref().unwrap_or(&config.theme);
@@ -1123,6 +1128,21 @@ fn justify_pref(config: &Config, doc: &Document) -> bool {
 /// that did not open is a text of Oryx, not that file.
 fn column_capped(markdown_source: bool, text_file: bool, notice: bool) -> bool {
     !notice && (markdown_source || text_file)
+}
+
+/// The measures a document is laid out with. A file of lines, which is
+/// a code file, a text file or the editor of a markdown file, takes the
+/// "Code/text spacing" setting, read or edited: it shows the same lines
+/// in the same face either way, so nothing is laid out again between
+/// the two. A markdown page, a book and the help page have the
+/// standard measures. So does the notice of a file that did not open,
+/// a text of Oryx and not that file.
+fn line_measures(config: &Config, lines: bool, notice: bool) -> metrics::Measures {
+    if lines && !notice {
+        metrics::Measures::spaced(config.code_text_spacing)
+    } else {
+        metrics::Measures::STANDARD
+    }
 }
 
 /// The comic display ladder, ordered by magnification: page width,
@@ -2632,8 +2652,10 @@ impl App {
                 theme: self.theme.clone(),
             };
             self.edit_park = Some(Box::new(parked));
-            // The justification is the page's: the source view has none.
+            // The justification is the page's: the source view has none,
+            // and its rows are those of a file of lines.
             self.cfg.justify = justify_pref(&self.config, &self.document);
+            self.cfg.measures = self.wanted_measures();
             self.swapped_document(None, None);
             // The reading scroll means nothing in the source view: the
             // two documents share no coordinate but the bytes. The row
@@ -2809,9 +2831,11 @@ impl App {
                 // it here would cost a parse of the whole page for nothing.
                 self.document = parked.document;
                 self.layout_width = parked.layout_width;
-                // The page takes its justification back before its kept
-                // layout is weighed against the settings of the moment.
+                // The page takes its justification and its measures back
+                // before its kept layout is weighed against the settings
+                // of the moment.
                 self.cfg.justify = justify_pref(&self.config, &self.document);
+                self.cfg.measures = self.wanted_measures();
                 let (layout, pass) = kept_layout(
                     parked.layout,
                     parked.pass,
@@ -2829,6 +2853,7 @@ impl App {
                     self.document = edit::rendered_document(kind, &text);
                 }
                 self.cfg.justify = justify_pref(&self.config, &self.document);
+                self.cfg.measures = self.wanted_measures();
                 self.swapped_document(None, None);
                 self.outline = OutlineTree::build(&self.document);
             }
@@ -3872,6 +3897,37 @@ impl App {
             self.band = None;
         }
         self.cfg.column = wanted;
+    }
+
+    /// The measures the document on screen is laid out with
+    /// (`line_measures`).
+    fn wanted_measures(&self) -> metrics::Measures {
+        let lines = paint::gutter::numbered(&self.document);
+        line_measures(&self.config, lines, self.open_failed)
+    }
+
+    /// Keeps the rows of a file of lines in step with the "Code/text
+    /// spacing" setting. A document gets its measures where it takes
+    /// the screen, so what this finds is a step of the dialog's row. It
+    /// is a zoom step for the view, by the ratio of the two heights of
+    /// a row: the caret's row keeps its height on the screen in the
+    /// editor, and the line at the top of the view stays there while
+    /// reading. Called in each frame before a pass starts, and
+    /// `layout_begin` takes the measures for the layout: a pass has
+    /// those of the frame that starts it.
+    fn sync_measures(&mut self) {
+        let wanted = self.wanted_measures();
+        if wanted == self.cfg.measures {
+            return;
+        }
+        if self.layout.is_some() {
+            let ratio = wanted.line / self.cfg.measures.line;
+            let (view, page) = self.page();
+            view.zoom_step(&page, ratio);
+            self.layout = None;
+            self.band = None;
+        }
+        self.cfg.measures = wanted;
     }
 
     /// An edit schedules its count itself. Two edits inside one frame
@@ -7809,6 +7865,7 @@ impl App {
                     copy_on_right_click: self.config.copy_on_right_click,
                     save_on_focus_loss: self.config.save_on_focus_loss,
                     save_after_pause: self.config.save_after_pause,
+                    code_text_spacing: self.config.code_text_spacing,
                     text_width: self.config.text_width,
                     fits,
                 },
@@ -8489,6 +8546,7 @@ impl App {
         self.sel_anchor = None;
         self.pending_recolor.clear();
         self.cfg.justify = justify_pref(&self.config, &self.document);
+        self.cfg.measures = self.wanted_measures();
         // Another window may have filed this book's place since this one
         // read the list.
         if self.document.book_id.is_some() {
@@ -8943,6 +9001,7 @@ impl App {
         self.start_highlight(load::pending(&self.document));
         self.outline = OutlineTree::build(&self.document);
         self.cfg.justify = justify_pref(&self.config, &self.document);
+        self.cfg.measures = self.wanted_measures();
         // The help opens in automatic direction. The direction of the
         // document set aside is its own: the stash keeps it, and
         // `help_return` gives it back.
@@ -9018,11 +9077,13 @@ impl App {
         self.book_toc = stash.book_toc;
         self.disk_seen = stash.disk_seen;
         self.new_file = stash.new_file;
-        // The document takes its direction and its justification back
-        // before its kept layout is weighed against the settings of the
-        // moment, with the room and the cap that layout was made with.
+        // The document takes its direction, its justification and its
+        // measures back before its kept layout is weighed against the
+        // settings of the moment, with the room and the cap that layout
+        // was made with.
         give_view_back(&mut self.cfg, &stash.cfg);
         self.cfg.justify = justify_pref(&self.config, &self.document);
+        self.cfg.measures = self.wanted_measures();
         // A view that the help page still kept is not this document's.
         self.view.kept_view = None;
         self.layout = stash.layout;
@@ -9421,6 +9482,12 @@ impl App {
             OverlayResult::Apply(Action::SetTextWidth(chars)) => {
                 // The next frame gives the column its cap (`sync_column`).
                 self.config.text_width = chars;
+                self.view_dirty = true;
+            }
+            OverlayResult::Apply(Action::SetCodeTextSpacing(percent)) => {
+                // The next frame gives a file of lines its rows
+                // (`sync_measures`).
+                self.config.code_text_spacing = percent;
                 self.view_dirty = true;
             }
             OverlayResult::Apply(Action::SetSaveAfterPause(seconds)) => {
@@ -10103,6 +10170,7 @@ impl App {
         let above_px = rows.above_bar();
         self.sync_gutter(avail);
         self.sync_column(avail);
+        self.sync_measures();
         // What the page's width holds, for a dialog whose choices count
         // from it.
         let column_fits = self.overlay.is_some().then(|| self.column_fits(avail));
@@ -13337,6 +13405,39 @@ mod tests {
         assert!(
             !super::column_capped(false, true, true),
             "the notice of a file that did not open is not that file"
+        );
+    }
+
+    #[test]
+    fn a_file_of_lines_takes_the_code_text_spacing() {
+        use super::line_measures;
+        use oryx::layout::metrics;
+        use oryx::platform::config::Config;
+        let config = Config {
+            code_text_spacing: 150,
+            ..Config::default()
+        };
+        let spaced = metrics::Measures::spaced(150);
+        assert_ne!(spaced, metrics::Measures::STANDARD);
+        assert_eq!(
+            line_measures(&config, true, false),
+            spaced,
+            "a code file, a text file, the editor of a markdown file"
+        );
+        assert_eq!(
+            line_measures(&config, false, false),
+            metrics::Measures::STANDARD,
+            "a markdown page, a book, the help page"
+        );
+        assert_eq!(
+            line_measures(&config, true, true),
+            metrics::Measures::STANDARD,
+            "the notice of a file that did not open is not that file"
+        );
+        // At install a file of lines has the rows of before.
+        assert_eq!(
+            line_measures(&Config::default(), true, false),
+            metrics::Measures::STANDARD
         );
     }
 

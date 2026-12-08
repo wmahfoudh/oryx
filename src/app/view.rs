@@ -1684,7 +1684,8 @@ impl View {
 
     /// A zoom step, before the layout is dropped. The view keeps its
     /// place: the caret's row in the editor, the top of the view on
-    /// the page.
+    /// the page. A step of the line spacing is the same step, with the
+    /// ratio of the two heights of a row (`App::sync_measures`).
     pub(super) fn zoom_step(&mut self, page: &Page, ratio: f32) {
         let end_waits = self.end_waits();
         self.keep_view(page);
@@ -2512,6 +2513,22 @@ mod tests {
             self.lay = None;
         }
 
+        /// A step of the line spacing, as the frame after it applies
+        /// it: `App::sync_measures`.
+        fn spacing(&mut self, percent: u32) {
+            let wanted = metrics::Measures::spaced(percent);
+            if wanted == self.cfg.measures {
+                return;
+            }
+            if self.lay.is_some() {
+                let ratio = wanted.line / self.cfg.measures.line;
+                let (view, page) = self.page();
+                view.zoom_step(&page, ratio);
+                self.lay = None;
+            }
+            self.cfg.measures = wanted;
+        }
+
         /// A drop of the scrollbar's thumb at `share` of its track:
         /// `App::drag_to`.
         fn thumb(&mut self, share: f32) {
@@ -2545,7 +2562,7 @@ mod tests {
                     (top, self.cfg.body_size * self.cfg.zoom)
                 }
             };
-            Some((top, metrics::LINE_HEIGHT * size))
+            Some((top, self.cfg.measures.row(size)))
         }
 
         /// `App::scroll_match_into_view` for a match the reader asked
@@ -2874,6 +2891,74 @@ mod tests {
             bench.view.scroll_y, left,
             "the jump left the view at {left}, and the measure moved it"
         );
+    }
+
+    /// A step of the line spacing in the editor: the rows take their
+    /// new height, and the caret's row keeps its height on the screen,
+    /// as at a zoom step. The same in a file measured a few lines a
+    /// frame and in one measured whole.
+    #[test]
+    fn a_step_of_the_spacing_keeps_the_caret_s_row_where_it_is() {
+        for pace in [3, usize::MAX] {
+            for percent in [40, 200] {
+                let mut bench = Bench::new(numbered(LINES), true, pace);
+                bench.frame();
+                bench.go_to(200);
+                bench.settle(REST);
+                bench.click(40.0, 100.0);
+                bench.frame();
+                let caret = bench.caret.expect("a caret").offset;
+                let below = |bench: &mut Bench| {
+                    let scroll = bench.view.scroll_y;
+                    let (_, page) = bench.page();
+                    page.editor_row_y(caret).expect("the caret's row") - scroll
+                };
+                let (before, row) = (below(&mut bench), bench.row_h());
+                bench.spacing(percent);
+                bench.frame();
+                bench.settle(REST);
+                let what = format!("pace {pace}, {percent}%");
+                assert_eq!(bench.caret.expect("a caret").offset, caret, "{what}");
+                assert_ne!(bench.row_h(), row, "{what}: the rows moved");
+                assert_eq!(
+                    bench.row_h(),
+                    metrics::Measures::spaced(percent).row(row / 1.5),
+                    "{what}: the rows have their new height"
+                );
+                assert_eq!(below(&mut bench), before, "{what}");
+                assert!(!bench.view.waits(), "{what}: nothing waits");
+                assert_eq!(bench.bounds(), Ok(()), "{what}");
+            }
+        }
+    }
+
+    /// A step of the line spacing while reading: the line at the top
+    /// of the view stays there, where the same distance in pixels
+    /// would show other lines.
+    #[test]
+    fn a_step_of_the_spacing_keeps_the_top_line_while_reading() {
+        for pace in [3, usize::MAX] {
+            for percent in [40, 200] {
+                let mut bench = Bench::new(numbered(LINES), false, pace);
+                bench.settle(REST);
+                bench.wheel(40.0);
+                bench.frame();
+                let (top, scroll) = (bench.top_row(), bench.view.scroll_y);
+                assert!(top > 50, "the wheel went down the file, to row {top}");
+                bench.spacing(percent);
+                bench.frame();
+                bench.settle(REST);
+                let what = format!("pace {pace}, {percent}%");
+                assert_eq!(bench.top_row(), top, "{what}");
+                assert_ne!(bench.view.scroll_y, scroll, "{what}: the rows moved");
+                assert!(!bench.view.waits(), "{what}: nothing waits");
+                // Back at 100% the view is the one the reader had.
+                bench.spacing(100);
+                bench.frame();
+                bench.settle(REST);
+                assert_eq!(bench.top_row(), top, "{what}, back");
+            }
+        }
     }
 
     /// What starts the measure again under a request that waits: a
@@ -4629,6 +4714,8 @@ mod tests {
         Click(u16, u16),
         /// A zoom step, in or back out.
         Zoom(bool),
+        /// A step of the line spacing: tight, standard or loose.
+        Spacing(u8),
         /// A new width of the window, narrow or back.
         Width(bool),
         /// A drop of the scrollbar's thumb, at a percentage of its track.
@@ -4652,6 +4739,7 @@ mod tests {
                     | Act::Home
                     | Act::Letter
                     | Act::Zoom(_)
+                    | Act::Spacing(_)
                     | Act::Width(_)
                     | Act::Reload
             )
@@ -4721,6 +4809,10 @@ mod tests {
                     self.zoom(if up { 1.25 } else { 1.0 });
                     false
                 }
+                Act::Spacing(which) => {
+                    self.spacing([40, 100, 200][usize::from(which) % 3]);
+                    false
+                }
                 Act::Width(narrow) => {
                     self.width = if narrow { 480.0 } else { 600.0 };
                     false
@@ -4745,26 +4837,31 @@ mod tests {
         fn gap(&mut self, act: Act) -> Option<&'static str> {
             match act {
                 // Not a fault, the rule of `Kept::of`: a caret whose
-                // row an edge cuts is left where it is, and a zoom step
-                // or a new width keeps the view by its top. The row,
-                // which grows or moves, can end under the view.
-                Act::Zoom(_) | Act::Width(_) if self.editing && self.caret_row_cut() => {
+                // row an edge cuts is left where it is, and a zoom
+                // step, a step of the spacing or a new width keeps the
+                // view by its top. The row, which grows or moves, can
+                // end under the view.
+                Act::Zoom(_) | Act::Spacing(_) | Act::Width(_)
+                    if self.editing && self.caret_row_cut() =>
+                {
                     Some("caret's row cut by an edge")
                 }
                 // Not a fault, a limit of the comparison. While
-                // reading, a zoom step or a new width keeps the top of
-                // the view, and a jump that still waits keeps its line
-                // at the height asked, or the end of the file: the two views are a row or so
-                // apart, by how far the measure was.
-                // A zoom step or a new width with the caret on a lower
+                // reading, such a step keeps the top of the view, and a
+                // jump that still waits keeps its line at the height
+                // asked, or the end of the file: the two views are a
+                // row or so apart, by how far the measure was.
+                // Such a step with the caret on a lower
                 // row of a wrapped line: where the layout does not hold
                 // the row when the kept view comes back, the line's
                 // first row takes the caret's height, and the caret's
                 // row can end under the view.
-                Act::Zoom(_) | Act::Width(_) if self.editing && self.caret_line_wraps() => {
+                Act::Zoom(_) | Act::Spacing(_) | Act::Width(_)
+                    if self.editing && self.caret_line_wraps() =>
+                {
                     Some("kept caret on a wrapped line")
                 }
-                Act::Zoom(_) | Act::Width(_)
+                Act::Zoom(_) | Act::Spacing(_) | Act::Width(_)
                     if !self.editing
                         && (self.view.landing_waits()
                             || self.view.bottom_hold.held_at(self.view.scroll_y)) =>
@@ -4867,6 +4964,7 @@ mod tests {
             3 => Just(Act::Letter),
             2 => (0u16..560, 0u16..200).prop_map(|(x, y)| Act::Click(x, y)),
             2 => any::<bool>().prop_map(Act::Zoom),
+            2 => (0u8..3).prop_map(Act::Spacing),
             1 => any::<bool>().prop_map(Act::Width),
             2 => (0u8..=100).prop_map(Act::Thumb),
             2 => Just(Act::Back),
@@ -4896,7 +4994,7 @@ mod tests {
                 .bounds()
                 .map_err(|what| format!("after act {index}, {act:?}: {what}"))?;
             match act {
-                Act::Frames(_) | Act::Zoom(_) | Act::Width(_) => {}
+                Act::Frames(_) | Act::Zoom(_) | Act::Spacing(_) | Act::Width(_) => {}
                 // A step back brings the view that was left, with the
                 // caret out of it when the reader had scrolled away.
                 Act::Wheel(_) | Act::Thumb(_) | Act::Back => caret_shown = None,

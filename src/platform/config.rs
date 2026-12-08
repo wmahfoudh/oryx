@@ -14,7 +14,8 @@ use crate::export::ExportSettings;
 use crate::platform::{folders, save};
 use crate::style::fonts::{BODY_FAMILY, CODE_FAMILY};
 use crate::ui::settings::{
-    whole_percent, SIZE_MAX, SIZE_MIN, UI_SCALE_MAX, UI_SCALE_MIN, WIDTH_MIN, WIDTH_MOST,
+    whole_percent, SIZE_MAX, SIZE_MIN, SPACING_MAX, SPACING_MIN, SPACING_STANDARD, UI_SCALE_MAX,
+    UI_SCALE_MIN, WIDTH_MIN, WIDTH_MOST,
 };
 use crate::ui::sidebar::{MAX_WIDTH, MIN_WIDTH};
 
@@ -87,6 +88,12 @@ pub struct Config {
     /// honored as it stands, from 40 to 1000, and 0 is no cap.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text_width: Option<u32>,
+    /// The space between the lines of a code file, of a text file and
+    /// of the editor of a markdown file, as a percent of the standard
+    /// space; 100 by default. A row in the settings dialog offers the
+    /// tens from 40 to 200; a value written by hand is honored as it
+    /// stands, between the same two ends.
+    pub code_text_spacing: u32,
     /// Where the welcome page's tips stand in their rotation: the index
     /// of the next tip to show. Advances each time the page shows one,
     /// at a launch with no file or on the link under the tip.
@@ -159,6 +166,7 @@ impl Default for Config {
             input_method: false,
             copy_on_right_click: false,
             text_width: None,
+            code_text_spacing: SPACING_STANDARD,
             tip: 0,
             export: None,
             window: None,
@@ -429,6 +437,7 @@ impl Config {
             .text_width
             .filter(|&chars| chars > 0)
             .map(|chars| chars.clamp(WIDTH_MIN, WIDTH_MOST));
+        self.code_text_spacing = self.code_text_spacing.clamp(SPACING_MIN, SPACING_MAX);
         self.sidebar_width = held(
             self.sidebar_width,
             defaults.sidebar_width,
@@ -814,6 +823,7 @@ mod tests {
             input_method: true,
             copy_on_right_click: true,
             text_width: Some(70),
+            code_text_spacing: 130,
             tip: 7,
             export: None,
             window: None,
@@ -1281,6 +1291,53 @@ mod tests {
             let loaded = load_from(&path);
             std::fs::remove_file(&path).unwrap();
             assert_eq!(loaded.text_width, read, "text_width = {written}");
+        }
+    }
+
+    /// A file with no key reads 100, and a save of another setting
+    /// leaves it without the key. A step of the row is kept.
+    #[test]
+    fn the_code_text_spacing_is_100_with_no_key_and_a_save_keeps_a_step() {
+        assert_eq!(Config::default().code_text_spacing, 100);
+        let path = temp_path("no-spacing-key.toml");
+        std::fs::write(&path, "theme = \"nord\"\n").unwrap();
+        let (mut config, seen) = load_with_baseline(&path);
+        assert_eq!(config.code_text_spacing, 100, "an older config reads 100");
+        config.line_numbers = true;
+        let seen = save_changes(&path, &config, &seen);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("code_text_spacing"), "{text}");
+        config.code_text_spacing = 130;
+        let _ = save_changes(&path, &config, &seen);
+        let text = std::fs::read_to_string(&path).unwrap();
+        let on_disk = load_from(&path);
+        std::fs::remove_file(&path).unwrap();
+        let _ = std::fs::remove_file(path.with_extension("lock"));
+        assert!(text.contains("code_text_spacing = 130"), "{text}");
+        assert_eq!(on_disk.code_text_spacing, 130, "the step is kept");
+        assert_eq!(on_disk.theme, "nord");
+    }
+
+    #[test]
+    fn a_hand_edited_code_text_spacing_is_held_to_its_range() {
+        for (written, read) in [
+            ("100", 100),
+            ("115", 115),
+            ("40", 40),
+            ("39", 40),
+            ("0", 40),
+            ("200", 200),
+            ("201", 200),
+            ("4000000000", 200),
+        ] {
+            let path = temp_path("odd-spacing.toml");
+            std::fs::write(&path, format!("code_text_spacing = {written}\n")).unwrap();
+            let loaded = load_from(&path);
+            std::fs::remove_file(&path).unwrap();
+            assert_eq!(
+                loaded.code_text_spacing, read,
+                "code_text_spacing = {written}"
+            );
         }
     }
 
