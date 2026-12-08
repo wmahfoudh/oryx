@@ -31,7 +31,7 @@
 - The settings dialog (`Ctrl+,`) now has two tabs, General and Text. `Tab` goes to the next tab and `Shift+Tab` to the previous one. Before, it was one list of ten rows.
 - A line under the rows now says what the selected row applies to. For `Body size` it says "markdown pages, books and text files". Before, nothing said that the body size does not apply to a code file.
 - You can now choose the most characters on a line, with `Text width` in the Text tab: `max`, or a number from 40 up. The text is then a centered column, in text files and in markdown files while you edit them. Before, a line was as wide as the page.
-- You can now choose the space between the lines, with `Code/text spacing` in the Text tab: from 40% to 200% of the standard space, in steps of 10%. It applies to code files, to text files, and to markdown files while you edit them. The size of the text does not change. Before, the space between the lines was fixed.
+- You can now choose the space between the lines, with `Plain text spacing` in the Text tab: from 40% to 200% of the standard space, in steps of 10%. It applies to code files, to text files, and to markdown files while you edit them. The size of the text does not change. Before, the space between the lines was fixed.
 - You can now copy with a right click. Turn on `Copy on right click` in the General tab: a right click anywhere on the page then copies the selection, as `Ctrl+C` does, and a notice says `Copied`. It is off by default. Before, the right button did nothing.
 
 #### Display

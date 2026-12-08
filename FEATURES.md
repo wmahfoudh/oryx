@@ -197,9 +197,9 @@ A text file is shown in the body font, where the letters have different widths. 
 
 ### Line spacing
 
-With `Code/text spacing`, in the Text tab of the settings (`Ctrl+,`), you choose the space between the lines: 100% is the standard, and you can go from 40% to 200% in steps of 10%. The size of the text does not change.
+With `Plain text spacing`, in the Text tab of the settings (`Ctrl+,`), you choose the space between the lines: 100% is the standard, and you can go from 40% to 200% in steps of 10%. The size of the text does not change.
 
-`Code/text spacing` applies to code files and text files, and to markdown files while you edit them. The markdown page you read, books and the PDF are unaffected.
+`Plain text spacing` applies to code files and text files, and to markdown files while you edit them. The markdown page you read, books and the PDF are unaffected.
 
 ### Writing
 

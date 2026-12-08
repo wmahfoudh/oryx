@@ -1132,7 +1132,7 @@ fn column_capped(markdown_source: bool, text_file: bool, notice: bool) -> bool {
 
 /// The measures a document is laid out with. A file of lines, which is
 /// a code file, a text file or the editor of a markdown file, takes the
-/// "Code/text spacing" setting, read or edited: it shows the same lines
+/// "Plain text spacing" setting, read or edited: it shows the same lines
 /// in the same face either way, so nothing is laid out again between
 /// the two. A markdown page, a book and the help page have the
 /// standard measures. So does the notice of a file that did not open,
@@ -3906,7 +3906,7 @@ impl App {
         line_measures(&self.config, lines, self.open_failed)
     }
 
-    /// Keeps the rows of a file of lines in step with the "Code/text
+    /// Keeps the rows of a file of lines in step with the "Plain text
     /// spacing" setting. A document gets its measures where it takes
     /// the screen, so what this finds is a step of the dialog's row. It
     /// is a zoom step for the view, by the ratio of the two heights of

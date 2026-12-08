@@ -113,7 +113,7 @@ impl Row {
             Row::StatusBar => "Status bar",
             Row::InputMethod => "Input method",
             Row::CopyOnRightClick => "Copy on right click",
-            Row::CodeTextSpacing => "Code/text spacing",
+            Row::CodeTextSpacing => "Plain text spacing",
             Row::TextWidth => "Text width",
             Row::SaveOnFocusLoss => "Save on focus loss",
             Row::SaveAfterPause => "Save after a pause",
@@ -1170,7 +1170,7 @@ mod tests {
                         "Code font",
                         "Body size",
                         "Code size",
-                        "Code/text spacing",
+                        "Plain text spacing",
                         "Text width",
                         "Line numbers",
                     ]
@@ -1268,7 +1268,7 @@ mod tests {
     /// The recipes that open the dialog count the rows with Down:
     /// twice for "Input method" (`419-setting.sh`), three times for
     /// "Copy on right click" (`492-right.sh`), and `Tab` then four
-    /// times for "Code/text spacing" (`497-spacing.sh`), five times
+    /// times for "Plain text spacing" (`497-spacing.sh`), five times
     /// for "Text width" (`487-width.sh`).
     #[test]
     fn the_rows_are_where_the_recipes_count_them() {
