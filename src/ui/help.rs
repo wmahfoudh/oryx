@@ -622,7 +622,7 @@ pub const TIPS: &[Tip] = &[
     Tip {
         kind: TipKind::Tip,
         area: Area::Looks,
-        text: r#"On a wide screen, you might prefer fewer characters per line. Open the settings with `Ctrl+,`, go to the Editor tab and select the "Text width" you like."#,
+        text: r#"On a wide screen, you might prefer fewer characters per line. Open the settings with `Ctrl+,`, go to the Text tab and select the "Text width" you like."#,
     },
     Tip {
         kind: TipKind::Tip,

@@ -30,7 +30,7 @@
 
 - The settings dialog (`Ctrl+,`) now has tabs. `Tab` goes to the next tab and `Shift+Tab` to the previous one. Before, it was one list of ten rows.
 - A line under the rows now says what the selected row applies to. For `Body size` it says "markdown pages, books and text files". Before, nothing said that the body size does not apply to a code file.
-- You can now choose the most characters on a line, with `Text width` in the Editor tab: `max`, or a number from 40 up. The text is then a centered column, in text files and in markdown files while you edit them. Before, a line was as wide as the page.
+- You can now choose the most characters on a line, with `Text width` in the Text tab: `max`, or a number from 40 up. The text is then a centered column, in text files and in markdown files while you edit them. Before, a line was as wide as the page.
 - You can now copy with a right click. Turn on `Copy on right click` in the General tab: a right click anywhere on the page then copies the selection, as `Ctrl+C` does, and a notice says `Copied`. It is off by default. Before, the right button did nothing.
 
 #### Display

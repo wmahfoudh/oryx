@@ -39,16 +39,16 @@ const PANEL_W: f32 = 420.0;
 const VALUE_COLUMN: f32 = 0.46;
 const RADIUS: f32 = 8.0;
 
-/// A tab of the dialog, named by where its rows apply.
+/// A tab of the dialog. General has what is not about the text: the
+/// window, typing, the editor's saves. Text has how the text looks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
     General,
-    Reader,
-    Editor,
+    Text,
 }
 
 /// The tabs, in the order of the dialog.
-const TABS: [Tab; 3] = [Tab::General, Tab::Reader, Tab::Editor];
+const TABS: [Tab; 2] = [Tab::General, Tab::Text];
 
 /// A row of the dialog: one setting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,28 +71,30 @@ impl Tab {
     fn label(self) -> &'static str {
         match self {
             Tab::General => "General",
-            Tab::Reader => "Reader",
-            Tab::Editor => "Editor",
+            Tab::Text => "Text",
         }
     }
 
     /// The rows of the tab, in the order of the dialog. A row is in
-    /// one tab. A tab with no row is not shown.
+    /// one tab.
     fn rows(self) -> &'static [Row] {
         match self {
             Tab::General => &[
+                Row::InterfaceScale,
+                Row::StatusBar,
+                Row::InputMethod,
+                Row::CopyOnRightClick,
+                Row::SaveOnFocusLoss,
+                Row::SaveAfterPause,
+            ],
+            Tab::Text => &[
                 Row::BodyFont,
                 Row::CodeFont,
                 Row::BodySize,
                 Row::CodeSize,
-                Row::InterfaceScale,
+                Row::TextWidth,
                 Row::LineNumbers,
-                Row::StatusBar,
-                Row::InputMethod,
-                Row::CopyOnRightClick,
             ],
-            Tab::Reader => &[],
-            Tab::Editor => &[Row::TextWidth, Row::SaveOnFocusLoss, Row::SaveAfterPause],
         }
     }
 }
@@ -148,13 +150,6 @@ impl Row {
     }
 }
 
-/// The tabs that have a row, in the order of the dialog.
-fn shown_tabs() -> Vec<Tab> {
-    TABS.into_iter()
-        .filter(|tab| !tab.rows().is_empty())
-        .collect()
-}
-
 /// The most rows a tab has.
 fn most_rows() -> usize {
     TABS.iter().map(|tab| tab.rows().len()).max().unwrap_or(0)
@@ -166,7 +161,7 @@ fn rows_panel_h() -> f32 {
     HEADER_H + TABS_H + PAD + most_rows() as f32 * ROW_H + PAD + LINES_H
 }
 
-/// Where the label of each shown tab starts and ends, from the left
+/// Where the label of each tab starts and ends, from the left
 /// edge of the first one. `widths` has each label's width in bold, the
 /// widest it gets, so that no label moves when another tab is selected.
 fn tab_spans(left: f32, widths: &[f32]) -> [(f32, f32); TABS.len()] {
@@ -289,7 +284,7 @@ struct Geometry {
     panel: (f32, f32, f32, f32),
     center: (f32, f32),
     tabs_top: f32,
-    /// The label of each shown tab, in the order of `Settings::tabs`.
+    /// The label of each tab, in the order of `TABS`.
     tab_spans: [(f32, f32); TABS.len()],
     rows_top: f32,
     value_x: f32,
@@ -314,8 +309,6 @@ pub struct Settings {
     /// The whole characters a row of the text column holds at the
     /// page's width (`Overlay::column_fits`).
     fits: f32,
-    /// The tabs the dialog shows: those that have a row.
-    tabs: Vec<Tab>,
     tab: Tab,
     /// The selected row's place among the rows of `tab`.
     row: usize,
@@ -360,8 +353,6 @@ impl Settings {
             text_width,
             fits,
         } = values;
-        let tabs = shown_tabs();
-        let tab = tabs.first().copied().unwrap_or(Tab::General);
         Settings {
             families,
             body_family,
@@ -377,8 +368,7 @@ impl Settings {
             save_after_pause,
             text_width,
             fits,
-            tabs,
-            tab,
+            tab: TABS[0],
             row: 0,
             pick: None,
             drag: PanelDrag::default(),
@@ -386,7 +376,7 @@ impl Settings {
         }
     }
 
-    /// The selected row. None on a tab with no row.
+    /// The selected row.
     fn current(&self) -> Option<Row> {
         self.tab.rows().get(self.row).copied()
     }
@@ -394,23 +384,19 @@ impl Settings {
     /// Opens a tab on its first row. The tab that is open stays as it
     /// is.
     fn select_tab(&mut self, tab: Tab) {
-        debug_assert!(self.tabs.contains(&tab), "{tab:?} is not shown");
         if tab != self.tab {
             self.tab = tab;
             self.row = 0;
         }
     }
 
-    /// Goes `by` tabs forward among the shown ones, backward when
-    /// negative, and around at each end.
+    /// Goes `by` tabs forward, backward when negative, and around at
+    /// each end.
     fn step_tab(&mut self, by: isize) {
-        let count = self.tabs.len() as isize;
-        if count == 0 {
-            return;
-        }
-        let at = self.tabs.iter().position(|tab| *tab == self.tab);
+        let count = TABS.len() as isize;
+        let at = TABS.iter().position(|tab| *tab == self.tab);
         let next = (at.unwrap_or(0) as isize + by).rem_euclid(count) as usize;
-        self.select_tab(self.tabs[next]);
+        self.select_tab(TABS[next]);
     }
 
     /// The tab whose label a point of the row of tabs is on.
@@ -420,8 +406,7 @@ impl Settings {
             return None;
         }
         let half = TAB_GAP / 2.0;
-        self.tabs
-            .iter()
+        TABS.iter()
             .zip(self.geometry.tab_spans)
             .find(|(_, (x0, x1))| x1 > x0 && (x0 - half..x1 + half).contains(&x))
             .map(|(tab, _)| *tab)
@@ -599,7 +584,7 @@ impl Settings {
 
     /// Places the panel in a window of `w` by `h` and records where
     /// its parts are, for the frame and for the clicks after it.
-    /// `widths` has the width in bold of the label of each shown tab.
+    /// `widths` has the width in bold of the label of each tab.
     fn seat(&mut self, w: f32, h: f32, widths: &[f32]) {
         let panel_w = PANEL_W.min(w - 40.0);
         let panel_h = match &self.pick {
@@ -626,12 +611,8 @@ impl Overlay for Settings {
     fn draw(&mut self, painter: &mut Painter, theme: &Theme, _caret_lit: bool) {
         let (w, h) = (painter.width(), painter.height());
         let ui = &theme.ui;
-        let mut widths = [0.0; TABS.len()];
-        for (width, tab) in widths.iter_mut().zip(&self.tabs) {
-            *width = painter.measure(tab.label(), BODY_FAMILY, TAB_TEXT, 700);
-        }
-        let count = self.tabs.len().min(widths.len());
-        self.seat(w, h, &widths[..count]);
+        let widths = TABS.map(|tab| painter.measure(tab.label(), BODY_FAMILY, TAB_TEXT, 700));
+        self.seat(w, h, &widths);
         let Geometry {
             panel: (px, py, panel_w, panel_h),
             tabs_top,
@@ -735,7 +716,7 @@ impl Overlay for Settings {
                     0.0,
                     overlay::guide(ui.overlay_fg),
                 );
-                for (tab, (x0, x1)) in self.tabs.iter().zip(tab_spans) {
+                for (tab, (x0, x1)) in TABS.iter().zip(tab_spans) {
                     let selected = *tab == self.tab;
                     let (weight, color) = if selected {
                         (700, ui.overlay_fg)
@@ -1013,7 +994,7 @@ mod tests {
             press(s, NamedKey::ArrowUp);
         }
         let place = s.tab.rows().iter().position(|r| *r == row);
-        for _ in 0..place.expect("a row of a shown tab") {
+        for _ in 0..place.expect("a row of a tab") {
             press(s, NamedKey::ArrowDown);
         }
         assert_eq!(s.current(), Some(row));
@@ -1022,8 +1003,7 @@ mod tests {
     /// Places the dialog in a window of 1000 by 600, each tab's label
     /// 60 wide, as a frame does before a click.
     fn seated(s: &mut Settings) {
-        let widths = vec![60.0; s.tabs.len()];
-        s.seat(1000.0, 600.0, &widths);
+        s.seat(1000.0, 600.0, &[60.0; TABS.len()]);
     }
 
     /// The values the dialog holds.
@@ -1113,50 +1093,75 @@ mod tests {
         }
     }
 
+    /// General has what is not about the text: the window, typing, the
+    /// editor's saves. Text has how the text looks.
+    #[test]
+    fn the_dialog_has_two_tabs_general_then_text() {
+        let tabs: Vec<(&str, Vec<&str>)> = TABS
+            .iter()
+            .map(|tab| {
+                let rows = tab.rows().iter().map(|row| row.label()).collect();
+                (tab.label(), rows)
+            })
+            .collect();
+        assert_eq!(
+            tabs,
+            [
+                (
+                    "General",
+                    vec![
+                        "Interface scale",
+                        "Status bar",
+                        "Input method",
+                        "Copy on right click",
+                        "Save on focus loss",
+                        "Save after a pause",
+                    ]
+                ),
+                (
+                    "Text",
+                    vec![
+                        "Body font",
+                        "Code font",
+                        "Body size",
+                        "Code size",
+                        "Text width",
+                        "Line numbers",
+                    ]
+                ),
+            ]
+        );
+    }
+
     #[test]
     fn the_dialog_opens_on_the_first_tab_and_its_first_row() {
         let s = settings();
         assert_eq!(s.tab, Tab::General);
-        assert_eq!(s.current(), Some(Row::BodyFont));
+        assert_eq!(s.current(), Some(Row::InterfaceScale));
         assert!(s.pick.is_none());
     }
 
     #[test]
     fn tab_goes_to_the_next_tab_and_shift_tab_to_the_previous_and_both_wrap() {
         let mut s = settings();
-        s.tabs = TABS.to_vec();
         let mut seen = Vec::new();
-        for _ in 0..4 {
+        for _ in 0..3 {
             assert!(matches!(press(&mut s, NamedKey::Tab), OverlayResult::Open));
             seen.push(s.tab);
         }
-        assert_eq!(
-            seen,
-            [Tab::Reader, Tab::Editor, Tab::General, Tab::Reader],
-            "Tab"
-        );
+        assert_eq!(seen, [Tab::Text, Tab::General, Tab::Text], "Tab");
         let mut back = Vec::new();
-        for _ in 0..4 {
+        for _ in 0..3 {
             assert!(matches!(shift_tab(&mut s), OverlayResult::Open));
             back.push(s.tab);
         }
-        assert_eq!(
-            back,
-            [Tab::General, Tab::Editor, Tab::Reader, Tab::General],
-            "Shift+Tab"
-        );
+        assert_eq!(back, [Tab::General, Tab::Text, Tab::General], "Shift+Tab");
     }
 
-    /// A tab with no row is not shown, so the keys never stop on one.
-    /// General comes first: the older recipes open the dialog and count
-    /// its rows from there.
+    /// The keys stop on each tab, and each tab has a row.
     #[test]
-    fn the_keys_stop_on_tabs_that_have_a_row() {
-        let shown = shown_tabs();
-        assert_eq!(shown.first(), Some(&Tab::General));
-        assert!(shown.len() >= 2, "{shown:?}");
+    fn each_tab_has_a_row_and_the_keys_stop_on_it() {
         let mut s = settings();
-        assert_eq!(s.tabs, shown);
         let mut seen = Vec::new();
         for _ in 0..2 * TABS.len() {
             press(&mut s, NamedKey::Tab);
@@ -1164,48 +1169,12 @@ mod tests {
             seen.push(s.tab);
         }
         for tab in TABS {
-            assert_eq!(seen.contains(&tab), !tab.rows().is_empty(), "{tab:?}");
+            assert!(seen.contains(&tab), "{tab:?}");
         }
         for _ in 0..2 * TABS.len() {
             shift_tab(&mut s);
             assert!(s.current().is_some(), "{:?} has a row", s.tab);
         }
-    }
-
-    /// A tab shown with no row takes each key and changes nothing.
-    #[test]
-    fn the_keys_change_nothing_where_no_row_is_selected() {
-        let mut s = settings();
-        s.tabs = TABS.to_vec();
-        let start = values();
-        for _ in 0..TABS.len() {
-            press(&mut s, NamedKey::Tab);
-            if s.current().is_some() {
-                continue;
-            }
-            for key in [
-                NamedKey::ArrowDown,
-                NamedKey::ArrowUp,
-                NamedKey::ArrowRight,
-                NamedKey::ArrowLeft,
-                NamedKey::Enter,
-                NamedKey::Space,
-            ] {
-                assert!(
-                    matches!(press(&mut s, key), OverlayResult::Open),
-                    "{key:?} on {:?}",
-                    s.tab
-                );
-            }
-            seated(&mut s);
-            let g = s.geometry;
-            assert!(matches!(
-                s.click(g.value_x + 60.0, g.rows_top + ROW_H / 2.0),
-                OverlayResult::Open
-            ));
-            assert!(s.pick.is_none() && s.current().is_none());
-        }
-        assert!(changed(&start, &s).is_empty());
     }
 
     #[test]
@@ -1219,13 +1188,13 @@ mod tests {
         assert_eq!(s.current(), s.tab.rows().first().copied());
         press(&mut s, NamedKey::ArrowDown);
         shift_tab(&mut s);
-        assert_eq!(s.current(), Some(Row::BodyFont));
+        assert_eq!(s.current(), Some(Row::InterfaceScale));
     }
 
     #[test]
     fn down_stops_at_the_last_row_of_the_tab_and_up_at_the_first() {
         let mut s = settings();
-        for tab in shown_tabs() {
+        for tab in TABS {
             assert_eq!(s.tab, tab);
             for _ in 0..20 {
                 press(&mut s, NamedKey::ArrowDown);
@@ -1250,19 +1219,23 @@ mod tests {
         }
     }
 
-    /// `419-setting.sh` opens the dialog and presses Down seven times
-    /// for "Input method".
+    /// The recipes that open the dialog count the rows with Down:
+    /// twice for "Input method" (`419-setting.sh`), three times for
+    /// "Copy on right click" (`492-right.sh`), and `Tab` then four
+    /// times for "Text width" (`487-width.sh`).
     #[test]
-    fn general_has_the_rows_the_older_recipes_count() {
-        let rows = Tab::General.rows();
-        assert_eq!(rows.first(), Some(&Row::BodyFont));
-        assert_eq!(rows.get(7), Some(&Row::InputMethod));
-        assert_eq!(rows.last(), Some(&Row::CopyOnRightClick));
+    fn the_rows_are_where_the_recipes_count_them() {
+        let general = Tab::General.rows();
+        assert_eq!(general.get(2), Some(&Row::InputMethod));
+        assert_eq!(general.get(3), Some(&Row::CopyOnRightClick));
+        assert_eq!(TABS[1], Tab::Text);
+        assert_eq!(Tab::Text.rows().first(), Some(&Row::BodyFont));
+        assert_eq!(Tab::Text.rows().get(4), Some(&Row::TextWidth));
     }
 
     #[test]
-    fn the_autosave_rows_stand_last_in_the_editors_tab() {
-        let rows = Tab::Editor.rows();
+    fn the_autosave_rows_are_last_in_the_general_tab() {
+        let rows = Tab::General.rows();
         assert_eq!(
             rows[rows.len().saturating_sub(2)..],
             [Row::SaveOnFocusLoss, Row::SaveAfterPause]
@@ -1275,7 +1248,7 @@ mod tests {
     /// one that moves it.
     #[test]
     fn the_right_arrow_changes_the_setting_of_its_row_alone() {
-        for tab in shown_tabs() {
+        for tab in TABS {
             for &row in tab.rows() {
                 let mut s = settings();
                 select(&mut s, row);
@@ -1340,6 +1313,7 @@ mod tests {
                 ..values()
             },
         );
+        select(&mut s, Row::BodyFont);
         press(&mut s, NamedKey::Enter);
         assert!(s.pick.is_some(), "the font list is open");
         s.geometry = Geometry {
@@ -1367,6 +1341,7 @@ mod tests {
     #[test]
     fn family_pick_emits_view_change() {
         let mut s = settings();
+        select(&mut s, Row::BodyFont);
         press(&mut s, NamedKey::Enter);
         press(&mut s, NamedKey::ArrowUp);
         let result = press(&mut s, NamedKey::Enter);
@@ -1642,12 +1617,12 @@ mod tests {
         assert!(matches!(s.click(middle(0), y), OverlayResult::Open));
         assert_eq!((s.tab, s.row), (Tab::General, 1));
         // Past the last label, the row of tabs is empty.
-        let last = g.tab_spans[s.tabs.len() - 1].1;
+        let last = g.tab_spans[TABS.len() - 1].1;
         assert!(matches!(s.click(last + TAB_GAP, y), OverlayResult::Open));
         assert_eq!((s.tab, s.row), (Tab::General, 1));
         // The second tab opens on its first row, by its label or by
         // the half gap on each side of it.
-        let second = s.tabs[1];
+        let second = TABS[1];
         for x in [
             middle(1),
             g.tab_spans[1].0 - TAB_GAP / 2.0 + 1.0,
@@ -1669,18 +1644,20 @@ mod tests {
         assert_eq!((s.tab, s.row), (Tab::General, 2));
     }
 
-    /// The panel is sized for the tab with the most rows: under the
-    /// last row of a shorter tab a click changes nothing.
+    /// Under the last row of a tab a click changes nothing. The panel
+    /// is sized for the tab with the most rows.
     #[test]
-    fn a_click_under_the_last_row_of_a_short_tab_changes_nothing() {
+    fn a_click_under_the_last_row_of_a_tab_changes_nothing() {
         let mut s = settings();
         select(&mut s, Row::SaveOnFocusLoss);
         let before = held(&s);
         seated(&mut s);
         let g = s.geometry;
         let rows = s.tab.rows().len();
-        assert!(rows < most_rows(), "the editor's tab is not the tallest");
-        for place in rows..most_rows() {
+        // The two rows under the last one: in a shorter tab the panel
+        // has that room, and in the tallest one its two lines are
+        // there.
+        for place in rows..rows + 2 {
             let y = g.rows_top + (place as f32 + 0.5) * ROW_H;
             for x in [g.value_x - 40.0, g.value_x + 10.0, g.value_x + 60.0] {
                 assert!(
@@ -1699,7 +1676,7 @@ mod tests {
         select(&mut s, Row::SaveOnFocusLoss);
         seated(&mut s);
         let g = s.geometry;
-        let place = Tab::Editor
+        let place = Tab::General
             .rows()
             .iter()
             .position(|row| *row == Row::SaveAfterPause)
@@ -1721,14 +1698,13 @@ mod tests {
             s.click(g.panel.0 + PAD + 5.0, first),
             OverlayResult::Open
         ));
-        assert_eq!(s.current(), Tab::Editor.rows().first().copied());
+        assert_eq!(s.current(), Tab::General.rows().first().copied());
         assert!(changed(&before, &s).is_empty());
     }
 
     #[test]
     fn the_panel_has_one_height_on_each_tab_and_room_for_its_rows() {
         let mut s = settings();
-        s.tabs = TABS.to_vec();
         let mut heights = Vec::new();
         for _ in 0..TABS.len() {
             seated(&mut s);
@@ -1749,8 +1725,8 @@ mod tests {
             "{heights:?}"
         );
         // The first window is 600 px high: the panel leaves 40 px
-        // above and under it. With nine rows it is 516 px, and a tenth
-        // row in a tab asks the question again.
+        // above and under it. A tab of nine rows makes it 516 px, and
+        // a tenth row in a tab asks the question again.
         assert!(heights[0] <= 600.0 - 80.0, "inside the first window");
     }
 
@@ -1807,7 +1783,6 @@ mod tests {
         let theme = Theme::default_dark();
         let fg = theme.ui.overlay_fg;
         let mut s = settings();
-        s.tabs = TABS.to_vec();
         let mut lines = Vec::new();
         for _ in 0..TABS.len() {
             let mut pixmap = Pixmap::new(1000, 600).unwrap();
@@ -1816,7 +1791,7 @@ mod tests {
             drop(painter);
             let g = s.geometry;
             let y = (g.tabs_top + TABS_H - 2.0) as u32;
-            let under: Vec<bool> = (0..s.tabs.len())
+            let under: Vec<bool> = (0..TABS.len())
                 .map(|slot| {
                     let (x0, x1) = g.tab_spans[slot];
                     assert!(x1 > x0, "the label of tab {slot} has a width");
@@ -1827,14 +1802,7 @@ mod tests {
             lines.push(under);
             press(&mut s, NamedKey::Tab);
         }
-        assert_eq!(
-            lines,
-            [
-                [true, false, false],
-                [false, true, false],
-                [false, false, true]
-            ]
-        );
+        assert_eq!(lines, [[true, false], [false, true]]);
     }
 
     #[test]
@@ -1875,7 +1843,7 @@ mod tests {
     }
 
     /// Any order of keys, clicks, drags and wheel steps leaves the
-    /// dialog on a row of a shown tab and an open font list on its font
+    /// dialog on a row of its tab and an open font list on its font
     /// row. What an event changes is the value of the selected row and
     /// no other, and its action is that row's.
     #[test]
@@ -1921,8 +1889,7 @@ mod tests {
             let (mut w, mut h) = (1000.0, 600.0);
             for step in steps {
                 // A frame comes before each event, as in the window.
-                let widths = vec![60.0; s.tabs.len()];
-                s.seat(w, h, &widths);
+                s.seat(w, h, &[60.0; TABS.len()]);
                 let (px, py, pw, ph) = s.geometry.panel;
                 // A point of the unit square, over the panel and the
                 // 20 px around it.
@@ -1954,7 +1921,6 @@ mod tests {
                         OverlayResult::Open
                     }
                 };
-                prop_assert!(s.tabs.contains(&s.tab));
                 let row = s.current();
                 prop_assert!(row.is_some(), "no row is selected in {:?}", s.tab);
                 let row = row.unwrap();
