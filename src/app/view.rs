@@ -2961,6 +2961,48 @@ mod tests {
         }
     }
 
+    /// A step of the line spacing on a page that is read: the block at
+    /// the top of the view stays there. The rows and the gaps of a
+    /// page do not move by one ratio, so the same distance in pixels
+    /// would show another block.
+    #[test]
+    fn a_step_of_the_spacing_keeps_the_top_block_of_a_page() {
+        for pace in [3, usize::MAX] {
+            for percent in [40, 200] {
+                let mut bench = Bench::new(numbered(LINES), false, pace);
+                bench.help();
+                bench.settle(REST);
+                bench.wheel(8.0);
+                bench.frame();
+                let top = |bench: &Bench| {
+                    let lay = bench.lay.as_ref().expect("a layout");
+                    scroll::top_offset(lay, &bench.doc, bench.view.scroll_y)
+                };
+                let (before, scroll) = (top(&bench), bench.view.scroll_y);
+                assert!(before > 0, "the wheel went down the page");
+                // Far from the end of the page, where a tighter page
+                // shows more blocks and the top one cannot stay.
+                let height = bench.lay.as_ref().expect("a layout").height;
+                assert!(
+                    scroll * 3.0 < height,
+                    "the view is in the first third: {scroll} of {height}"
+                );
+                bench.spacing(percent);
+                bench.frame();
+                bench.settle(REST);
+                let what = format!("pace {pace}, {percent}%");
+                assert_eq!(top(&bench), before, "{what}");
+                assert_ne!(bench.view.scroll_y, scroll, "{what}: the page moved");
+                assert!(!bench.view.waits(), "{what}: nothing waits");
+                // Back at 100% the view shows the same block.
+                bench.spacing(100);
+                bench.frame();
+                bench.settle(REST);
+                assert_eq!(top(&bench), before, "{what}, back");
+            }
+        }
+    }
+
     /// What starts the measure again under a request that waits: a
     /// zoom step, or a new width of the window, which the sidebar and
     /// a resize give.

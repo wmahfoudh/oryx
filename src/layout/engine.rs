@@ -3029,7 +3029,7 @@ fn place_block(
         // A plain file's rows are uniform: blank lines are real rows
         // inside the blocks, so blocks meet with no added gap.
     } else if is_list && pass.prev_is_list {
-        gap = 0.25 * base_size;
+        gap = cfg.measures.small_gap(base_size);
         pass.cursor += DocY::from(gap);
     } else {
         gap = cfg.measures.space_above(heading, base_size);
@@ -3067,7 +3067,7 @@ fn place_block(
             &mut scratch,
         );
         out.splice(&mut scratch, pass.cursor);
-        pass.cursor += title_h + DocY::from(0.25 * base_size);
+        pass.cursor += title_h + DocY::from(cfg.measures.small_gap(base_size));
     }
     let lines = Marks {
         rects: out.rects.len(),
@@ -5512,7 +5512,7 @@ fn layout_table(
     let size = cfg.body_size * cfg.zoom;
     let line_height = cfg.measures.row(size);
     let pad = 8.0 * cfg.zoom;
-    let vpad = 6.0 * cfg.zoom;
+    let vpad = cfg.measures.cell_pad(cfg.zoom);
     let ncols = header
         .len()
         .max(rows.iter().map(|r| r.len()).max().unwrap_or(0));
@@ -6791,11 +6791,12 @@ fn cut_at_a_break(
 }
 
 /// Closes the flow's open line: a row of its own, whose height the flow
-/// books when the line closes, moves the pen below it.
-fn close_line(line: &mut Option<FlowLine>, y: &mut DocY, size: f32) {
+/// books when the line closes, moves the pen below it, `under` further
+/// (`Measures::small_gap`).
+fn close_line(line: &mut Option<FlowLine>, y: &mut DocY, under: f32) {
     if let Some(l) = line.take() {
         if l.row {
-            *y = l.top + l.height + DocY::from(0.25 * size);
+            *y = l.top + l.height + DocY::from(under);
         }
     }
 }
@@ -6805,12 +6806,12 @@ fn close_line(line: &mut Option<FlowLine>, y: &mut DocY, size: f32) {
 fn hard_break(
     line: &mut Option<FlowLine>,
     y: &mut DocY,
-    size: f32,
+    under: f32,
     line_height: f32,
     broke: &mut bool,
 ) {
     if line.is_some() {
-        close_line(line, y, size);
+        close_line(line, y, under);
     } else if *broke {
         *y += DocY::from(line_height);
     }
@@ -6848,6 +6849,8 @@ fn layout_flow(
 ) -> DocY {
     let line_height = cfg.measures.row(base.size);
     let gap = 8.0 * cfg.zoom;
+    // The space under a row of its own, a formula's or a picture's.
+    let under = cfg.measures.small_gap(base.size);
     let mut y = y0;
     let mut line: Option<FlowLine> = None;
     // The last thing the flow met was a hard break: the next one in a
@@ -6863,7 +6866,7 @@ fn layout_flow(
             // A hard break that opens a piece of text is the flow's own:
             // it closes the open line, so the text after it starts a line
             // below at the margin and is no part of a formula's line.
-            hard_break(&mut line, &mut y, base.size, line_height, &mut broke);
+            hard_break(&mut line, &mut y, under, line_height, &mut broke);
             i += 1;
         } else if spans[i].image.is_none() && !spans[i].math {
             // The text chunk up to the next image or equation, masked into
@@ -6882,7 +6885,7 @@ fn layout_flow(
             {
                 let breaks = spans[start..i].iter().filter(|s| is_break(s)).count();
                 for _ in 0..breaks {
-                    hard_break(&mut line, &mut y, base.size, line_height, &mut broke);
+                    hard_break(&mut line, &mut y, under, line_height, &mut broke);
                 }
                 if breaks > 0 {
                 } else if let Some(l) = line.as_mut() {
@@ -6925,7 +6928,7 @@ fn layout_flow(
                     // unless the chunk ended with a hard break.
                     broke = false;
                     if ends_with_break {
-                        hard_break(&mut line, &mut y, base.size, line_height, &mut broke);
+                        hard_break(&mut line, &mut y, under, line_height, &mut broke);
                     }
                     continue;
                 }
@@ -6965,7 +6968,7 @@ fn layout_flow(
             if !merged {
                 if let Some(l) = line.take() {
                     if l.row {
-                        let below = l.top + l.height + DocY::from(0.25 * base.size);
+                        let below = l.top + l.height + DocY::from(under);
                         if below > y {
                             // The chunk shaped over the open row; it moves
                             // below, and the line metrics move with it so
@@ -7011,7 +7014,7 @@ fn layout_flow(
             }
             broke = false;
             if ends_with_break {
-                hard_break(&mut line, &mut y, base.size, line_height, &mut broke);
+                hard_break(&mut line, &mut y, under, line_height, &mut broke);
             }
         } else if spans[i].math {
             broke = false;
@@ -7065,12 +7068,12 @@ fn layout_flow(
                         .height
                         .max((lb - l.top) + DocY::from(m.descent.max(0.25 * line_height)));
                 } else {
-                    y = y.max(lb + DocY::from(m.descent) + DocY::from(0.25 * base.size));
+                    y = y.max(lb + DocY::from(m.descent) + DocY::from(under));
                 }
             } else {
                 if let Some(l) = line.take() {
                     if l.row {
-                        y = l.top + l.height + DocY::from(0.25 * base.size);
+                        y = l.top + l.height + DocY::from(under);
                     }
                 }
                 let marks = LineMarks {
@@ -7132,7 +7135,7 @@ fn layout_flow(
             } else {
                 if let Some(l) = line.take() {
                     if l.row {
-                        y = l.top + l.height + DocY::from(0.25 * base.size);
+                        y = l.top + l.height + DocY::from(under);
                     }
                 }
                 let marks = LineMarks {
@@ -10518,6 +10521,91 @@ mod tests {
             l.runs.iter().all(|r| r.line_height == 2.0 * r.size),
             "the line box of each run of a code file"
         );
+    }
+
+    /// The small spaces of a page follow the factor of the gaps, as the
+    /// space around a block does: between two list items, under the
+    /// title of an alert, under a row of a formula or of a picture
+    /// inside a paragraph, and above and under the text of a table's
+    /// row.
+    #[test]
+    fn the_small_gaps_and_the_rows_of_a_table_follow_the_gap() {
+        let cfg = loose();
+        let size = cfg.body_size;
+
+        // From a list item to the next: a row, the space under a block
+        // and the small gap.
+        let doc = markdown::parse("- First\n- Second\n");
+        let l = lay_with(&doc, &cfg);
+        near(
+            run_y(&l, &doc, "Second") - run_y(&l, &doc, "First"),
+            (2.0 + 2.0 * 0.35 + 2.0 * 0.25) * size,
+            "from a list item to the next",
+        );
+
+        // From the title of an alert to its text: a row and the small
+        // gap.
+        let doc = markdown::parse("> [!NOTE]\n> Inside.\n");
+        let l = lay_with(&doc, &cfg);
+        near(
+            run_y(&l, &doc, "Inside.") - run_y(&l, &doc, "Note"),
+            (2.0 + 2.0 * 0.25) * size,
+            "from the title of an alert to its text",
+        );
+
+        // A row of a table: a row of text, with its pad above and
+        // under it.
+        let doc = markdown::parse("| a | b |\n|---|---|\n| c | d |\n");
+        let l = lay_with(&doc, &cfg);
+        assert_eq!(l.table_rows.len(), 2, "a header and a row");
+        for row in &l.table_rows {
+            near(
+                row.bottom - row.top,
+                2.0 * size + 2.0 * (2.0 * 6.0),
+                "a row of a table",
+            );
+        }
+        near(
+            run_y(&l, &doc, "c") - l.table_rows[1].top,
+            2.0 * 6.0,
+            "the text of a row under its pad",
+        );
+
+        // Inside a paragraph, what follows a row of a formula or of a
+        // picture is one small gap lower when the factor is 2 than
+        // when it is 1, the rows being the same.
+        let firm = ViewConfig {
+            measures: metrics::Measures {
+                line: 2.0,
+                gap: 1.0,
+            },
+            ..ViewConfig::default()
+        };
+        let lowest = |l: &LayoutDoc| {
+            let runs = l.runs.iter().map(|r| r.y);
+            let images = l.images.iter().map(|i| i.y);
+            runs.chain(images).fold(DocY::MIN, DocY::max)
+        };
+        // A formula too wide for the line it follows takes a row of
+        // its own, as wide as the column, and the text after it goes
+        // under it.
+        let formula = format!("Sum ${}c$ and more.\n", "a+b+".repeat(20));
+        for (what, text) in [
+            ("the text after a formula's row", formula.as_str()),
+            (
+                "the text after a picture's row",
+                "<img src=\"gone.png\" width=\"700\"> and more.\n",
+            ),
+            (
+                "a picture's row after a picture's row",
+                "<img src=\"gone.png\" width=\"700\"> <img src=\"lost.png\" width=\"700\">\n",
+            ),
+        ] {
+            let doc = markdown::parse(text);
+            let one = lowest(&lay_with(&doc, &firm));
+            let two = lowest(&lay_with(&doc, &cfg));
+            near(two - one, 0.25 * size, what);
+        }
     }
 
     /// The first lines of a pass are shaped by the pool's workers, which

@@ -51,6 +51,10 @@ pub enum Action {
     /// Cap the text column at this many characters, None for
     /// the page's width, and persist the choice.
     SetTextWidth(Option<u32>),
+    /// Set the space between the lines of markdown pages, of books and
+    /// of the help page, with the gaps between their blocks, a percent
+    /// of the standard space, and persist the choice.
+    SetMarkdownSpacing(u32),
     /// Set the space between the lines of code files, of text files
     /// and of the markdown editor, a percent of the standard space,
     /// and persist the choice.

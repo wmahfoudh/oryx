@@ -14,7 +14,8 @@ pub const LINE_HEIGHT: f32 = 1.5;
 pub struct Measures {
     /// The height of a row of text as a multiple of its font size.
     pub line: f32,
-    /// The factor of the space above and below a block.
+    /// The factor of the spaces between two blocks, of the small gaps
+    /// and of the pad of a table's row.
     pub gap: f32,
 }
 
@@ -27,8 +28,9 @@ impl Measures {
     /// The measures of a line spacing, a percent of the standard space.
     /// The percent counts the space between the lines, not the row: a
     /// row is its text and half the percent of it, so 40 gives 1.2
-    /// times the size, 100 the standard 1.5 and 200 gives 2. The space
-    /// around a block follows the percent itself.
+    /// times the size, 100 the standard 1.5 and 200 gives 2. The spaces
+    /// between blocks, the small gaps and the pad of a table's row
+    /// follow the percent itself.
     pub fn spaced(percent: u32) -> Measures {
         // In `f64`, so that each whole percent gives the `f32` nearest
         // to its value, and 100 the standard to the bit.
@@ -65,6 +67,19 @@ impl Measures {
     /// Space below a block, from its own font size.
     pub fn space_below(&self, size: f32) -> f32 {
         self.gap * (0.35 * size)
+    }
+
+    /// The small space under a line that the next one follows closely:
+    /// between two list items, under the title of an alert, and under a
+    /// row of a formula or of a picture inside a paragraph.
+    pub fn small_gap(&self, size: f32) -> f32 {
+        self.gap * (0.25 * size)
+    }
+
+    /// The space above the text of a table's row, and the same under
+    /// it, at `zoom`.
+    pub fn cell_pad(&self, zoom: f32) -> f32 {
+        self.gap * (6.0 * zoom)
     }
 }
 
@@ -135,6 +150,36 @@ mod tests {
                 "a row of {size}"
             );
         }
+    }
+
+    /// In the standard measures the small gap and the pad of a table's
+    /// row are the numbers the engine had, to the bit: a quarter of the
+    /// text size, and 6 px at a zoom of 1.
+    #[test]
+    fn the_small_gap_and_the_cell_pad_are_the_numbers_of_before_at_the_standard() {
+        for size in [8.0f32, 17.0, 20.0, 22.0, 24.2, 27.5, 32.0, 44.0] {
+            assert_eq!(
+                Measures::STANDARD.small_gap(size).to_bits(),
+                (0.25 * size).to_bits(),
+                "a small gap at {size}"
+            );
+        }
+        for zoom in [0.5f32, 1.0, 1.1, 1.25, 1.5, 2.0, 3.0] {
+            assert_eq!(
+                Measures::STANDARD.cell_pad(zoom).to_bits(),
+                (6.0 * zoom).to_bits(),
+                "a cell's pad at a zoom of {zoom}"
+            );
+        }
+    }
+
+    /// Both follow the percent, as the space around a block does.
+    #[test]
+    fn the_small_gap_and_the_cell_pad_follow_the_percent() {
+        assert_eq!(Measures::spaced(200).small_gap(20.0), 10.0);
+        assert_eq!(Measures::spaced(40).small_gap(20.0), 2.0);
+        assert_eq!(Measures::spaced(200).cell_pad(1.0), 12.0);
+        assert_eq!(Measures::spaced(50).cell_pad(2.0), 6.0);
     }
 
     /// The percent counts the space between the lines: a row keeps its

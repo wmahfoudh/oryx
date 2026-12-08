@@ -1134,14 +1134,14 @@ fn column_capped(markdown_source: bool, text_file: bool, notice: bool) -> bool {
 /// a code file, a text file or the editor of a markdown file, takes the
 /// "Plain text spacing" setting, read or edited: it shows the same lines
 /// in the same face either way, so nothing is laid out again between
-/// the two. A markdown page, a book and the help page have the
-/// standard measures. So does the notice of a file that did not open,
-/// a text of Oryx and not that file.
+/// the two. A page takes the "Markdown spacing" setting: a markdown
+/// page, a book, the help page and the welcome page. So does the notice
+/// of a file that did not open, a page of Oryx and not that file.
 fn line_measures(config: &Config, lines: bool, notice: bool) -> metrics::Measures {
     if lines && !notice {
         metrics::Measures::spaced(config.code_text_spacing)
     } else {
-        metrics::Measures::STANDARD
+        metrics::Measures::spaced(config.markdown_spacing)
     }
 }
 
@@ -3906,13 +3906,13 @@ impl App {
         line_measures(&self.config, lines, self.open_failed)
     }
 
-    /// Keeps the rows of a file of lines in step with the "Plain text
-    /// spacing" setting. A document gets its measures where it takes
-    /// the screen, so what this finds is a step of the dialog's row. It
-    /// is a zoom step for the view, by the ratio of the two heights of
-    /// a row: the caret's row keeps its height on the screen in the
-    /// editor, and the line at the top of the view stays there while
-    /// reading. Called in each frame before a pass starts, and
+    /// Keeps the rows of the document in step with its spacing setting,
+    /// "Plain text spacing" or "Markdown spacing". A document gets its
+    /// measures where it takes the screen, so what this finds is a step
+    /// of the dialog's row. It is a zoom step for the view, by the
+    /// ratio of the two heights of a row: the caret's row keeps its
+    /// height on the screen in the editor, and the line or the block at
+    /// the top of the view stays there while reading. Called in each frame before a pass starts, and
     /// `layout_begin` takes the measures for the layout: a pass has
     /// those of the frame that starts it.
     fn sync_measures(&mut self) {
@@ -7865,6 +7865,7 @@ impl App {
                     copy_on_right_click: self.config.copy_on_right_click,
                     save_on_focus_loss: self.config.save_on_focus_loss,
                     save_after_pause: self.config.save_after_pause,
+                    markdown_spacing: self.config.markdown_spacing,
                     code_text_spacing: self.config.code_text_spacing,
                     text_width: self.config.text_width,
                     fits,
@@ -9482,6 +9483,12 @@ impl App {
             OverlayResult::Apply(Action::SetTextWidth(chars)) => {
                 // The next frame gives the column its cap (`sync_column`).
                 self.config.text_width = chars;
+                self.view_dirty = true;
+            }
+            OverlayResult::Apply(Action::SetMarkdownSpacing(percent)) => {
+                // The next frame gives a page its rows and its gaps
+                // (`sync_measures`).
+                self.config.markdown_spacing = percent;
                 self.view_dirty = true;
             }
             OverlayResult::Apply(Action::SetCodeTextSpacing(percent)) => {
@@ -13409,36 +13416,40 @@ mod tests {
     }
 
     #[test]
-    fn a_file_of_lines_takes_the_code_text_spacing() {
+    fn a_document_takes_the_spacing_of_its_kind() {
         use super::line_measures;
         use oryx::layout::metrics;
         use oryx::platform::config::Config;
         let config = Config {
             code_text_spacing: 150,
+            markdown_spacing: 70,
             ..Config::default()
         };
-        let spaced = metrics::Measures::spaced(150);
-        assert_ne!(spaced, metrics::Measures::STANDARD);
+        let lines = metrics::Measures::spaced(150);
+        let page = metrics::Measures::spaced(70);
+        assert_ne!(lines, page);
         assert_eq!(
             line_measures(&config, true, false),
-            spaced,
+            lines,
             "a code file, a text file, the editor of a markdown file"
         );
         assert_eq!(
             line_measures(&config, false, false),
-            metrics::Measures::STANDARD,
+            page,
             "a markdown page, a book, the help page"
         );
         assert_eq!(
             line_measures(&config, true, true),
-            metrics::Measures::STANDARD,
-            "the notice of a file that did not open is not that file"
+            page,
+            "the notice of a file that did not open is a page of Oryx"
         );
-        // At install a file of lines has the rows of before.
-        assert_eq!(
-            line_measures(&Config::default(), true, false),
-            metrics::Measures::STANDARD
-        );
+        // At install each document has the rows of before.
+        for (lines, notice) in [(true, false), (false, false), (true, true)] {
+            assert_eq!(
+                line_measures(&Config::default(), lines, notice),
+                metrics::Measures::STANDARD
+            );
+        }
     }
 
     /// The wheel and a swipe: an open dialog takes them wherever they

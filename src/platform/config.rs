@@ -94,6 +94,11 @@ pub struct Config {
     /// tens from 40 to 200; a value written by hand is honored as it
     /// stands, between the same two ends.
     pub code_text_spacing: u32,
+    /// The space between the lines of a markdown page, of a book and of
+    /// the help page, with the gaps between their blocks, as a percent
+    /// of the standard space; 100 by default. The same values as
+    /// `code_text_spacing`.
+    pub markdown_spacing: u32,
     /// Where the welcome page's tips stand in their rotation: the index
     /// of the next tip to show. Advances each time the page shows one,
     /// at a launch with no file or on the link under the tip.
@@ -167,6 +172,7 @@ impl Default for Config {
             copy_on_right_click: false,
             text_width: None,
             code_text_spacing: SPACING_STANDARD,
+            markdown_spacing: SPACING_STANDARD,
             tip: 0,
             export: None,
             window: None,
@@ -438,6 +444,7 @@ impl Config {
             .filter(|&chars| chars > 0)
             .map(|chars| chars.clamp(WIDTH_MIN, WIDTH_MOST));
         self.code_text_spacing = self.code_text_spacing.clamp(SPACING_MIN, SPACING_MAX);
+        self.markdown_spacing = self.markdown_spacing.clamp(SPACING_MIN, SPACING_MAX);
         self.sidebar_width = held(
             self.sidebar_width,
             defaults.sidebar_width,
@@ -824,6 +831,7 @@ mod tests {
             copy_on_right_click: true,
             text_width: Some(70),
             code_text_spacing: 130,
+            markdown_spacing: 70,
             tip: 7,
             export: None,
             window: None,
@@ -1337,6 +1345,55 @@ mod tests {
             assert_eq!(
                 loaded.code_text_spacing, read,
                 "code_text_spacing = {written}"
+            );
+        }
+    }
+
+    /// The key of the pages is read as the key of the files of lines
+    /// is: 100 with no key, a step kept, and neither key written for
+    /// the other.
+    #[test]
+    fn the_markdown_spacing_is_100_with_no_key_and_a_save_keeps_a_step() {
+        assert_eq!(Config::default().markdown_spacing, 100);
+        let path = temp_path("no-markdown-spacing-key.toml");
+        std::fs::write(&path, "theme = \"nord\"\ncode_text_spacing = 90\n").unwrap();
+        let (mut config, seen) = load_with_baseline(&path);
+        assert_eq!(config.markdown_spacing, 100, "an older config reads 100");
+        assert_eq!(config.code_text_spacing, 90);
+        config.line_numbers = true;
+        let seen = save_changes(&path, &config, &seen);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("markdown_spacing"), "{text}");
+        config.markdown_spacing = 70;
+        let _ = save_changes(&path, &config, &seen);
+        let text = std::fs::read_to_string(&path).unwrap();
+        let on_disk = load_from(&path);
+        std::fs::remove_file(&path).unwrap();
+        let _ = std::fs::remove_file(path.with_extension("lock"));
+        assert!(text.contains("markdown_spacing = 70"), "{text}");
+        assert_eq!(on_disk.markdown_spacing, 70, "the step is kept");
+        assert_eq!(on_disk.code_text_spacing, 90, "the other row's value stays");
+    }
+
+    #[test]
+    fn a_hand_edited_markdown_spacing_is_held_to_its_range() {
+        for (written, read) in [
+            ("100", 100),
+            ("65", 65),
+            ("40", 40),
+            ("39", 40),
+            ("0", 40),
+            ("200", 200),
+            ("201", 200),
+            ("4000000000", 200),
+        ] {
+            let path = temp_path("odd-markdown-spacing.toml");
+            std::fs::write(&path, format!("markdown_spacing = {written}\n")).unwrap();
+            let loaded = load_from(&path);
+            std::fs::remove_file(&path).unwrap();
+            assert_eq!(
+                loaded.markdown_spacing, read,
+                "markdown_spacing = {written}"
             );
         }
     }

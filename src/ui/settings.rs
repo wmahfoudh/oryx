@@ -62,6 +62,7 @@ enum Row {
     StatusBar,
     InputMethod,
     CopyOnRightClick,
+    MarkdownSpacing,
     CodeTextSpacing,
     TextWidth,
     SaveOnFocusLoss,
@@ -93,6 +94,7 @@ impl Tab {
                 Row::CodeFont,
                 Row::BodySize,
                 Row::CodeSize,
+                Row::MarkdownSpacing,
                 Row::CodeTextSpacing,
                 Row::TextWidth,
                 Row::LineNumbers,
@@ -113,6 +115,7 @@ impl Row {
             Row::StatusBar => "Status bar",
             Row::InputMethod => "Input method",
             Row::CopyOnRightClick => "Copy on right click",
+            Row::MarkdownSpacing => "Markdown spacing",
             Row::CodeTextSpacing => "Plain text spacing",
             Row::TextWidth => "Text width",
             Row::SaveOnFocusLoss => "Save on focus loss",
@@ -127,6 +130,7 @@ impl Row {
             Row::BodyFont | Row::BodySize => "markdown pages, books and text files",
             Row::CodeFont | Row::CodeSize => "code files, code in a page and the markdown editor",
             Row::InterfaceScale => "the page, the sidebar and the dialogs",
+            Row::MarkdownSpacing => "markdown pages, books and the help page",
             Row::LineNumbers | Row::CodeTextSpacing => {
                 "code files, text files and the markdown editor"
             }
@@ -331,6 +335,7 @@ pub struct Settings {
     copy_on_right_click: bool,
     save_on_focus_loss: bool,
     save_after_pause: u32,
+    markdown_spacing: u32,
     code_text_spacing: u32,
     text_width: Option<u32>,
     /// The whole characters a row of the text column holds at the
@@ -357,6 +362,7 @@ pub struct Values {
     pub copy_on_right_click: bool,
     pub save_on_focus_loss: bool,
     pub save_after_pause: u32,
+    pub markdown_spacing: u32,
     pub code_text_spacing: u32,
     pub text_width: Option<u32>,
     /// The whole characters a row of the text column holds at the
@@ -378,6 +384,7 @@ impl Settings {
             copy_on_right_click,
             save_on_focus_loss,
             save_after_pause,
+            markdown_spacing,
             code_text_spacing,
             text_width,
             fits,
@@ -395,6 +402,7 @@ impl Settings {
             copy_on_right_click,
             save_on_focus_loss,
             save_after_pause,
+            markdown_spacing,
             code_text_spacing,
             text_width,
             fits,
@@ -463,6 +471,7 @@ impl Settings {
             Row::StatusBar => on_off(self.status_bar),
             Row::InputMethod => on_off(self.input_method),
             Row::CopyOnRightClick => on_off(self.copy_on_right_click),
+            Row::MarkdownSpacing => Shown::Stepped(format!("{}%", self.markdown_spacing)),
             Row::CodeTextSpacing => Shown::Stepped(format!("{}%", self.code_text_spacing)),
             Row::TextWidth => Shown::Stepped(width_label(self.text_width)),
             Row::SaveOnFocusLoss => on_off(self.save_on_focus_loss),
@@ -542,6 +551,7 @@ impl Settings {
             | Row::BodySize
             | Row::CodeSize
             | Row::InterfaceScale
+            | Row::MarkdownSpacing
             | Row::CodeTextSpacing
             | Row::TextWidth
             | Row::SaveAfterPause => return None,
@@ -558,6 +568,10 @@ impl Settings {
             Some(Row::CodeSize) => self.code_size = step_size(self.code_size, delta),
             Some(Row::InterfaceScale) => {
                 self.ui_scale = step_ui_scale(self.ui_scale, delta * UI_SCALE_STEP);
+            }
+            Some(Row::MarkdownSpacing) => {
+                self.markdown_spacing = step_spacing(self.markdown_spacing, delta as i32);
+                return OverlayResult::Apply(Action::SetMarkdownSpacing(self.markdown_spacing));
             }
             Some(Row::CodeTextSpacing) => {
                 self.code_text_spacing = step_spacing(self.code_text_spacing, delta as i32);
@@ -992,6 +1006,7 @@ mod tests {
             copy_on_right_click: false,
             save_on_focus_loss: false,
             save_after_pause: 0,
+            markdown_spacing: 100,
             code_text_spacing: 100,
             text_width: None,
             // A page 1920 wide in the code face at 20: 1612.8 px of
@@ -1057,6 +1072,7 @@ mod tests {
             copy_on_right_click: s.copy_on_right_click,
             save_on_focus_loss: s.save_on_focus_loss,
             save_after_pause: s.save_after_pause,
+            markdown_spacing: s.markdown_spacing,
             code_text_spacing: s.code_text_spacing,
             text_width: s.text_width,
             fits: s.fits,
@@ -1086,6 +1102,10 @@ mod tests {
             (
                 Row::SaveAfterPause,
                 before.save_after_pause != now.save_after_pause,
+            ),
+            (
+                Row::MarkdownSpacing,
+                before.markdown_spacing != now.markdown_spacing,
             ),
             (
                 Row::CodeTextSpacing,
@@ -1130,6 +1150,9 @@ mod tests {
             (Row::SaveAfterPause, Action::SetSaveAfterPause(seconds)) => {
                 *seconds == s.save_after_pause
             }
+            (Row::MarkdownSpacing, Action::SetMarkdownSpacing(percent)) => {
+                *percent == s.markdown_spacing
+            }
             (Row::CodeTextSpacing, Action::SetCodeTextSpacing(percent)) => {
                 *percent == s.code_text_spacing
             }
@@ -1170,6 +1193,7 @@ mod tests {
                         "Code font",
                         "Body size",
                         "Code size",
+                        "Markdown spacing",
                         "Plain text spacing",
                         "Text width",
                         "Line numbers",
@@ -1268,8 +1292,9 @@ mod tests {
     /// The recipes that open the dialog count the rows with Down:
     /// twice for "Input method" (`419-setting.sh`), three times for
     /// "Copy on right click" (`492-right.sh`), and `Tab` then four
-    /// times for "Plain text spacing" (`497-spacing.sh`), five times
-    /// for "Text width" (`487-width.sh`).
+    /// times for "Markdown spacing", five times for "Plain text
+    /// spacing" (`497-spacing.sh`), six times for "Text width"
+    /// (`487-width.sh`).
     #[test]
     fn the_rows_are_where_the_recipes_count_them() {
         let general = Tab::General.rows();
@@ -1277,8 +1302,9 @@ mod tests {
         assert_eq!(general.get(3), Some(&Row::CopyOnRightClick));
         assert_eq!(TABS[1], Tab::Text);
         assert_eq!(Tab::Text.rows().first(), Some(&Row::BodyFont));
-        assert_eq!(Tab::Text.rows().get(4), Some(&Row::CodeTextSpacing));
-        assert_eq!(Tab::Text.rows().get(5), Some(&Row::TextWidth));
+        assert_eq!(Tab::Text.rows().get(4), Some(&Row::MarkdownSpacing));
+        assert_eq!(Tab::Text.rows().get(5), Some(&Row::CodeTextSpacing));
+        assert_eq!(Tab::Text.rows().get(6), Some(&Row::TextWidth));
     }
 
     #[test]
@@ -1654,6 +1680,40 @@ mod tests {
         );
     }
 
+    /// The row of the pages walks the same range, and its steps leave
+    /// the row of the files of lines where it was.
+    #[test]
+    fn the_markdown_spacing_row_walks_its_range_and_stays_at_its_ends() {
+        let mut s = settings();
+        select(&mut s, Row::MarkdownSpacing);
+        assert!(matches!(s.shown(Row::MarkdownSpacing), Shown::Stepped(text) if text == "100%"));
+        let step = |s: &mut Settings, key| {
+            let OverlayResult::Apply(Action::SetMarkdownSpacing(percent)) = press(s, key) else {
+                panic!("{key:?} steps the row");
+            };
+            percent
+        };
+        let down: Vec<u32> = (0..8).map(|_| step(&mut s, NamedKey::ArrowLeft)).collect();
+        assert_eq!(down[..6], [90, 80, 70, 60, 50, 40]);
+        assert_eq!(down[6..], [40, 40], "the row stays at 40%");
+        assert!(matches!(s.shown(Row::MarkdownSpacing), Shown::Stepped(text) if text == "40%"));
+        let up: Vec<u32> = (0..18)
+            .map(|_| step(&mut s, NamedKey::ArrowRight))
+            .collect();
+        let tens: Vec<u32> = (5..=20).map(|ten| ten * 10).collect();
+        assert_eq!(up[..16], tens[..], "50 up to 200 in 16 presses");
+        assert_eq!(up[16..], [200, 200], "the row stays at 200%");
+        assert!(matches!(s.shown(Row::MarkdownSpacing), Shown::Stepped(text) if text == "200%"));
+        assert!(
+            matches!(s.shown(Row::CodeTextSpacing), Shown::Stepped(text) if text == "100%"),
+            "the other row did not move"
+        );
+        assert!(
+            matches!(press(&mut s, NamedKey::Enter), OverlayResult::Open),
+            "a number has nothing to flip"
+        );
+    }
+
     /// Each step down from `max` narrows the column, down to the least
     /// value, and each step up widens it, back to `max`.
     #[test]
@@ -1945,6 +2005,11 @@ mod tests {
         assert_eq!(
             Row::CodeTextSpacing.applies_to(),
             Row::LineNumbers.applies_to()
+        );
+        // The two spacings say which documents each one reaches.
+        assert_ne!(
+            Row::MarkdownSpacing.applies_to(),
+            Row::CodeTextSpacing.applies_to()
         );
         for tab in TABS {
             for row in tab.rows() {
