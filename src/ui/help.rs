@@ -416,6 +416,11 @@ pub const TIPS: &[Tip] = &[
     },
     Tip {
         kind: TipKind::Tip,
+        area: Area::Selecting,
+        text: r#"Activate "Copy on right click" in the settings to quickly copy selected text with the mouse."#,
+    },
+    Tip {
+        kind: TipKind::Tip,
         area: Area::Editing,
         text: r#"`Ctrl+E` opens the editor, with a caret and the usual keys, and `Escape` takes you back to reading."#,
     },
