@@ -1460,6 +1460,17 @@ fn right_click_copies(setting: bool, selected: bool, target: PanTarget, on_field
     setting && selected && target == PanTarget::Document && !on_field
 }
 
+/// What the notice of a copy by right click says.
+const COPIED: &str = "Copied";
+
+/// Whether a copy by right click shows its notice: when no notice is
+/// up, or when the one up is its own, which starts over. Another
+/// notice stays. One that warns, a file changed on disk for one, is
+/// told once, and a press of the mouse must not take it away.
+fn copied_is_told(up: Option<&str>) -> bool {
+    up.is_none_or(|text| text == COPIED)
+}
+
 /// The pointer's height on the page, from its height in the window:
 /// less the margin above the page, and held on the page's rows, so
 /// that a press in a margin acts on the nearest row.
@@ -11402,9 +11413,13 @@ impl ApplicationHandler for App {
                 // "Copy on right click" on, what `Ctrl+C` does to the
                 // selection. The selection, the bars and the keys stay
                 // as they are, so a notice says that the text was
-                // copied: nothing else on the page shows it.
+                // copied: nothing else on the page shows it. A notice
+                // of another kind that is up stays up.
                 if self.right_press_copies() && self.copy_selection(false) {
-                    self.show_notice("Copied");
+                    let up = self.notice.as_ref().map(|notice| notice.text());
+                    if copied_is_told(up) {
+                        self.show_notice(COPIED);
+                    }
                 }
             }
             WindowEvent::MouseInput {
@@ -13759,6 +13774,23 @@ mod tests {
             !right_click_copies(true, true, PanTarget::Document, true),
             "on a field's bar"
         );
+    }
+
+    /// "Copied" is shown over nothing and over itself. A notice of
+    /// another kind stays up: the copy is made without its sign.
+    #[test]
+    fn copied_is_told_when_no_other_notice_is_up() {
+        use super::{copied_is_told, COPIED};
+        assert!(copied_is_told(None));
+        assert!(copied_is_told(Some(COPIED)), "a second copy starts it over");
+        for up in [
+            "The file changed on disk",
+            "The file changed on disk, autosave waits for your Ctrl+S",
+            "The file was deleted on disk",
+            "Saved",
+        ] {
+            assert!(!copied_is_told(Some(up)), "{up:?} stays up");
+        }
     }
 
     /// The status bar shows the size the disk gave at the last look,
