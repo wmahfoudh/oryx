@@ -4090,6 +4090,11 @@ impl App {
         self.refresh_parked_page();
         self.note_disk_state();
         self.refresh_title();
+        // The status bar shows the dot of modified and the size of the
+        // file, so a save needs a frame. A save after a pause comes
+        // from `about_to_wait` with none, and in a window in the
+        // background no caret blinks.
+        self.request_redraw();
         Ok(())
     }
 
