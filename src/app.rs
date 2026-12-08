@@ -832,7 +832,7 @@ fn row_height(doc: &Document, cfg: &ViewConfig) -> f32 {
     } else {
         cfg.body_size * cfg.zoom
     };
-    metrics::LINE_HEIGHT * size
+    cfg.measures.row(size)
 }
 
 /// What a document set aside takes back from its stash before its
@@ -849,13 +849,15 @@ fn give_view_back(cfg: &mut ViewConfig, stashed: &ViewConfig) {
 }
 
 /// Whether two view settings lay a page out the same: the fonts, their
-/// sizes, the zoom, the reading direction and the justification. Each
-/// can change while a page is set aside: the fonts in the settings
-/// dialog, the direction with `Ctrl+D` in the editor, the justification
-/// with `Ctrl+J` on the help page. The comic's fit does not move while
-/// the page is away. The room for line numbers and the cap on the text
-/// column reach a file of lines alone, and come back with the layout
-/// they made (`give_view_back`).
+/// sizes, the zoom, the reading direction, the justification and the
+/// measures. Each can change while a page is set aside: the fonts in
+/// the settings dialog, the direction with `Ctrl+D` in the editor, the
+/// justification with `Ctrl+J` on the help page. A layout is read with
+/// the measures it was made with, so a page set aside under other ones
+/// is laid out again. The comic's fit does not move while the page is
+/// away. The room for line numbers and the cap on the text column reach
+/// a file of lines alone, and come back with the layout they made
+/// (`give_view_back`).
 fn same_layout(a: &ViewConfig, b: &ViewConfig) -> bool {
     a.body_family == b.body_family
         && a.code_family == b.code_family
@@ -864,6 +866,7 @@ fn same_layout(a: &ViewConfig, b: &ViewConfig) -> bool {
         && a.zoom == b.zoom
         && a.direction == b.direction
         && a.justify == b.justify
+        && a.measures == b.measures
 }
 
 /// A page set aside, behind the editor or the help page, keeps its
@@ -2147,7 +2150,7 @@ type OverlayCanvas = (tiny_skia::Pixmap, Option<(f32, f32, f32, f32)>);
 
 impl App {
     fn line_step(&self) -> f32 {
-        metrics::LINE_HEIGHT * self.cfg.body_size * self.cfg.zoom
+        self.cfg.measures.row(self.cfg.body_size) * self.cfg.zoom
     }
 
     fn row_h(&self) -> f32 {
@@ -6766,7 +6769,7 @@ impl App {
         let Some((top, size, exact)) = self.match_top() else {
             return;
         };
-        let line_h = metrics::LINE_HEIGHT * size;
+        let line_h = self.cfg.measures.row(size);
         let (view, page) = self.page();
         if !view.show_match(&page, top, line_h, asked) {
             return;
@@ -6814,7 +6817,7 @@ impl App {
             return;
         };
         self.search.as_mut().expect("search open").settle = false;
-        let line_h = metrics::LINE_HEIGHT * size;
+        let line_h = self.cfg.measures.row(size);
         let vh = self.viewport_h();
         if top < self.view.scroll_y
             || top + DocY::from(line_h) > self.view.scroll_y + DocY::from(vh)
@@ -10239,8 +10242,11 @@ impl App {
         // layout did not bring back: a live gesture fills the view alone.
         if !self.band_rows.is_empty() {
             let rows = std::mem::take(&mut self.band_rows);
-            let reach =
-                metrics::tallest_line(self.cfg.body_size, self.cfg.code_size, self.cfg.zoom);
+            let reach = self.cfg.measures.tallest_line(
+                self.cfg.body_size,
+                self.cfg.code_size,
+                self.cfg.zoom,
+            );
             let (document, theme) = (&self.document, &self.theme);
             let (fonts, media) = (&mut self.fonts, &mut self.media);
             let taken = !interactive
@@ -10268,7 +10274,7 @@ impl App {
         // the runs are read a tallest line further, in a window of a
         // few pixels too.
         let view_h = view_px as f32;
-        let reach = view_h.max(metrics::tallest_line(
+        let reach = view_h.max(self.cfg.measures.tallest_line(
             self.cfg.body_size,
             self.cfg.code_size,
             self.cfg.zoom,
@@ -12050,6 +12056,16 @@ mod tests {
         );
         assert_eq!(super::row_height(&code, &cfg), lines, "a code file");
         assert_eq!(super::row_height(&plain, &cfg), body, "a text file");
+        // The row follows the measures of the settings.
+        let loose = ViewConfig {
+            measures: metrics::Measures {
+                line: 2.0,
+                gap: 2.0,
+            },
+            ..cfg.clone()
+        };
+        assert_eq!(super::row_height(&page, &loose), 2.0 * 16.0 * 1.5);
+        assert_eq!(super::row_height(&code, &loose), 2.0 * 12.0 * 1.5);
     }
 
     #[test]
@@ -12699,12 +12715,14 @@ mod tests {
         let kept = ViewConfig::default();
         assert!(same_layout(&kept, &kept.clone()));
         type Change = fn(&mut ViewConfig);
-        let changes: [(&str, Change); 5] = [
+        let changes: [(&str, Change); 7] = [
             ("the body font", |cfg| cfg.body_family = "Other".into()),
             ("the code font", |cfg| cfg.code_family = "Other".into()),
             ("the body size", |cfg| cfg.body_size += 1.0),
             ("the code size", |cfg| cfg.code_size += 1.0),
             ("the zoom", |cfg| cfg.zoom *= 1.1),
+            ("the height of a row", |cfg| cfg.measures.line = 2.0),
+            ("the space between blocks", |cfg| cfg.measures.gap = 2.0),
         ];
         for (what, change) in changes {
             let mut now = kept.clone();
