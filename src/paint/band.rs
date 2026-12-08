@@ -7,7 +7,7 @@ use tiny_skia::{Pixmap, Rect, Transform};
 
 use crate::doc::images::MediaCache;
 use crate::doc::model::Document;
-use crate::layout::{metrics, relative_y, DecoRect, DocY, LayoutDoc, MathGlyph, TextRun};
+use crate::layout::{relative_y, DecoRect, DocY, LayoutDoc, MathGlyph, TextRun};
 use crate::style::fonts::FontStore;
 use crate::style::theme::{Rgba, Theme};
 
@@ -117,9 +117,10 @@ pub fn band_numbered(
         blit_image(&mut pixmap, media, image, y_top);
     }
 
+    let measures = layout.measures();
     let (run_head, run_tail) = layout.runs_in(y_top, band_bottom);
     for run in layout.runs[run_head].iter().chain(&layout.runs[run_tail]) {
-        let line_height = metrics::LINE_HEIGHT * run.size;
+        let line_height = measures.row(run.size);
         if run.y + DocY::from(line_height) < y_top || run.y > band_bottom {
             continue;
         }
@@ -129,6 +130,7 @@ pub fn band_numbered(
             run,
             layout.run_text(doc, run),
             layout.run_family(run),
+            line_height,
             y_top,
         );
     }
@@ -268,15 +270,16 @@ fn rect_path(rect: &crate::layout::DecoRect, y_top: DocY, band_h: DocY) -> Optio
 
 /// Re-shapes one run single-line and blends its glyphs onto the pixmap.
 /// Shaping inputs match the layout pass exactly, so positions agree.
+/// `line_height` is the row of the run's size in its layout.
 fn draw_run(
     pixmap: &mut Pixmap,
     fonts: &mut FontStore,
     run: &TextRun,
     text: &str,
     family: &str,
+    line_height: f32,
     y_top: DocY,
 ) {
-    let line_height = metrics::LINE_HEIGHT * run.size;
     let mut buffer = Buffer::new(&mut fonts.font_system, Metrics::new(run.size, line_height));
     buffer.set_size(&mut fonts.font_system, None, None);
     let mut attrs = Attrs::new()
@@ -440,7 +443,7 @@ fn blend(src: u8, dst: u8, alpha: u32) -> u8 {
 mod tests {
     use super::*;
     use crate::doc::load;
-    use crate::layout::{layout, ViewConfig};
+    use crate::layout::{layout, metrics, ViewConfig};
     use crate::style::theme::Rgba;
     use std::path::PathBuf;
 
@@ -939,5 +942,59 @@ mod tests {
         );
         let clear = pixels.iter().find(|px| *px >> 24 != 0xFF);
         assert_eq!(clear, None, "a pixel without 0xFF in its top byte");
+    }
+
+    /// The painter takes the height of a row from the layout: a band
+    /// that begins low in a tall row, under where a standard row ends,
+    /// still paints the text of that row.
+    #[test]
+    fn a_band_that_begins_low_in_a_tall_row_paints_its_text() {
+        let theme = Theme::default_dark();
+        let mut fonts = FontStore::new();
+        let mut media = MediaCache::offline(PathBuf::from("."));
+        let doc = crate::doc::markdown::parse("gjpqy gjpqy gjpqy\n");
+        let cfg = ViewConfig {
+            measures: metrics::Measures {
+                line: 3.0,
+                gap: 1.0,
+            },
+            ..ViewConfig::default()
+        };
+        let lay = layout(&doc, &theme, &mut fonts, &mut media, &cfg, 400.0);
+        let top = lay.runs[0].y.floor();
+        // A standard row of this text ends 33 pixels under its top.
+        let (skip, rows) = (34_u32, 70_u32);
+        let whole = band(
+            &lay,
+            &doc,
+            &theme,
+            &mut fonts,
+            &mut media,
+            &[],
+            top,
+            400,
+            rows,
+        );
+        let low = band(
+            &lay,
+            &doc,
+            &theme,
+            &mut fonts,
+            &mut media,
+            &[],
+            top + DocY::from(skip),
+            400,
+            rows - skip,
+        );
+        let paper = packed(theme.surface.background);
+        assert!(
+            low.iter().any(|pixel| *pixel != paper),
+            "the text of the row is painted"
+        );
+        assert_eq!(
+            low,
+            whole[(skip * 400) as usize..],
+            "as in a band that begins above the row"
+        );
     }
 }

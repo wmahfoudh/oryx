@@ -752,7 +752,7 @@ impl BandCache {
 mod tests {
     use super::*;
     use crate::doc::load;
-    use crate::layout::{layout, metrics, ViewConfig};
+    use crate::layout::{layout, ViewConfig};
     use std::path::PathBuf;
 
     fn lay_of(doc: &Document) -> LayoutDoc {
@@ -1622,7 +1622,9 @@ mod tests {
             width,
             viewport,
         );
-        let reach = metrics::tallest_line(cfg.body_size, cfg.code_size, cfg.zoom);
+        let reach = cfg
+            .measures
+            .tallest_line(cfg.body_size, cfg.code_size, cfg.zoom);
         if !band.patch(
             &lay_new, &new, &theme, fonts, &mut media, numbers, rows, reach,
         ) {
@@ -2074,7 +2076,9 @@ mod tests {
                 zoom,
                 ..ViewConfig::default()
             };
-            let tallest = metrics::tallest_line(cfg.body_size, cfg.code_size, zoom);
+            let tallest = cfg
+                .measures
+                .tallest_line(cfg.body_size, cfg.code_size, zoom);
             for (name, doc) in [("a code file", &code), ("a text file", &text)] {
                 let lay = layout(doc, &theme, &mut fonts, &mut media, &cfg, 420.0);
                 let rows = lay.code_rows(0, 3..4, 40).expect("a placed line");
@@ -2122,7 +2126,9 @@ mod tests {
             };
             let lay = layout(&doc, &theme, &mut fonts, &mut media, &cfg, 600.0);
             let rows = lay.code_rows(block, 28..30, 30).expect("placed lines");
-            let reach = metrics::tallest_line(cfg.body_size, cfg.code_size, zoom);
+            let reach = cfg
+                .measures
+                .tallest_line(cfg.body_size, cfg.code_size, zoom);
             let bar = lay
                 .rects
                 .iter()

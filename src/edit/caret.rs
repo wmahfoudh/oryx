@@ -6,7 +6,7 @@
 //! text and code files, where display bytes equal source bytes.
 
 use crate::doc::model::{BlockKind, Document, Span};
-use crate::layout::{length_f32, metrics, DocY, LayoutDoc, TextRef, TextRun};
+use crate::layout::{length_f32, DocY, LayoutDoc, TextRef, TextRun};
 use crate::style::fonts::FontStore;
 use crate::style::highlight::LONG_LINE;
 use crate::ui::selection::{self, ModelPos, Selection, MARKER_SPAN};
@@ -453,6 +453,7 @@ pub fn selection_range(doc: &Document, sel: &Selection) -> Option<std::ops::Rang
 
 /// The visual lines of every mappable run, in reading order.
 fn lines_of(lay: &LayoutDoc, doc: &Document) -> Vec<Line> {
+    let measures = lay.measures();
     let mut flat: Vec<(DocY, f32, MappedRun)> = Vec::new();
     for (index, run) in lay.runs.iter().enumerate() {
         let Some((start, len)) = run_source(doc, run) else {
@@ -460,7 +461,7 @@ fn lines_of(lay: &LayoutDoc, doc: &Document) -> Vec<Line> {
         };
         flat.push((
             run.y,
-            metrics::LINE_HEIGHT * run.size,
+            measures.row(run.size),
             MappedRun {
                 x: run.x,
                 width: run.width,
@@ -583,7 +584,7 @@ fn copied_row(lay: &LayoutDoc, doc: &Document, offset: usize) -> Option<(DocY, f
         return Some((seat.y, seat.height));
     }
     let run = line_run(lay, doc, offset)?;
-    Some((run.y, metrics::LINE_HEIGHT * run.size))
+    Some((run.y, lay.measures().row(run.size)))
 }
 
 /// The first row whole in the view whose bytes are not the source's
@@ -597,6 +598,7 @@ fn first_copied_row(
     view_top: DocY,
     bottom: DocY,
 ) -> Option<(DocY, usize)> {
+    let measures = lay.measures();
     let mut first: Option<(DocY, f32, usize)> = None;
     // The spans of the block of the last run looked at: a table's cells
     // are collected once, not once per run.
@@ -605,7 +607,7 @@ fn first_copied_row(
         let TextRef::Model { start: at, .. } = run.text else {
             continue;
         };
-        if run.y < view_top || run.y + DocY::from(metrics::LINE_HEIGHT * run.size) > bottom {
+        if run.y < view_top || run.y + DocY::from(measures.row(run.size)) > bottom {
             continue;
         }
         if first.is_some_and(|(y, x, _)| (y, x) <= (run.y, run.x)) {
@@ -1613,7 +1615,7 @@ mod tests {
     use super::*;
     use crate::doc::images::MediaCache;
     use crate::doc::load;
-    use crate::layout::{layout, TextRun, ViewConfig};
+    use crate::layout::{layout, metrics, TextRun, ViewConfig};
     use crate::style::theme::Theme;
     use crate::ui::selection::pos_at;
     use std::path::PathBuf;
@@ -3540,6 +3542,54 @@ mod tests {
         assert!(
             at(8, &mut fonts) < left - 1.0,
             "after the trailing spaces, left of the run"
+        );
+    }
+
+    /// The caret takes the height of a row from the layout. Under
+    /// measures other than the standard ones, a line of text and a row
+    /// of a table are as high as the layout made them, and a view that
+    /// ends inside a row does not hold it whole.
+    #[test]
+    fn the_caret_reads_a_row_at_the_layout_s_height() {
+        let cfg = ViewConfig {
+            measures: metrics::Measures {
+                line: 2.0,
+                gap: 2.0,
+            },
+            ..ViewConfig::default()
+        };
+        let lay = |doc: &Document| {
+            let mut fonts = FontStore::new();
+            let mut media = MediaCache::offline(PathBuf::from("."));
+            layout(
+                doc,
+                &Theme::default_dark(),
+                &mut fonts,
+                &mut media,
+                &cfg,
+                2000.0,
+            )
+        };
+        let row = 2.0 * cfg.body_size;
+
+        let doc = text_doc("first\nsecond\n");
+        let l = lay(&doc);
+        let (_, h) = place_box(&l, &doc, 0, 300.0).expect("the first line");
+        assert_eq!(h, row, "a line of text");
+
+        let doc = table_page();
+        let l = lay(&doc);
+        let (_, h) = place_box(&l, &doc, at(&doc, "| 40 |"), 300.0).expect("the row");
+        assert_eq!(h, row, "a row of a table");
+
+        // A view that begins at a row's top and ends under where a
+        // standard row would end, above where this one does.
+        let top = run_top(&l, &doc, "item 40");
+        let got = landing(&l, &doc, None, None, top, 1.7 * cfg.body_size);
+        assert_eq!(
+            line_of(&doc, got),
+            line_of(&doc, at(&doc, "| n |")),
+            "no row is whole in the view, so the table answers"
         );
     }
 }
