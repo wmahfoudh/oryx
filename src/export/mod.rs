@@ -284,6 +284,8 @@ impl ExportPass {
                 gutter: 0.0,
                 // Its page has its own width.
                 column: None,
+                // Its spacing is the standard one, whatever the screen's.
+                measures: metrics::Measures::STANDARD,
             },
             geometry,
             target,

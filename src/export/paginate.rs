@@ -98,7 +98,7 @@ fn group_into(
         match take {
             Take::Run => {
                 let piece = &layout.runs[run];
-                let bottom = piece.y + DocY::from(metrics::LINE_HEIGHT * piece.size);
+                let bottom = piece.y + DocY::from(layout.measures().row(piece.size));
                 match out.last_mut() {
                     Some(item) if piece.y < item.bottom - SLACK => {
                         item.runs.end = run + 1;
@@ -1610,5 +1610,60 @@ mod rules {
             consumed.math,
         );
         assert!(l.math_glyphs.is_empty(), "the drain drops what pages carry");
+    }
+
+    /// The paginator takes the height of a row from the layout it cuts:
+    /// under measures other than the standard ones, no row of text
+    /// reaches past the end of its page.
+    #[test]
+    fn no_page_ends_inside_a_row_under_other_measures() {
+        let measures = metrics::Measures {
+            line: 2.0,
+            gap: 2.0,
+        };
+        // Paragraphs of one to four rows and a heading now and then, so
+        // that the pages do not all end at the same place.
+        let text: String = (0..400)
+            .map(|i| {
+                let rows = 1 + (i * 7) % 4;
+                let mut block = vec![format!("Paragraph {i}"); rows].join("\\\n");
+                block.push_str("\n\n");
+                if i % 9 == 4 {
+                    block.push_str("## A heading\n\n");
+                }
+                block
+            })
+            .collect();
+        let doc = markdown::parse(text.as_str());
+        let mut fonts = FontStore::new();
+        let mut media = MediaCache::offline(PathBuf::from("tests/fixtures"));
+        let cfg = ViewConfig {
+            body_size: 11.0,
+            code_size: 9.0,
+            measures,
+            ..ViewConfig::default()
+        };
+        let l = layout(
+            &doc,
+            &Theme::default_dark(),
+            &mut fonts,
+            &mut media,
+            &cfg,
+            PageSize::A4.points().0,
+        );
+        let g = PageGeometry::new(PageSize::A4, Orientation::Portrait, 11.0);
+        let pages = paginate(&doc, &l, &g);
+        assert!(pages.len() > 10, "{} pages", pages.len());
+        let content = DocY::from(g.content_height());
+        for (number, page) in pages.iter().enumerate() {
+            for run in &l.runs[page.runs.clone()] {
+                let bottom = run.y + DocY::from(measures.row(run.size));
+                assert!(
+                    bottom <= page.top + content + SLACK,
+                    "page {number}: a row ends at {bottom}, its page at {}",
+                    page.top + content
+                );
+            }
+        }
     }
 }

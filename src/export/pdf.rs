@@ -845,7 +845,7 @@ fn collect_links(
         let Some(target) = layout.run_link(doc, run) else {
             continue;
         };
-        let height = crate::layout::metrics::LINE_HEIGHT * run.size;
+        let height = layout.measures().row(run.size);
         links.push(Link {
             rect: [
                 run.x,
@@ -1589,6 +1589,47 @@ mod tests {
         assert_eq!(
             device_y(top + 100.25, top, &g),
             g.height - g.margin_y - 100.25
+        );
+    }
+
+    /// The rectangle of a link is as high as the row its layout gave
+    /// the run, under measures other than the standard ones too.
+    #[test]
+    fn the_rectangle_of_a_link_covers_its_row() {
+        use crate::doc::markdown;
+        use crate::export::paginate::paginate;
+        use crate::layout::{layout, metrics, ViewConfig};
+
+        let doc = markdown::parse("A [link](https://example.com) here.\n");
+        let mut fonts = FontStore::new();
+        let mut media = MediaCache::offline(std::path::PathBuf::from("tests/fixtures"));
+        let cfg = ViewConfig {
+            body_size: 11.0,
+            code_size: 9.0,
+            print: true,
+            measures: metrics::Measures {
+                line: 2.0,
+                gap: 2.0,
+            },
+            ..ViewConfig::default()
+        };
+        let g = PageGeometry::new(PageSize::A4, Orientation::Portrait, 11.0);
+        let l = layout(
+            &doc,
+            &Theme::default_dark(),
+            &mut fonts,
+            &mut media,
+            &cfg,
+            g.width,
+        );
+        let pages = paginate(&doc, &l, &g);
+        let links = collect_links(&doc, &l, &pages[0], &g);
+        assert_eq!(links.len(), 1);
+        let [_, bottom, _, top] = links[0].rect;
+        assert!(
+            (top - bottom - 2.0 * 11.0).abs() < 0.01,
+            "the rectangle is {} high, the row 22",
+            top - bottom
         );
     }
 }

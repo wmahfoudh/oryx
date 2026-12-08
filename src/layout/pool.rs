@@ -120,13 +120,15 @@ pub(crate) struct GlyphData {
 
 /// Shapes one text job the way layout shaped its run, splitting the
 /// glyphs by resolved face: the emission core the pool workers and the
-/// serial fallback share.
+/// serial fallback share. The buffer is read for its glyphs and their
+/// advances alone, which the height of a row does not change: it is
+/// shaped in the standard row, whatever the measures of the layout.
 pub(crate) fn shape_text_data(
     fonts: &mut crate::style::fonts::FontStore,
     job: &TextJob,
 ) -> Vec<SegmentData> {
     use cosmic_text::{Attrs, Buffer, Family, Metrics, Shaping, Style, Weight};
-    let line_height = crate::layout::metrics::LINE_HEIGHT * job.size;
+    let line_height = crate::layout::metrics::Measures::STANDARD.row(job.size);
     let mut buffer = Buffer::new(&mut fonts.font_system, Metrics::new(job.size, line_height));
     buffer.set_size(&mut fonts.font_system, None, None);
     let mut attrs = Attrs::new()
