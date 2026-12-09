@@ -768,6 +768,48 @@ fn incremental_pagination_matches_the_one_shot_pages() {
     }
 }
 
+/// The pad of a quote's panel is in both paginators: pages cut while
+/// the layout grows are the pages cut at once, with a break at each
+/// place of a panel.
+#[test]
+fn incremental_pagination_matches_the_one_shot_pages_on_a_page_of_panels() {
+    for shift in 0..6 {
+        let mut source = "Filler paragraph number one.\n\n".repeat(shift);
+        for i in 0..40 {
+            source.push_str(&format!(
+                "Paragraph {i} of the page.\n\n\
+                 > [!NOTE]\n> Note {i}, a first paragraph long enough to wrap over two \
+                 lines of an A4 page at this size, so that a break can cut it.\n>\n\
+                 > Second paragraph of note {i}.\n\n\
+                 > Quote {i}.\n>\n> > A quote inside quote {i}.\n\n\
+                 > ```\n> code of {i}\n> more code\n> ```\n\n\
+                 > ```math\n> x_{i} + y\n> ```\n\n"
+            ));
+        }
+        let doc = markdown::parse(source.as_str());
+        let (geometry, cfg) = geometry_and_cfg();
+        let mut fonts = FontStore::new();
+        let mut media = MediaCache::offline(PathBuf::from("tests/fixtures"));
+        let lay = layout(
+            &doc,
+            &Theme::default_dark(),
+            &mut fonts,
+            &mut media,
+            &cfg,
+            geometry.width,
+        );
+        let whole = paginate(&doc, &lay, &geometry);
+        assert!(whole.len() > 5, "{} pages", whole.len());
+        for stride in [1usize, 7, 1000] {
+            let sliced = paginate_in_slices(&doc, stride);
+            assert_eq!(sliced.len(), whole.len(), "page count at stride {stride}");
+            for (index, (a, b)) in sliced.iter().zip(&whole).enumerate() {
+                assert_eq!(a, b, "page {index} at stride {stride}, shift {shift}");
+            }
+        }
+    }
+}
+
 /// Drives an export pass to completion against a target file.
 fn stream_to(
     doc: &Document,

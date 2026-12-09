@@ -1596,6 +1596,225 @@ fn consecutive_quoted_blocks_tile_without_gap() {
     }
 }
 
+/// The pad of a quote's panel under `config`.
+fn quote_pad_of(config: &ViewConfig) -> DocY {
+    DocY::from(metrics::QUOTE_PAD * config.body_size * config.zoom)
+}
+
+fn lay_with(source: &str, config: &ViewConfig) -> (Document, LayoutDoc) {
+    let doc = markdown::parse(source);
+    let mut media = MediaCache::offline(PathBuf::from("."));
+    let l = layout(
+        &doc,
+        &Theme::default_dark(),
+        &mut fonts(),
+        &mut media,
+        config,
+        800.0,
+    );
+    (doc, l)
+}
+
+/// The panels of a page, top and bottom: the rectangles of a quote
+/// that touch are one panel.
+fn panels_of(l: &LayoutDoc) -> Vec<(DocY, DocY)> {
+    let background = Theme::default_dark().blocks.quote_bg;
+    let mut spans: Vec<(DocY, DocY)> = l
+        .rects
+        .iter()
+        .filter(|r| r.color == background)
+        .map(|r| (r.y, r.y + r.height))
+        .collect();
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut panels: Vec<(DocY, DocY)> = Vec::new();
+    for (top, bottom) in spans {
+        match panels.last_mut() {
+            Some(last) if top <= last.1 + 0.01 => last.1 = last.1.max(bottom),
+            _ => panels.push((top, bottom)),
+        }
+    }
+    panels
+}
+
+/// The top of the first row of text inside a panel and the bottom of
+/// its last.
+fn text_inside(l: &LayoutDoc, panel: (DocY, DocY)) -> (DocY, DocY) {
+    let rows: Vec<(DocY, DocY)> = l
+        .runs
+        .iter()
+        .filter(|r| r.y >= panel.0 - 0.01 && r.y < panel.1)
+        .map(|r| (r.y, r.y + DocY::from(l.measures().row(r.size))))
+        .collect();
+    assert!(!rows.is_empty(), "a panel holds text");
+    (
+        rows.iter().map(|r| r.0).fold(DocY::MAX, DocY::min),
+        rows.iter().map(|r| r.1).fold(DocY::MIN, DocY::max),
+    )
+}
+
+/// The room a panel has above its first row and under its last.
+fn pads_of(l: &LayoutDoc, panel: (DocY, DocY)) -> (DocY, DocY) {
+    let (first, last) = text_inside(l, panel);
+    (first - panel.0, panel.1 - last)
+}
+
+/// The text of a quote or of an alert is not against the edges of its
+/// panel: a pad above the first line, the title of an alert when there
+/// is one, and the same under the last line.
+#[test]
+fn a_panel_has_a_pad_above_its_first_line_and_under_its_last() {
+    let pad = quote_pad_of(&cfg());
+    assert!(pad > 0.0, "the pad is some room");
+    for source in [
+        "before\n\n> one line\n\nafter",
+        "> one\n>\n> two",
+        "> [!NOTE]\n> body of the note",
+        "> outer\n>\n> > inner",
+        "before\n\n> > inner first\n>\n> outer",
+        "> - one\n> - two",
+        "> # Heading in a quote\n>\n> text",
+    ] {
+        let l = lay(source, 800.0);
+        let panels = panels_of(&l);
+        assert_eq!(panels.len(), 1, "{source}: one panel");
+        let (above, under) = pads_of(&l, panels[0]);
+        assert!((above - pad).abs() < 0.01, "{source}: {above} above");
+        assert!((under - pad).abs() < 0.01, "{source}: {under} under");
+    }
+}
+
+/// The pad is once per panel: two paragraphs of one quote are as far
+/// apart as two paragraphs of the page.
+#[test]
+fn two_blocks_of_one_panel_have_no_pad_between_them() {
+    let (quoted_doc, quoted) = lay2("> one\n>\n> two", 800.0);
+    let (plain_doc, plain) = lay2("one\n\ntwo", 800.0);
+    let pitch =
+        |doc: &Document, l: &LayoutDoc| find_text(l, doc, "two").y - find_text(l, doc, "one").y;
+    assert_eq!(
+        pitch(&quoted_doc, &quoted).to_bits(),
+        pitch(&plain_doc, &plain).to_bits()
+    );
+}
+
+/// The pad is the panel's own: the line spacing does not move it, and
+/// it grows with the body size and with the zoom.
+#[test]
+fn the_pad_of_a_panel_follows_the_body_size_and_no_line_spacing() {
+    let source = "before\n\n> [!TIP]\n> first\n>\n> second\n\nafter";
+    for percent in [40, 100, 200] {
+        for (body_size, zoom) in [(22.0, 1.0), (15.0, 1.25), (30.0, 2.0)] {
+            let config = ViewConfig {
+                body_size,
+                zoom,
+                measures: metrics::Measures::spaced(percent),
+                ..cfg()
+            };
+            let pad = quote_pad_of(&config);
+            let (_, l) = lay_with(source, &config);
+            let panels = panels_of(&l);
+            assert_eq!(panels.len(), 1);
+            let (above, under) = pads_of(&l, panels[0]);
+            let what = format!("{percent}% at {body_size} and a zoom of {zoom}");
+            assert!((above - pad).abs() < 0.01, "{what}: {above} above");
+            assert!((under - pad).abs() < 0.01, "{what}: {under} under");
+        }
+    }
+}
+
+/// Two panels in a row each have their pads, and are as far apart as
+/// two blocks of the page.
+#[test]
+fn two_panels_in_a_row_each_have_their_pads() {
+    let config = cfg();
+    let pad = quote_pad_of(&config);
+    let l = lay("> [!WARNING]\n> first\n\n> [!TIP]\n> second", 800.0);
+    let panels = panels_of(&l);
+    assert_eq!(panels.len(), 2, "an alert of another kind opens a panel");
+    for panel in &panels {
+        let (above, under) = pads_of(&l, *panel);
+        assert!((above - pad).abs() < 0.01, "{above} above");
+        assert!((under - pad).abs() < 0.01, "{under} under");
+    }
+    let size = config.body_size * config.zoom;
+    let between = config.measures.space_below(size) + config.measures.space_above(None, size);
+    let apart = panels[1].0 - panels[0].1;
+    assert!((apart - DocY::from(between)).abs() < 0.01, "{apart} apart");
+}
+
+/// A code block in a quote has the quote's pad around its own panel.
+#[test]
+fn a_code_block_that_opens_and_ends_a_panel_is_a_pad_inside_it() {
+    let t = Theme::default_dark();
+    let pad = quote_pad_of(&cfg());
+    let l = lay("before\n\n> ```\n> code\n> ```\n\nafter", 800.0);
+    let panels = panels_of(&l);
+    assert_eq!(panels.len(), 1);
+    let code = l
+        .rects
+        .iter()
+        .find(|r| r.color == t.blocks.code_bg)
+        .expect("the code panel");
+    let above = code.y - panels[0].0;
+    let under = panels[0].1 - (code.y + code.height);
+    assert!((above - pad).abs() < 0.01, "{above} above");
+    assert!((under - pad).abs() < 0.01, "{under} under");
+}
+
+/// The span of a block that opens and ends a panel is the panel's: a
+/// jump to the block shows the panel's top, and the window of a big
+/// page keeps the block while a row of its panel is in reach.
+#[test]
+fn the_span_of_a_block_in_a_quote_is_its_panel() {
+    let l = lay("before\n\n> one line\n\nafter", 800.0);
+    let panels = panels_of(&l);
+    let span = l.block_span(1).expect("the quote is placed");
+    assert!((span.start - panels[0].0).abs() < 0.01, "{span:?}");
+    assert!((span.end - panels[0].1).abs() < 0.01, "{span:?}");
+}
+
+/// A long page of panels of each shape: an alert of two paragraphs, a
+/// quote that holds a quote, a quote that is a code block.
+fn page_of_panels() -> Document {
+    let mut source = String::new();
+    for i in 0..60 {
+        source.push_str(&format!(
+            "Paragraph {i} of the page.\n\n\
+             > [!NOTE]\n> Note {i}, first paragraph.\n>\n> Second paragraph of note {i}.\n\n\
+             > Quote {i}.\n>\n> > A quote inside quote {i}.\n\n\
+             > ```\n> code of {i}\n> ```\n\n"
+        ));
+    }
+    markdown::parse(source.as_str())
+}
+
+/// The window of a big page builds a block again from the pass's
+/// record of it: the title of an alert, the panel and its pads are
+/// where the pass put them.
+#[test]
+fn the_window_of_a_page_of_panels_is_the_page_laid_out_whole() {
+    let doc = page_of_panels();
+    let mut fonts = fonts();
+    let full = lay_doc(&doc, 800.0, &mut fonts);
+    let vh = (full.height / 40.0) as f32;
+    let last = full.height - DocY::from(vh);
+    let mut windowed = windowed_doc(&doc, 800.0, &mut fonts, 0.0, vh);
+    assert!(windowed.window_span().is_some(), "retention is bounded");
+    for frac in [0.5, 0.13, 1.0, 0.77, 0.0, 0.31] {
+        let scroll = last * frac;
+        slide_to(&doc, &mut fonts, &mut windowed, scroll, vh);
+        assert_band_covered(
+            &windowed,
+            &full,
+            &doc,
+            scroll,
+            vh,
+            &format!("after a slide to {frac}"),
+        );
+    }
+    assert_eq!(windowed.height, full.height);
+}
+
 /// An inline image with no pixels draws its alt text inside its box,
 /// italic like the block placeholder, so a broken badge says what it
 /// was; the box keeps the size a later arrival needs.
@@ -3117,6 +3336,61 @@ fn a_prefix_with_placed_footnotes_refuses_extension() {
         !layout_extend(&doc, &mut pass),
         "a placed note section cannot take body blocks after it"
     );
+}
+
+/// A pass that placed its last block in a quote closed the panel
+/// there, with the pad under it. When the page grows by a block that
+/// goes on with that panel, the pass cannot extend: the pad would stay
+/// in the middle of the panel.
+#[test]
+fn a_prefix_that_closed_a_panel_refuses_a_block_of_that_panel() {
+    let source = "intro\n\n> first quote\n\n> second quote\n\ntail\n";
+    let cut = source
+        .find("> second")
+        .expect("the fixture holds a second quote");
+    let mut doc = markdown::parse(&source[..cut]);
+    doc.source = std::sync::Arc::from(source);
+    let mut store = fonts();
+    let mut media = MediaCache::offline(PathBuf::from("."));
+    let (mut lazy, mut pass) = layout_begin(&doc, &cfg(), 800.0);
+    layout_more(
+        &doc,
+        &Theme::default_dark(),
+        &mut store,
+        &mut media,
+        &cfg(),
+        &mut lazy,
+        &mut pass,
+        None,
+    );
+    assert!(pass.is_complete(), "the prefix lays out whole");
+    let full = markdown::parse(source);
+    let Swap::Splice(tail) = stream::swap(&doc.blocks, full.blocks) else {
+        panic!("the fixture cut splices")
+    };
+    doc.blocks.extend(tail);
+    assert!(
+        !layout_extend(&doc, &mut pass),
+        "a closed panel cannot take a block that goes on with it"
+    );
+}
+
+/// The same page cut before the quote, and cut under a quote that a
+/// paragraph follows: the pass extends, and the panels have their pads
+/// as in a layout made at once.
+#[test]
+fn an_extension_around_a_panel_matches_a_from_scratch_layout() {
+    let source = "intro\n\n> first quote\n\n> second quote\n\ntail\n\n> last quote\n";
+    for at in ["> first", "tail", "> last"] {
+        let cut = source.find(at).expect("the fixture holds the cut");
+        let mut store = fonts();
+        let (doc, lazy, pass) = splice_at(source, cut, 800.0, &mut store);
+        assert!(pass.is_complete());
+        let scratch = lay_doc(&doc, 800.0, &mut store);
+        assert_eq!(lazy.runs, scratch.runs, "cut at {at}");
+        assert_eq!(lazy.rects, scratch.rects, "cut at {at}");
+        assert_eq!(lazy.height, scratch.height, "cut at {at}");
+    }
 }
 
 #[test]

@@ -96,6 +96,12 @@ pub const MARGIN_RATIO: f32 = 0.08;
 /// Top and bottom margin as a multiple of the body font size.
 pub const VERTICAL_MARGIN_EM: f32 = 2.0;
 
+/// The room between an edge of a quote's panel and its text, above the
+/// first line and under the last, as a multiple of the body font size.
+/// It is the panel's own, as the padding of a code panel is: no line
+/// spacing moves it.
+pub const QUOTE_PAD: f32 = 0.5;
+
 /// Indent step for quote depth and list nesting, in pixels at zoom 1.
 pub const INDENT: f32 = 24.0;
 

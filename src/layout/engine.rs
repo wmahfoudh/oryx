@@ -323,6 +323,9 @@ struct BlockEntry {
     height: DocY,
     /// Quote decoration top; NaN when the block paints no quote panel.
     deco_top: DocY,
+    /// The pad under the block's emission that its quote panel covers:
+    /// the last block of a panel has it, the others zero.
+    tail: f32,
     /// Code blocks: the line height every unwrapped line advances by,
     /// and the panel padding above the first line.
     line_height: f32,
@@ -340,9 +343,10 @@ const ENTRY_CODE: u8 = 2;
 const ENTRY_ALERT_TITLE: u8 = 4;
 
 impl BlockEntry {
-    /// The bottom of the block's own emission, decorations included.
+    /// The bottom of the block's own emission, decorations included:
+    /// under the last block of a quote's panel, the panel's pad too.
     fn bottom(&self) -> DocY {
-        self.content_y + self.height
+        self.content_y + self.height + DocY::from(self.tail)
     }
 }
 
@@ -775,11 +779,12 @@ impl BlockTable {
     }
 
     /// Backfills what only the block's tail knows: its shaped height
-    /// and, when quoted, its decoration top.
-    fn finish(&mut self, height: DocY, deco_top: DocY) {
+    /// and, when quoted, its decoration top and the pad under it.
+    fn finish(&mut self, height: DocY, deco_top: DocY, tail: f32) {
         let entry = self.entries.last_mut().expect("a block was placed");
         entry.height = height;
         entry.deco_top = deco_top;
+        entry.tail = tail;
     }
 
     /// Records a code line taller than its block's line height. The
@@ -1488,6 +1493,26 @@ impl LayoutDoc {
         }
         let entry = &self.table.entries[position as usize];
         Some(entry.y..entry.bottom().max(entry.y))
+    }
+
+    /// The top of the quote panel that `block` opens, a pad above the
+    /// block's first line. None for a block that goes on with the panel
+    /// of the block before it, outside a quote, and before the pass has
+    /// finished the block.
+    pub fn panel_top(&self, block: usize) -> Option<DocY> {
+        let entry = &self.table.entries[self.block_position(block)?];
+        // A block that opens its panel draws it from its own top; one
+        // that goes on draws it from inside the block before.
+        (entry.deco_top == entry.y).then_some(entry.y)
+    }
+
+    /// The end of the quote panel that `block` ends, a pad under the
+    /// block's last line. None for a block that another block of its
+    /// panel follows, outside a quote, and before the pass has finished
+    /// the block.
+    pub fn panel_end(&self, block: usize) -> Option<DocY> {
+        let entry = &self.table.entries[self.block_position(block)?];
+        (entry.tail > 0.0).then(|| entry.bottom())
     }
 
     /// Where the first glyph of line `line` of code block `block`
@@ -2495,6 +2520,18 @@ pub fn layout_extend(doc: &Document, pass: &mut LayoutPass) -> bool {
         .filter(|&i| doc.block_visible(i))
         .partition(|&i| !matches!(doc.blocks[i].kind, BlockKind::FootnoteDef { .. }));
     notes.sort_by_key(|&i| footnote_number(&doc.blocks[i]));
+    // A pass that placed its last block in a quote closed the panel
+    // there, with the pad under it. An appended block that goes on
+    // with that panel cannot follow it: the caller restarts.
+    let closed = pass.open.is_none() && next_emitting(doc, &pass.order[pass.position..]).is_none();
+    if closed {
+        let appended: Vec<usize> = body.iter().chain(&notes).copied().collect();
+        let joins = next_emitting(doc, &appended)
+            .is_some_and(|next| joins_panel(pass.prev_quote_depth, pass.prev_alert, next));
+        if joins {
+            return false;
+        }
+    }
     pass.covered = doc.blocks.len();
     pass.order.extend(body);
     pass.notes_start = pass.order.len();
@@ -2578,6 +2615,7 @@ fn layout_comic(
                     content_y: cursor,
                     height: 0.0,
                     deco_top: DocY::NAN,
+                    tail: 0.0,
                     line_height: 0.0,
                     pad: 0.0,
                     x0: 0.0,
@@ -2650,6 +2688,7 @@ fn layout_comic(
                     }
                 },
                 deco_top: DocY::NAN,
+                tail: 0.0,
                 line_height: 0.0,
                 pad: 0.0,
                 x0: 0.0,
@@ -2863,21 +2902,47 @@ fn poolable(block: &Block) -> bool {
     }
 }
 
+/// Whether a block emits anything: a styled kind with no spans does
+/// not, and the pass leaves its state as it was for it.
+fn block_emits(block: &Block) -> bool {
+    match &block.kind {
+        BlockKind::Heading { spans, .. }
+        | BlockKind::Paragraph { spans }
+        | BlockKind::ListItem { spans, .. } => !spans.is_empty(),
+        _ => true,
+    }
+}
+
+/// Whether `block` goes on with the panel of the block placed before
+/// it, which was `depth` deep in a quote with the alert `alert`: both
+/// are in a quote, with the same alert. One rule for the two ends of a
+/// panel: a block opens one when it does not go on with the block
+/// before, and ends one when the block after does not go on with it.
+fn joins_panel(depth: u8, alert: Option<AlertKind>, block: &Block) -> bool {
+    depth > 0 && block.quote_depth > 0 && alert == block.alert
+}
+
+/// The block the pass places next among `order` that emits something.
+fn next_emitting<'a>(doc: &'a Document, order: &[usize]) -> Option<&'a Block> {
+    order
+        .iter()
+        .map(|&index| &doc.blocks[index])
+        .find(|block| block_emits(block))
+}
+
 /// The block's own metrics: heading level, list flag, base size. None
-/// when the block emits nothing, a styled kind with no spans.
+/// when the block emits nothing.
 fn block_metrics(block: &Block, cfg: &ViewConfig, plain: bool) -> Option<(Option<u8>, bool, f32)> {
+    if !block_emits(block) {
+        return None;
+    }
     let heading = match &block.kind {
         BlockKind::Heading { level, .. } => Some(*level),
         _ => None,
     };
     let is_list = matches!(block.kind, BlockKind::ListItem { .. });
     let base_size = match &block.kind {
-        BlockKind::Heading { spans, .. }
-        | BlockKind::Paragraph { spans }
-        | BlockKind::ListItem { spans, .. } => {
-            if spans.is_empty() {
-                return None;
-            }
+        BlockKind::Heading { .. } | BlockKind::Paragraph { .. } | BlockKind::ListItem { .. } => {
             cfg.body_size * heading.map(metrics::heading_scale).unwrap_or(1.0) * cfg.zoom
         }
         // A summary row renders its chevron even with no text.
@@ -2940,6 +3005,13 @@ fn block_geometry(
     };
     let avail = (content_width - quote_indent - 2.0 * quote_pad).max(40.0);
     (x_base, avail)
+}
+
+/// The pad above the first line of a quote's panel and under its last,
+/// from the body size alone: a heading that opens a quote gets the pad
+/// of a paragraph, and no line spacing moves it.
+fn quote_pad(cfg: &ViewConfig) -> f32 {
+    metrics::QUOTE_PAD * cfg.body_size * cfg.zoom
 }
 
 /// Places one step: a whole block, or one line of an open code block.
@@ -3018,6 +3090,7 @@ fn place_block(
                 content_y: pass.cursor,
                 height: 0.0,
                 deco_top: DocY::NAN,
+                tail: 0.0,
                 line_height: 0.0,
                 pad: 0.0,
                 x0: 0.0,
@@ -3058,6 +3131,11 @@ fn place_block(
     let alert_start =
         block.alert.is_some() && (pass.prev_quote_depth == 0 || pass.prev_alert != block.alert);
     let region_top = pass.cursor;
+    // A block that opens a panel leaves the panel's pad above its
+    // lines, and above the title of an alert.
+    if block.quote_depth > 0 && !joins_panel(pass.prev_quote_depth, pass.prev_alert, block) {
+        pass.cursor += DocY::from(quote_pad(cfg));
+    }
     let mut scratch = std::mem::take(&mut pass.scratch);
     if alert_start {
         let kind = block.alert.expect("alert start has a kind");
@@ -3108,6 +3186,7 @@ fn place_block(
             content_y: pass.cursor,
             height: 0.0,
             deco_top: DocY::NAN,
+            tail: 0.0,
             line_height: if is_code { cfg.measures.row(size) } else { 0.0 },
             pad,
             x0: x_base + pad,
@@ -3151,16 +3230,7 @@ fn place_block(
         pass.scratch = scratch;
         let mut ready = shaped.scratch;
         out.splice(&mut ready, pass.cursor);
-        finish_block(
-            theme,
-            cfg,
-            block,
-            frame,
-            shaped.height,
-            out,
-            pass,
-            &doc.source,
-        );
+        finish_block(theme, cfg, block, frame, shaped.height, out, pass, doc);
         settle_retention(out, pass, &counts, 0..0);
         return;
     }
@@ -3185,7 +3255,7 @@ fn place_block(
     );
     out.splice(&mut scratch, pass.cursor);
     pass.scratch = scratch;
-    finish_block(theme, cfg, block, frame, height, out, pass, &doc.source);
+    finish_block(theme, cfg, block, frame, height, out, pass, doc);
     settle_retention(out, pass, &counts, 0..0);
 }
 
@@ -3984,7 +4054,8 @@ fn replay_position(
             avail,
             &mut scratch,
         );
-        out.splice(&mut scratch, entry.y);
+        // The title opens its panel, a pad under the panel's top.
+        out.splice(&mut scratch, entry.y + DocY::from(quote_pad(cfg)));
     }
     // The block's own lines start here, after the title of an alert it
     // opens: the alignment moves them and leaves the title.
@@ -4157,7 +4228,7 @@ fn finish_block(
     height: DocY,
     out: &mut LayoutDoc,
     pass: &mut LayoutPass,
-    source: &str,
+    doc: &Document,
 ) {
     if let Some(factor) = block.align_factor() {
         align_lines(
@@ -4177,8 +4248,9 @@ fn finish_block(
     // consecutive quoted blocks read as one. Inserted at the block's rect
     // mark to paint under the block's own rects (pills, strikes, panels).
     let mut deco_top = DocY::NAN;
+    let mut tail = 0.0;
     if block.quote_depth > 0 {
-        let continues = pass.prev_quote_depth > 0 && pass.prev_alert == block.alert;
+        let continues = joins_panel(pass.prev_quote_depth, pass.prev_alert, block);
         // The previous block's trailing space belongs to the region
         // too, plus one pixel of overlap into its panel: rasterization
         // rounds abutting edges independently and a shared fractional
@@ -4189,6 +4261,15 @@ fn finish_block(
             frame.region_top
         };
         deco_top = top;
+        // The last block of a panel has the panel's pad under its
+        // lines: the block the pass places next does not go on with
+        // the panel, or the page ends here. The pass's position is
+        // already that next block's.
+        let goes_on = next_emitting(doc, &pass.order[pass.position..])
+            .is_some_and(|next| joins_panel(block.quote_depth, block.alert, next));
+        if !goes_on {
+            tail = quote_pad(cfg);
+        }
         let decoration = quote_decoration(
             theme,
             cfg,
@@ -4196,20 +4277,20 @@ fn finish_block(
             pass.margin,
             pass.content_width,
             top,
-            pass.cursor + height,
-            source,
+            pass.cursor + height + DocY::from(tail),
+            &doc.source,
         );
         out.rects
             .splice(frame.marks.rects..frame.marks.rects, decoration);
     }
-    out.table.finish(height, deco_top);
+    out.table.finish(height, deco_top, tail);
 
     let below = if pass.plain {
         0.0
     } else {
         cfg.measures.space_below(frame.base_size)
     };
-    pass.cursor += height + DocY::from(below);
+    pass.cursor += height + DocY::from(tail) + DocY::from(below);
     pass.prev_quote_depth = block.quote_depth;
     pass.prev_alert = block.alert;
     pass.prev_is_list = frame.is_list;
@@ -4410,16 +4491,7 @@ fn place_code_line(
     let units = out.table.unit_of(open.position, lines.len());
     if open.unit >= units {
         let height = open.line_top() - open.y0 + DocY::from(open.pad);
-        finish_block(
-            theme,
-            cfg,
-            block,
-            open.frame,
-            height,
-            out,
-            pass,
-            &doc.source,
-        );
+        finish_block(theme, cfg, block, open.frame, height, out, pass, doc);
         let kept = open.kept.unwrap_or(0..0);
         settle_retention(out, pass, &open.counts, kept);
         return;
@@ -8483,6 +8555,14 @@ mod tests {
     use crate::style::theme::Theme;
     use std::path::PathBuf;
 
+    /// A big page has an entry per block: the pad under a quote's panel
+    /// is kept in the room the entry already had, and a page of 200,000
+    /// blocks is not a megabyte and a half heavier for it.
+    #[test]
+    fn an_entry_of_the_block_table_is_56_bytes() {
+        assert_eq!(std::mem::size_of::<BlockEntry>(), 56);
+    }
+
     /// A code position of `lines` lines where every other line wrapped
     /// into a row more, as a playlist of long lines does.
     fn table_of_wrapped_lines(lines: u32) -> BlockTable {
@@ -8495,6 +8575,7 @@ mod tests {
                 content_y: 12.5,
                 height: 0.0,
                 deco_top: DocY::NAN,
+                tail: 0.0,
                 line_height: 30.3,
                 pad: 14.0,
                 x0: 0.0,
@@ -8540,6 +8621,7 @@ mod tests {
                 content_y: 44.0,
                 height: 0.0,
                 deco_top: DocY::NAN,
+                tail: 0.0,
                 line_height,
                 pad: 0.0,
                 x0: 0.0,
