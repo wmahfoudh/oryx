@@ -295,11 +295,7 @@ pub fn run(
         body_size: config.body_size,
         code_size: config.code_size,
         justify: justify_pref(&config, &document),
-        measures: line_measures(
-            &config,
-            paint::gutter::numbered(&document),
-            refused_at_start,
-        ),
+        measures: line_measures(&config, spaced_as(&document, refused_at_start)),
         ..ViewConfig::default()
     };
     let theme_choice = theme_name.as_deref().unwrap_or(&config.theme);
@@ -1130,18 +1126,45 @@ fn column_capped(markdown_source: bool, text_file: bool, notice: bool) -> bool {
     !notice && (markdown_source || text_file)
 }
 
-/// The measures a document is laid out with. A file of lines, which is
-/// a code file, a text file or the editor of a markdown file, takes the
+/// What a document is, for the space between its lines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Spaced {
+    /// A file of lines: a code file, a text file or the editor of a
+    /// markdown file.
+    Lines,
+    /// A page: a markdown page, a book, the help page, the welcome
+    /// page, and the notice of a file that did not open, a page of
+    /// Oryx and not that file.
+    Page,
+    /// A comic: pictures, and no line of text.
+    Pictures,
+}
+
+/// How `document` is spaced (`line_measures`).
+fn spaced_as(document: &Document, notice: bool) -> Spaced {
+    if notice {
+        Spaced::Page
+    } else if document.comic_file {
+        Spaced::Pictures
+    } else if paint::gutter::numbered(document) {
+        Spaced::Lines
+    } else {
+        Spaced::Page
+    }
+}
+
+/// The measures a document is laid out with. A file of lines takes the
 /// "Plain text spacing" setting, read or edited: it shows the same lines
 /// in the same face either way, so nothing is laid out again between
-/// the two. A page takes the "Markdown spacing" setting: a markdown
-/// page, a book, the help page and the welcome page. So does the notice
-/// of a file that did not open, a page of Oryx and not that file.
-fn line_measures(config: &Config, lines: bool, notice: bool) -> metrics::Measures {
-    if lines && !notice {
-        metrics::Measures::spaced(config.code_text_spacing)
-    } else {
-        metrics::Measures::spaced(config.markdown_spacing)
+/// the two. A page takes the "Markdown spacing" setting. A comic has
+/// the standard measures: it has no line to space, and the step of the
+/// wheel and of the arrows, which is counted in rows (`line_step`),
+/// stays what it was whatever the two settings.
+fn line_measures(config: &Config, kind: Spaced) -> metrics::Measures {
+    match kind {
+        Spaced::Lines => metrics::Measures::spaced(config.code_text_spacing),
+        Spaced::Page => metrics::Measures::spaced(config.markdown_spacing),
+        Spaced::Pictures => metrics::Measures::STANDARD,
     }
 }
 
@@ -3902,8 +3925,7 @@ impl App {
     /// The measures the document on screen is laid out with
     /// (`line_measures`).
     fn wanted_measures(&self) -> metrics::Measures {
-        let lines = paint::gutter::numbered(&self.document);
-        line_measures(&self.config, lines, self.open_failed)
+        line_measures(&self.config, spaced_as(&self.document, self.open_failed))
     }
 
     /// Keeps the rows of the document in step with its spacing setting,
@@ -13417,7 +13439,8 @@ mod tests {
 
     #[test]
     fn a_document_takes_the_spacing_of_its_kind() {
-        use super::line_measures;
+        use super::{line_measures, spaced_as, Spaced};
+        use oryx::doc::model::Document;
         use oryx::layout::metrics;
         use oryx::platform::config::Config;
         let config = Config {
@@ -13428,27 +13451,47 @@ mod tests {
         let lines = metrics::Measures::spaced(150);
         let page = metrics::Measures::spaced(70);
         assert_ne!(lines, page);
+        assert_eq!(line_measures(&config, Spaced::Lines), lines);
+        assert_eq!(line_measures(&config, Spaced::Page), page);
         assert_eq!(
-            line_measures(&config, true, false),
-            lines,
-            "a code file, a text file, the editor of a markdown file"
-        );
-        assert_eq!(
-            line_measures(&config, false, false),
-            page,
-            "a markdown page, a book, the help page"
-        );
-        assert_eq!(
-            line_measures(&config, true, true),
-            page,
-            "the notice of a file that did not open is a page of Oryx"
+            line_measures(&config, Spaced::Pictures),
+            metrics::Measures::STANDARD,
+            "a comic has no line to space"
         );
         // At install each document has the rows of before.
-        for (lines, notice) in [(true, false), (false, false), (true, true)] {
+        for kind in [Spaced::Lines, Spaced::Page, Spaced::Pictures] {
             assert_eq!(
-                line_measures(&Config::default(), lines, notice),
+                line_measures(&Config::default(), kind),
                 metrics::Measures::STANDARD
             );
+        }
+
+        // The kind of each document.
+        let code = Document {
+            code_file: true,
+            ..Document::default()
+        };
+        let text = Document {
+            plain_file: true,
+            ..Document::default()
+        };
+        let comic = Document {
+            comic_file: true,
+            ..Document::default()
+        };
+        let markdown = Document::default();
+        assert_eq!(spaced_as(&code, false), Spaced::Lines, "a code file");
+        assert_eq!(spaced_as(&text, false), Spaced::Lines, "a text file");
+        assert_eq!(
+            spaced_as(&markdown, false),
+            Spaced::Page,
+            "a markdown page, a book, the help page"
+        );
+        assert_eq!(spaced_as(&comic, false), Spaced::Pictures, "a comic");
+        // The notice of a file that did not open is a page of Oryx,
+        // whatever the file was.
+        for document in [&code, &text, &comic, &markdown] {
+            assert_eq!(spaced_as(document, true), Spaced::Page);
         }
     }
 
