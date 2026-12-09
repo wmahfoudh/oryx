@@ -341,6 +341,7 @@ pub fn run(
         view: View::default(),
         preview: None,
         page_picture: None,
+        page_shown: false,
         history: History::default(),
         pending_step: None,
         held: route::Held::default(),
@@ -1748,6 +1749,10 @@ struct App {
     /// The picture shown in the page's place while a step lays a big
     /// page out again (`page_frame`).
     page_picture: Option<PagePicture>,
+    /// The last frame painted that picture. A color or pixels that
+    /// arrive drop `page_picture` between two frames, and the screen
+    /// shows the picture until the next one.
+    page_shown: bool,
     /// The places jumps left behind, in this file and in the ones open
     /// before it; Alt+Left and Alt+Right walk them as a browser does.
     history: History,
@@ -10233,10 +10238,7 @@ impl App {
     /// (`View::page_pictured`): a press and the pointer then read
     /// nothing of the layout.
     fn page_pictured(&mut self) -> bool {
-        let painted = self
-            .page_picture
-            .as_ref()
-            .is_some_and(|kept| kept.pixels.is_some());
+        let painted = self.page_shown;
         if !painted {
             return false;
         }
@@ -10486,6 +10488,7 @@ impl App {
         let lines_picture = self.preview_frame(avail_px, view_px);
         let page_picture = self.page_frame(avail_px, view_px);
         let page_pictured = page_picture.is_some();
+        self.page_shown = page_pictured;
         let preview = lines_picture.or(page_picture);
         let thumb = self.thumb();
         let lay = self.layout.as_ref().expect("layout exists");
