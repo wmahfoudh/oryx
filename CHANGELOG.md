@@ -64,6 +64,8 @@
 - The first line of the window, its line number and a picture cut by the top of the window no longer move by one pixel when you stop dragging the scrollbar or a selection. Before, they could be one pixel lower during the drag.
 - The background of a quote, the rows of a table and the boxes of a selection no longer move by one pixel when you stop dragging the scrollbar or a selection. Before, their lower edge could be one pixel lower during the drag.
 - When you zoom, resize the window, show or hide the sidebar, or turn the justification on or off far down a big page, the page now stays at the same place. Before, it showed another place for a moment, more than a second at the end of an 8 MB page.
+- The text after a small picture in a line, such as an icon or a badge, now goes on after the picture, and the rest starts under it. Before, the whole text went to the next line when it was too long, and the picture stayed alone at the end of its line.
+- Two line breaks in a row now leave an empty line in a paragraph that has an inline formula. Before, the empty line could be missing.
 
 #### Line numbers
 
