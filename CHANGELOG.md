@@ -33,6 +33,7 @@
 - You can now choose the most characters on a line, with `Text width` in the Text tab: `max`, or a number from 40 up. The text is then a centered column, in text files and in markdown files while you edit them. Before, a line was as wide as the page.
 - You can now choose the vertical space between the lines, with `Markdown spacing` and `Plain text spacing` in the Text tab: from 40% to 200% of the standard space, in steps of 10%. The size of the text does not change. Before, the space between the lines was fixed.
 - `Markdown spacing` applies to markdown pages while you read them, to books and to the help page, with the space between paragraphs, between list items and in the rows of a table. `Plain text spacing` applies to code files, to text files, and to markdown files while you edit them.
+- The PDF export has a separate setting, `Line spacing`, in the export settings (`Ctrl+Shift+P`), with the same values. It does not follow the two settings of the Text tab. Before, the space between the lines of a PDF was fixed.
 - You can now copy with a right click. Turn on `Copy on right click` in the General tab: a right click anywhere on the page then copies the selection, as `Ctrl+C` does, and a notice says `Copied`. It is off by default. Before, the right button did nothing.
 
 #### Display
