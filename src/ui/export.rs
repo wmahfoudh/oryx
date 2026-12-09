@@ -8,6 +8,7 @@ use crate::paint::painter::Painter;
 use crate::style::fonts::BODY_FAMILY;
 use crate::style::theme::{Rgba, Theme};
 use crate::ui::overlay::{self, inside, Action, Overlay, OverlayResult, PanelDrag};
+use crate::ui::settings::step_spacing;
 
 const MIN_W: f32 = 380.0;
 const PANEL_H: f32 = 96.0;
@@ -145,6 +146,7 @@ pub enum Row {
     BodySize,
     CodeFamily,
     CodeSize,
+    LineSpacing,
     Page,
     Orientation,
     PageNumbers,
@@ -152,12 +154,13 @@ pub enum Row {
     Export,
 }
 
-const ROWS: [Row; 9] = [
+const ROWS: [Row; 10] = [
     Row::Theme,
     Row::BodyFamily,
     Row::BodySize,
     Row::CodeFamily,
     Row::CodeSize,
+    Row::LineSpacing,
     Row::Page,
     Row::Orientation,
     Row::PageNumbers,
@@ -172,6 +175,7 @@ impl Row {
             Row::BodySize => "Body size",
             Row::CodeFamily => "Code font",
             Row::CodeSize => "Code size",
+            Row::LineSpacing => "Line spacing",
             Row::Page => "Page",
             Row::Orientation => "Orientation",
             Row::PageNumbers => "Page numbers",
@@ -245,7 +249,8 @@ impl ExportDialog {
         self.rows[self.row.min(self.rows.len() - 1)]
     }
 
-    /// Left and Right: sizes step by one, the page size cycles.
+    /// Left and Right: sizes step by one, the line spacing by ten
+    /// percent, the page size cycles.
     pub fn step(&mut self, delta: i32) {
         match self.current() {
             Row::BodySize => {
@@ -253,6 +258,9 @@ impl ExportDialog {
             }
             Row::CodeSize => {
                 self.settings.code_size = step_size(self.settings.code_size, delta as f32)
+            }
+            Row::LineSpacing => {
+                self.settings.line_spacing = step_spacing(self.settings.line_spacing, delta)
             }
             Row::Page => self.settings.page = cycle_page(self.settings.page, delta),
             Row::Orientation => {
@@ -339,6 +347,7 @@ impl ExportDialog {
             Row::BodySize => format!("{:.0}", self.settings.body_size),
             Row::CodeFamily => self.settings.code_family.clone(),
             Row::CodeSize => format!("{:.0}", self.settings.code_size),
+            Row::LineSpacing => format!("{}%", self.settings.line_spacing),
             Row::Page => self.settings.page.label().to_string(),
             Row::Orientation => self.settings.orientation.label().to_string(),
             Row::PageNumbers => {
@@ -550,7 +559,8 @@ impl Overlay for ExportDialog {
                     return OverlayResult::Apply(Action::Export(Box::new(self.settings.clone())))
                 }
                 Row::PageNumbers => self.toggle(),
-                Row::BodySize | Row::CodeSize | Row::Page | Row::Orientation => {}
+                Row::BodySize | Row::CodeSize | Row::LineSpacing | Row::Page | Row::Orientation => {
+                }
                 _ => self.open_pick(),
             },
             Key::Named(NamedKey::Escape) => return OverlayResult::Close,
@@ -732,6 +742,62 @@ mod tests {
             d.left();
         }
         assert_eq!(d.settings().body_size, MIN_SIZE, "clamped at the bottom");
+    }
+
+    #[test]
+    fn the_line_spacing_row_follows_the_sizes_for_each_document() {
+        for d in [dialog(), prose_dialog()] {
+            assert_eq!(d.rows[4], Row::CodeSize);
+            assert_eq!(d.rows.get(5), Some(&Row::LineSpacing), "the sixth row");
+            assert_eq!(d.rows[6], Row::Page);
+            assert_eq!(d.rows.last(), Some(&Row::Export));
+        }
+    }
+
+    #[test]
+    fn arrows_step_the_line_spacing_by_ten_within_its_range() {
+        let mut d = dialog();
+        d.select(Row::LineSpacing);
+        assert_eq!(d.value(Row::LineSpacing), "100%");
+        press(&mut d, NamedKey::ArrowLeft);
+        assert_eq!(d.settings().line_spacing, 90);
+        assert_eq!(d.value(Row::LineSpacing), "90%");
+        for _ in 0..30 {
+            press(&mut d, NamedKey::ArrowRight);
+        }
+        assert_eq!(d.settings().line_spacing, 200, "held at the top");
+        for _ in 0..30 {
+            press(&mut d, NamedKey::ArrowLeft);
+        }
+        assert_eq!(d.settings().line_spacing, 40, "held at the bottom");
+    }
+
+    #[test]
+    fn enter_and_space_leave_the_line_spacing_as_it_is() {
+        let mut d = dialog();
+        d.select(Row::LineSpacing);
+        assert_eq!(d.current(), Row::LineSpacing);
+        assert!(matches!(
+            press(&mut d, NamedKey::Enter),
+            OverlayResult::Open
+        ));
+        assert!(d.pick.is_none(), "no list opens");
+        press(&mut d, NamedKey::Space);
+        assert_eq!(d.settings().line_spacing, 100);
+    }
+
+    #[test]
+    fn the_line_spacing_travels_with_the_export_row() {
+        let mut d = prose_dialog();
+        d.select(Row::LineSpacing);
+        d.right();
+        d.select(Row::Export);
+        match press(&mut d, NamedKey::Enter) {
+            OverlayResult::Apply(Action::Export(settings)) => {
+                assert_eq!(settings.line_spacing, 110, "the step travels with it");
+            }
+            _ => panic!("the export row applies"),
+        }
     }
 
     #[test]

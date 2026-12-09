@@ -647,7 +647,7 @@ pub const TIPS: &[Tip] = &[
     Tip {
         kind: TipKind::Tip,
         area: Area::Export,
-        text: r#"`Ctrl+Shift+P` lets you choose the export settings before exporting: theme, fonts, sizes, page size, orientation and page numbers."#,
+        text: r#"`Ctrl+Shift+P` lets you choose the export settings before exporting: theme, fonts, sizes, line spacing, page size, orientation and page numbers."#,
     },
     Tip {
         kind: TipKind::Note,

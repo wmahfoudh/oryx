@@ -454,6 +454,7 @@ impl Config {
         if let Some(export) = self.export.as_mut() {
             export.body_size = held(export.body_size, defaults.body_size, SIZE_MIN, SIZE_MAX);
             export.code_size = held(export.code_size, defaults.code_size, SIZE_MIN, SIZE_MAX);
+            export.line_spacing = export.line_spacing.clamp(SPACING_MIN, SPACING_MAX);
         }
     }
 }
@@ -916,6 +917,7 @@ mod tests {
                 code_family: "Courier Prime".to_string(),
                 body_size: 11.0,
                 code_size: 9.0,
+                line_spacing: 130,
                 page: PageSize::Letter,
                 orientation: Orientation::Landscape,
                 page_numbers: false,
@@ -1394,6 +1396,49 @@ mod tests {
             assert_eq!(
                 loaded.markdown_spacing, read,
                 "markdown_spacing = {written}"
+            );
+        }
+    }
+
+    /// An export table written before the row reads the standard, and
+    /// not a spacing row of the settings dialog.
+    #[test]
+    fn an_export_table_without_a_line_spacing_reads_100() {
+        let path = temp_path("export-no-spacing.toml");
+        std::fs::write(
+            &path,
+            "markdown_spacing = 70\ncode_text_spacing = 130\n\n\
+             [export]\ntheme = \"nord\"\nbody_size = 11.0\n",
+        )
+        .unwrap();
+        let loaded = load_from(&path);
+        std::fs::remove_file(&path).unwrap();
+        let export = loaded.export.expect("the table is read");
+        assert_eq!(export.line_spacing, 100);
+        assert_eq!(export.body_size, 11.0);
+        assert_eq!(loaded.markdown_spacing, 70);
+    }
+
+    #[test]
+    fn a_hand_edited_export_line_spacing_is_held_to_its_range() {
+        for (written, read) in [
+            ("100", 100),
+            ("65", 65),
+            ("40", 40),
+            ("39", 40),
+            ("0", 40),
+            ("200", 200),
+            ("201", 200),
+            ("4000000000", 200),
+        ] {
+            let path = temp_path("odd-export-spacing.toml");
+            std::fs::write(&path, format!("[export]\nline_spacing = {written}\n")).unwrap();
+            let loaded = load_from(&path);
+            std::fs::remove_file(&path).unwrap();
+            assert_eq!(
+                loaded.export.expect("the table is read").line_spacing,
+                read,
+                "line_spacing = {written}"
             );
         }
     }

@@ -33,6 +33,7 @@ const SEED_AHEAD: usize = 32;
 use crate::platform::config::Config;
 use crate::style::fonts::FontStore;
 use crate::style::theme::Theme;
+use crate::ui::settings::SPACING_STANDARD;
 
 /// The sheet an export writes onto; `points` is its portrait size and
 /// the orientation turns it.
@@ -105,6 +106,13 @@ pub struct ExportSettings {
     pub code_family: String,
     pub body_size: f32,
     pub code_size: f32,
+    /// The space between the lines of the exported pages, with the gaps
+    /// between their blocks, as a percent of the standard space; 100
+    /// with no key. The two spacing rows of the settings dialog are for
+    /// the screen, and the export does not read them. A row in the
+    /// export dialog offers the tens from 40 to 200; a value written by
+    /// hand is honored as it stands, between the same two ends.
+    pub line_spacing: u32,
     pub page: PageSize,
     pub orientation: Orientation,
     pub page_numbers: bool,
@@ -115,7 +123,8 @@ pub struct ExportSettings {
 
 impl ExportSettings {
     /// The values an export starts life with: whatever the reader is
-    /// looking at, on portrait A4, numbered.
+    /// looking at, on portrait A4, numbered, at the standard line
+    /// spacing.
     pub fn seeded_from(config: &Config) -> ExportSettings {
         ExportSettings {
             theme: config.theme.clone(),
@@ -123,6 +132,7 @@ impl ExportSettings {
             code_family: config.code_family.clone(),
             body_size: config.body_size,
             code_size: config.code_size,
+            line_spacing: SPACING_STANDARD,
             page: PageSize::A4,
             orientation: Orientation::Portrait,
             page_numbers: true,
@@ -284,8 +294,8 @@ impl ExportPass {
                 gutter: 0.0,
                 // Its page has its own width.
                 column: None,
-                // Its spacing is the standard one, whatever the screen's.
-                measures: metrics::Measures::STANDARD,
+                // Its spacing is its own row's, whatever the screen's.
+                measures: metrics::Measures::spaced(settings.line_spacing),
             },
             geometry,
             target,
@@ -595,6 +605,46 @@ mod tests {
             "margins follow the turned sheet"
         );
         assert_eq!(g.margin_y, 22.0, "vertical margin still 2em");
+    }
+
+    fn pass_of(settings: &ExportSettings) -> ExportPass {
+        let target = std::env::temp_dir().join("oryx-pass-spacing.pdf");
+        ExportPass::new(settings, Theme::default_dark(), target)
+    }
+
+    /// The pass gives its layout the line spacing of its settings. At
+    /// 100 they are the standard measures to the bit: a settings table
+    /// written before the row gives the PDF of before.
+    #[test]
+    fn the_pass_lays_out_with_the_line_spacing_of_its_settings() {
+        for percent in [40, 100, 150, 200] {
+            let settings = ExportSettings {
+                line_spacing: percent,
+                ..ExportSettings::default()
+            };
+            assert_eq!(
+                pass_of(&settings).cfg.measures,
+                metrics::Measures::spaced(percent),
+                "{percent}%"
+            );
+        }
+        let measures = pass_of(&ExportSettings::default()).cfg.measures;
+        let standard = metrics::Measures::STANDARD;
+        assert_eq!(measures.line.to_bits(), standard.line.to_bits());
+        assert_eq!(measures.gap.to_bits(), standard.gap.to_bits());
+    }
+
+    /// The export's spacing is its own: a first export is at the
+    /// standard, whatever the two rows of the settings dialog say.
+    #[test]
+    fn a_first_export_is_at_the_standard_line_spacing() {
+        let config = Config {
+            markdown_spacing: 70,
+            code_text_spacing: 130,
+            ..Config::default()
+        };
+        assert_eq!(ExportSettings::seeded_from(&config).line_spacing, 100);
+        assert_eq!(ExportSettings::default().line_spacing, 100);
     }
 
     #[test]

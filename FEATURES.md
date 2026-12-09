@@ -202,6 +202,8 @@ With `Markdown spacing` and `Plain text spacing`, in the Text tab of the setting
 - `Markdown spacing` applies to markdown pages while you read them, to books and to the help page. The space between two paragraphs, between two list items and around the text of a table's row follows it.
 - `Plain text spacing` applies to code files and text files, and to markdown files while you edit them.
 
+The PDF has a separate setting, `Line spacing`, in the export settings (`Ctrl+Shift+P`).
+
 The PDF is unaffected.
 
 ### Writing
@@ -289,7 +291,7 @@ The 12 original themes are `oryx-light` and its dark version `oryx-dark`, `oryx-
 
 ## PDF export
 
-`Ctrl+Shift+P` opens the export settings: theme, body font and size, code font and size, page size, orientation and page numbers. The page sizes are A4, Letter, Legal and three book sizes. For a markdown file or a book, a setting turns justification on or off. The export settings are separate from the settings you read with, and Oryx remembers them. This way you can read in a dark theme at 22 points and export in a light theme at 11 points without switching each time.
+`Ctrl+Shift+P` opens the export settings: theme, body font and size, code font and size, line spacing, page size, orientation and page numbers. The page sizes are A4, Letter, Legal and three book sizes. For a markdown file or a book, a setting turns justification on or off. The export settings are separate from the settings you read with, and Oryx remembers them. This way you can read in a dark theme at 22 points and export in a light theme at 11 points without switching each time.
 
 <p align="center"><img src="images/features-export.png" alt="The PDF export settings in Oryx" width="800"></p>
 

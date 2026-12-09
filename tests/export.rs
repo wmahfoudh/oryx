@@ -11,6 +11,7 @@ use oryx::doc::markdown;
 use oryx::doc::model::Document;
 use oryx::export::paginate::{paginate, Paginator};
 use oryx::export::{pdf, ExportPass, ExportSettings, Orientation, PageGeometry, PageSize};
+use oryx::layout::metrics::Measures;
 use oryx::layout::{layout, layout_begin, layout_step, ViewConfig};
 use oryx::style::fonts::FontStore;
 use oryx::style::theme::Theme;
@@ -263,6 +264,19 @@ fn export_cfg(
     page_numbers: bool,
     body_family: Option<&str>,
 ) -> Vec<u8> {
+    export_spaced(doc, page, orientation, page_numbers, body_family, 100)
+}
+
+/// The one-shot build at a line spacing, a percent of the standard
+/// space. The layout takes the measures the pass gives its own.
+fn export_spaced(
+    doc: &Document,
+    page: PageSize,
+    orientation: Orientation,
+    page_numbers: bool,
+    body_family: Option<&str>,
+    line_spacing: u32,
+) -> Vec<u8> {
     let mut fonts = FontStore::new();
     let mut media = MediaCache::offline(PathBuf::from("tests/fixtures"));
     let mut cfg = ViewConfig {
@@ -270,6 +284,7 @@ fn export_cfg(
         code_size: 9.0,
         zoom: 1.0,
         print: true,
+        measures: Measures::spaced(line_spacing),
         ..ViewConfig::default()
     };
     if let Some(family) = body_family {
@@ -280,6 +295,7 @@ fn export_cfg(
     let settings = ExportSettings {
         body_size: cfg.body_size,
         code_size: cfg.code_size,
+        line_spacing,
         page,
         orientation,
         page_numbers,
@@ -758,9 +774,20 @@ fn stream_to(
     target: &std::path::Path,
     pool: Option<&std::sync::Arc<oryx::layout::ShapePool>>,
 ) -> (usize, bool) {
+    stream_spaced(doc, target, pool, 100)
+}
+
+/// The same pass at a line spacing, a percent of the standard space.
+fn stream_spaced(
+    doc: &Document,
+    target: &std::path::Path,
+    pool: Option<&std::sync::Arc<oryx::layout::ShapePool>>,
+    line_spacing: u32,
+) -> (usize, bool) {
     let settings = ExportSettings {
         body_size: 11.0,
         code_size: 9.0,
+        line_spacing,
         page: PageSize::A4,
         page_numbers: true,
         // The app seeds a markdown export from the viewer's markdown
@@ -842,6 +869,47 @@ fn the_streamed_file_reads_back_like_the_one_shot_build() {
         outline_titles(&reference),
         "the outline"
     );
+}
+
+/// The pass gives its layout the line spacing of its settings. At 150%
+/// the streamed file reads back like the one-shot build under the same
+/// measures, page for page, and takes more pages than at 100%.
+#[test]
+fn the_streamed_file_follows_the_line_spacing_of_its_settings() {
+    let source = std::fs::read_to_string("tests/fixtures/tour.md").expect("the tour fixture");
+    let doc = markdown::parse(source.as_str());
+    let target =
+        std::env::temp_dir().join(format!("oryx-stream-spaced-{}.pdf", std::process::id()));
+
+    let (pages, _) = stream_spaced(&doc, &target, None, 150);
+    let streamed = std::fs::read(&target).expect("the streamed file");
+    std::fs::remove_file(&target).ok();
+
+    let reference = export_spaced(&doc, PageSize::A4, Orientation::Portrait, true, None, 150);
+    let standard = export_with(&doc, PageSize::A4, true);
+    let streamed = Pdf::load_mem(&streamed).expect("a reader parses the streamed file");
+    let reference = Pdf::load_mem(&reference).expect("a reader parses the reference");
+    let standard = Pdf::load_mem(&standard).expect("a reader parses the standard build");
+    assert_eq!(streamed.get_pages().len(), pages);
+    assert_eq!(
+        streamed.get_pages().len(),
+        reference.get_pages().len(),
+        "page count at 150%"
+    );
+    assert!(
+        reference.get_pages().len() > standard.get_pages().len(),
+        "150% takes more pages than 100%: {} and {}",
+        reference.get_pages().len(),
+        standard.get_pages().len()
+    );
+    let count = reference.get_pages().len() as u32;
+    for page in 1..=count {
+        assert_eq!(
+            streamed.extract_text(&[page]).expect("streamed text"),
+            reference.extract_text(&[page]).expect("reference text"),
+            "text of page {page}"
+        );
+    }
 }
 
 #[test]
