@@ -208,6 +208,107 @@ pub fn build_pieces(
     })
 }
 
+/// Some blocks of a page as a document and its layout: what the view
+/// shows of a place while the pass has not reached it. A block keeps
+/// its range of the source, so a place of the page (`TopPlace`) is
+/// read in the part as it is read in the page.
+pub struct PagePart {
+    pub doc: Document,
+    pub lay: LayoutDoc,
+    /// The blocks of the page it holds, as the page's model numbers
+    /// them, in the order of the source.
+    pub blocks: Vec<usize>,
+}
+
+impl PagePart {
+    /// The top of block `block` of the page in the part's layout.
+    fn top_of(&self, block: usize) -> Option<DocY> {
+        let index = self.blocks.binary_search(&block).ok()?;
+        self.lay.block_span(index).map(|span| span.start)
+    }
+}
+
+/// The part of a page around `place`, for a view `view_h` tall: the
+/// block of the place, the block before it and the blocks after it
+/// until they fill the view. The blocks are taken in `order`, the
+/// order the pass places the page in (`LayoutPass::order`): a run of
+/// the source's blocks would show a footnote where the file declares
+/// it.
+///
+/// The first block of a part stands under the margin of a page's top,
+/// and the last one above the margin of its end, where the page has
+/// their neighbors. So the part holds a block above the view and one
+/// that starts under it, unless the page starts or ends there. Where
+/// the page ends inside the view, the view shows the end of the page,
+/// and the part grows upward until it fills the view.
+///
+/// None for a file of lines or a comic, for a place the page does not
+/// show, and for more than `MOST_BYTES` of text.
+#[allow(clippy::too_many_arguments)]
+pub fn build_page(
+    doc: &Document,
+    theme: &Theme,
+    fonts: &mut FontStore,
+    media: &mut MediaCache,
+    cfg: &ViewConfig,
+    width: f32,
+    order: &[usize],
+    place: &scroll::TopPlace,
+    view_h: f32,
+) -> Option<PagePart> {
+    if doc.code_file || doc.plain_file || doc.comic_file {
+        return None;
+    }
+    let top = doc.block_at_offset(place.offset)?;
+    let seat = order.iter().position(|&block| block == top)?;
+    // A block is a row or more: a view of blocks fills the view where
+    // each is one row, and the count doubles where they do not.
+    let row_h = cfg.measures.row(cfg.body_size * cfg.zoom);
+    let screen = (view_h / row_h.max(1.0)).ceil() as usize + 2;
+    let (mut above, mut below) = (1, screen);
+    loop {
+        let from = seat.saturating_sub(above);
+        let to = (seat + 1 + below).min(order.len());
+        let bytes: usize = order[from..to]
+            .iter()
+            .map(|&block| doc.blocks[block].range.len())
+            .sum();
+        if bytes > MOST_BYTES {
+            return None;
+        }
+        // The layout orders the blocks of the part as it orders those
+        // of the page, and a place finds its block by the ranges, which
+        // go up with the model's numbers.
+        let mut blocks = order[from..to].to_vec();
+        blocks.sort_unstable();
+        let part = Document {
+            blocks: blocks
+                .iter()
+                .map(|&block| doc.blocks[block].clone())
+                .collect(),
+            source: Arc::clone(&doc.source),
+            details: doc.details.clone(),
+            abbreviations: doc.abbreviations.clone(),
+            ..Document::default()
+        };
+        let lay = layout(&part, theme, fonts, media, cfg, width);
+        let part = PagePart {
+            doc: part,
+            lay,
+            blocks,
+        };
+        let at = place.scroll(&part.lay, &part.doc)?;
+        let shown = scroll::clamp(at, part.lay.height, view_h);
+        let over = from == 0 || part.top_of(order[from + 1])? <= shown;
+        let under = to == order.len() || part.top_of(order[to - 1])? >= shown + DocY::from(view_h);
+        match (over, under) {
+            (true, true) => return Some(part),
+            (_, false) => below *= 2,
+            (false, true) => above = 2 * above + screen,
+        }
+    }
+}
+
 /// How far under the top of its piece the row of `offset` stands, in a
 /// line longer than `LONG_LINE` of a code or text file. The block table
 /// knows where a piece stands and not the rows inside it, over a
@@ -482,6 +583,245 @@ mod tests {
         let doc = crate::doc::markdown::parse("# Title\n\ntext\n\n```\ncode\n```\n");
         let cfg = ViewConfig::default();
         assert!(build(&doc, &theme, &mut fonts, &mut media, &cfg, 1000.0, 0..1).is_none());
+    }
+
+    /// The pixels of `part` that are neither the page's pixel there
+    /// nor the page's pixel one row above or under, in frames of 1000
+    /// by 600.
+    fn beyond_a_row(page: &[u32], part: &[u32]) -> usize {
+        let (w, h) = (1000, 600);
+        let mut count = 0;
+        for row in 0..h {
+            for x in 0..w {
+                let mine = part[row * w + x];
+                let near = mine == page[row * w + x]
+                    || (row > 0 && mine == page[(row - 1) * w + x])
+                    || (row + 1 < h && mine == page[(row + 1) * w + x]);
+                if !near {
+                    count += 1;
+                }
+            }
+        }
+        count
+    }
+
+    /// A page laid out whole at a width of 1000, and the order its
+    /// pass placed it in.
+    fn whole(
+        doc: &Document,
+        theme: &Theme,
+        fonts: &mut FontStore,
+        media: &mut MediaCache,
+        cfg: &ViewConfig,
+    ) -> (LayoutDoc, Vec<usize>) {
+        let (mut full, mut pass) = crate::layout::layout_begin(doc, cfg, 1000.0);
+        crate::layout::layout_more(doc, theme, fonts, media, cfg, &mut full, &mut pass, None);
+        (full, pass.order().to_vec())
+    }
+
+    /// Asserts that the part of `doc` around `place` shows what the
+    /// page laid out whole (`full`, placed in `order`) shows where the
+    /// place lands: each block that crosses the view stands as far
+    /// under its top edge and is as tall, and the frame is the page's.
+    /// The part and the page are a part of a pixel apart, so the part
+    /// is painted with the page's part of a pixel, and a row that
+    /// stands on a whole pixel can still fall a pixel higher or lower.
+    #[allow(clippy::too_many_arguments)]
+    fn assert_same_view(
+        doc: &Document,
+        theme: &Theme,
+        fonts: &mut FontStore,
+        media: &mut MediaCache,
+        cfg: &ViewConfig,
+        full: &LayoutDoc,
+        order: &[usize],
+        place: &scroll::TopPlace,
+        what: &str,
+    ) {
+        let (width, view_h) = (1000.0_f32, 600.0_f32);
+        // Where the place lands on the page: at the end of the page
+        // when the page ends inside the view.
+        let y = place.scroll(full, doc).expect("the page answers");
+        let y = scroll::clamp(y, full.height, view_h);
+        let part = build_page(doc, theme, fonts, media, cfg, width, order, place, view_h)
+            .unwrap_or_else(|| panic!("{what}: no part"));
+        let at = place
+            .scroll(&part.lay, &part.doc)
+            .expect("the part answers");
+        let at = scroll::clamp(at, part.lay.height, view_h);
+        assert!(
+            at + DocY::from(view_h) <= part.lay.height,
+            "{what}: the part fills the view"
+        );
+        let mut crossing = 0;
+        for (index, &block) in part.blocks.iter().enumerate() {
+            let mine = part.lay.block_span(index).expect("a placed block");
+            if mine.end <= at || mine.start >= at + DocY::from(view_h) {
+                continue;
+            }
+            crossing += 1;
+            let theirs = full.block_span(block).expect("a placed block");
+            let (below, height) = (mine.start - at, mine.end - mine.start);
+            let (page_below, page_height) = (theirs.start - y, theirs.end - theirs.start);
+            assert!(
+                (below - page_below).abs() < 0.01 && (height - page_height).abs() < 0.01,
+                "{what}: block {block} is {below} under the edge and {height} tall, \
+                 {page_below} and {page_height} on the page"
+            );
+        }
+        assert!(crossing > 0, "{what}: a block crosses the view");
+        let phase = y - scroll::frame_offset(y);
+        let mut paint = |lay: &LayoutDoc, doc: &Document, top: DocY| {
+            band_numbered(
+                lay,
+                doc,
+                theme,
+                fonts,
+                media,
+                &[],
+                None,
+                top,
+                width as u32,
+                view_h as u32,
+            )
+        };
+        let page = paint(full, doc, scroll::frame_offset(y));
+        let picture = paint(&part.lay, &part.doc, at - phase);
+        assert_eq!(beyond_a_row(&page, &picture), 0, "{what}");
+    }
+
+    /// The part of a page around a place shows what the page shows
+    /// there, at places down two pages of the tests, at three
+    /// settings. The last place is the end of the page.
+    #[test]
+    fn the_part_of_a_page_shows_what_the_page_shows_at_the_same_place() {
+        use crate::layout::metrics;
+        use crate::paint::scroll::TopPlace;
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let theme = Theme::default_dark();
+        let mut fonts = FontStore::new();
+        let mut media = MediaCache::offline(root.clone());
+        let configs = [
+            ViewConfig::default(),
+            ViewConfig {
+                zoom: 1.3125,
+                body_size: 15.0,
+                code_size: 15.0,
+                justify: true,
+                measures: metrics::Measures::spaced(80),
+                ..ViewConfig::default()
+            },
+            ViewConfig {
+                zoom: 1.1,
+                measures: metrics::Measures::spaced(200),
+                ..ViewConfig::default()
+            },
+        ];
+        for file in ["tests/fixtures/tour.md", "tests/fixtures/sample-github.md"] {
+            let text = std::fs::read_to_string(root.join(file)).unwrap();
+            let doc = crate::doc::markdown::parse(text.as_str());
+            for (setting, cfg) in configs.iter().enumerate() {
+                let (full, order) = whole(&doc, &theme, &mut fonts, &mut media, cfg);
+                let span = (full.height - 600.0).max(0.0);
+                let places = 26;
+                let mut read = 0;
+                for i in 0..=places {
+                    let y = (span * DocY::from(i + 1) / DocY::from(places + 1)
+                        + 0.37 * DocY::from(i))
+                    .min(span);
+                    let Some(place) = TopPlace::of(&full, &doc, y) else {
+                        continue;
+                    };
+                    let what = format!("{file}, setting {setting}, place {i} at {y}");
+                    assert_same_view(
+                        &doc, &theme, &mut fonts, &mut media, cfg, &full, &order, &place, &what,
+                    );
+                    read += 1;
+                }
+                assert!(
+                    read >= places,
+                    "{file}, setting {setting}: {read} places read"
+                );
+            }
+        }
+    }
+
+    /// A place near the end of a page that a step makes shorter: the
+    /// page ends inside the view, which then shows the end of the
+    /// page, and so does the part, grown upward.
+    #[test]
+    fn the_part_of_a_page_that_got_shorter_shows_the_end_of_the_page() {
+        use crate::layout::metrics;
+        use crate::paint::scroll::TopPlace;
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let theme = Theme::default_dark();
+        let mut fonts = FontStore::new();
+        let mut media = MediaCache::offline(root.clone());
+        let tall = ViewConfig {
+            zoom: 1.25,
+            measures: metrics::Measures::spaced(200),
+            ..ViewConfig::default()
+        };
+        let short = ViewConfig {
+            measures: metrics::Measures::spaced(40),
+            ..ViewConfig::default()
+        };
+        for file in ["tests/fixtures/tour.md", "tests/fixtures/sample-github.md"] {
+            let text = std::fs::read_to_string(root.join(file)).unwrap();
+            let doc = crate::doc::markdown::parse(text.as_str());
+            let (before, _) = whole(&doc, &theme, &mut fonts, &mut media, &tall);
+            let (full, order) = whole(&doc, &theme, &mut fonts, &mut media, &short);
+            let span = (before.height - 600.0).max(0.0);
+            let mut at_the_end = 0;
+            for back in [0.0, 40.0, 150.0, 290.0, 480.0] {
+                let place = TopPlace::of(&before, &doc, span - back).expect("a place");
+                let lands = place.scroll(&full, &doc).expect("the page answers");
+                if !scroll::reached(lands, full.height, 600.0) {
+                    at_the_end += 1;
+                }
+                let what = format!("{file}, {back} above the end");
+                assert_same_view(
+                    &doc, &theme, &mut fonts, &mut media, &short, &full, &order, &place, &what,
+                );
+            }
+            assert!(at_the_end >= 3, "{file}: {at_the_end} places past the end");
+        }
+    }
+
+    /// A part is not built for a file of lines, which has the preview
+    /// of its rows, nor for a place inside more text than a preview
+    /// lays out.
+    #[test]
+    fn a_file_of_lines_and_a_block_too_long_have_no_part() {
+        use crate::paint::scroll::TopPlace;
+        let theme = Theme::default_dark();
+        let mut fonts = FontStore::new();
+        let mut media = MediaCache::offline(PathBuf::from("."));
+        let cfg = ViewConfig::default();
+        let paragraphs: String = (0..200).map(|n| format!("Paragraph {n}.\n\n")).collect();
+        let long = format!("{paragraphs}{}\n\n{paragraphs}", "word ".repeat(30_000));
+        let page = crate::doc::markdown::parse(long.as_str());
+        let (full, order) = whole(&page, &theme, &mut fonts, &mut media, &cfg);
+        let inside = full.block_span(200).expect("the long block").start + 5000.0;
+        for (y, built) in [(1000.0, true), (inside, false)] {
+            let place = TopPlace::of(&full, &page, y).expect("a place");
+            let part = build_page(
+                &page, &theme, &mut fonts, &mut media, &cfg, 1000.0, &order, &place, 600.0,
+            );
+            assert_eq!(part.is_some(), built, "the page at {y}");
+        }
+
+        let dir = std::env::temp_dir().join("oryx-preview-page");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("lines.txt");
+        std::fs::write(&path, text()).unwrap();
+        let lines = load::open(&path, None).unwrap().document;
+        let (full, order) = whole(&lines, &theme, &mut fonts, &mut media, &cfg);
+        let place = TopPlace::of(&full, &lines, 5000.0).expect("a place");
+        let part = build_page(
+            &lines, &theme, &mut fonts, &mut media, &cfg, 1000.0, &order, &place, 600.0,
+        );
+        assert!(part.is_none(), "a file of lines");
     }
 
     #[test]

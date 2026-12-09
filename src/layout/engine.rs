@@ -1725,6 +1725,12 @@ impl LayoutPass {
         self.done
     }
 
+    /// The blocks of the page in the order the pass places them: the
+    /// blocks that show, then the footnotes by their number.
+    pub fn order(&self) -> &[usize] {
+        &self.order
+    }
+
     /// Whether the layout holds the rows of byte `byte` of line `line`
     /// of the open code block: the line is in the stretch the pass
     /// kept, and in a line longer than `LONG_LINE`, the piece holding

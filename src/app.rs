@@ -80,7 +80,7 @@ use winit::window::{CursorIcon, Window, WindowId};
 
 mod view;
 
-use view::{click_on_picture, waiting_place, wanted_scroll, Page, Place, PressReads, View};
+use view::{click_on_picture, waiting_place, wanted_scroll, Page, Place, PressReads, View, Wanted};
 // The tests of the plain parts of the view are in this file.
 #[cfg(test)]
 use view::{
@@ -340,6 +340,7 @@ pub fn run(
         pass_spent: Duration::ZERO,
         view: View::default(),
         preview: None,
+        page_picture: None,
         history: History::default(),
         pending_step: None,
         held: route::Held::default(),
@@ -787,6 +788,23 @@ struct PreviewFrame {
     /// The scroll and the height of `pixels`.
     painted: Option<(u64, u32)>,
     pixels: Vec<u32>,
+}
+
+/// The picture of a place of a page (`paint::preview::build_page`),
+/// kept while the view asks for the same place in the same window.
+struct PagePicture {
+    place: scroll::TopPlace,
+    /// The width of the layout, the width of the page in the window
+    /// and the height of the view it was made for.
+    laid: f32,
+    width: u32,
+    height: u32,
+    /// The blocks of the page it shows, in the order of the source: a
+    /// color that arrives for one of them makes it stale.
+    blocks: Vec<usize>,
+    /// None when no picture could be built for the place: the frame
+    /// is the layout's.
+    pixels: Option<Vec<u32>>,
 }
 
 /// The caret the editor takes when it opens while a landing waits: the
@@ -1727,6 +1745,9 @@ struct App {
     /// The picture shown in the page's place while a big file is
     /// measured (`preview_frame`).
     preview: Option<PreviewFrame>,
+    /// The picture shown in the page's place while a step lays a big
+    /// page out again (`page_frame`).
+    page_picture: Option<PagePicture>,
     /// The places jumps left behind, in this file and in the ones open
     /// before it; Alt+Left and Alt+Right walk them as a browser does.
     history: History,
@@ -2394,6 +2415,7 @@ impl App {
                 exporting: self.export.is_some(),
                 searching: self.search.is_some(),
                 gesture,
+                on_dialog: self.overlay_mouse,
             },
         )
     }
@@ -5828,6 +5850,20 @@ impl App {
         true
     }
 
+    /// A press on a page that is read while the frame shows the
+    /// picture of a place (`page_pictured`). The layout holds another
+    /// place of the page under the pointer, so the press is read on
+    /// nothing: it starts no selection, joins no chain of clicks, and
+    /// its release follows no link. Answers false when the frame is
+    /// the layout's.
+    fn press_on_page_picture(&mut self) -> bool {
+        if !self.page_pictured() {
+            return false;
+        }
+        self.last_click = None;
+        true
+    }
+
     /// Opens the search bar with the last query standing selected, so
     /// typing replaces it; Ctrl+F on an open bar reselects the same way.
     fn open_search(&mut self) {
@@ -7176,8 +7212,9 @@ impl App {
                 self.sel_anchor = None;
                 self.selection = None;
                 // While editing, a click already placed the caret; a link
-                // never follows.
-                if self.mode == edit::Mode::Read {
+                // never follows. Nor does it under the picture of a
+                // place, for a press made before the picture showed.
+                if self.mode == edit::Mode::Read && !self.page_pictured() {
                     self.link_press();
                 }
             }
@@ -7234,8 +7271,11 @@ impl App {
                 // While the view asks for the picture of the wait, a
                 // press is read on what the frame shows, before any
                 // reading of the layout.
-                let on_picture =
-                    self.drag.is_none() && self.mode == edit::Mode::Edit && self.press_on_picture();
+                let on_picture = self.drag.is_none()
+                    && match self.mode {
+                        edit::Mode::Edit => self.press_on_picture(),
+                        edit::Mode::Read => self.press_on_page_picture(),
+                    };
                 let taken = on_picture
                     || (self.drag.is_none() && self.modifiers.shift_key() && self.shift_press());
                 if taken {
@@ -7729,6 +7769,18 @@ impl App {
                 self.flush_recolor();
             }
             return;
+        }
+        // The picture of a place holds copies of its blocks: a color
+        // for one of them makes it stale, and the next frame builds it
+        // again.
+        let pictured = self.page_picture.as_ref().is_some_and(|kept| {
+            arrivals
+                .iter()
+                .any(|arrival| kept.blocks.binary_search(&arrival.block).is_ok())
+        });
+        if pictured {
+            self.page_picture = None;
+            self.request_redraw();
         }
         // The lines each arrival draws otherwise, read before its fold:
         // only those are shaped again.
@@ -9815,7 +9867,9 @@ impl App {
             && self
                 .logical_width()
                 .is_some_and(|width| search::toggle_hit(width, ux, uy));
-        let on_page = !on_edge && !barred;
+        // Under the picture of a place the layout holds another place
+        // of the page: no link and no word is read there.
+        let on_page = !on_edge && !barred && !self.page_pictured();
         let hovering = on_toggle
             || (on_page
                 && self.layout.as_ref().is_some_and(|l| {
@@ -9894,6 +9948,7 @@ impl App {
         // A new pass is a new document, a new width, a new size or a
         // new theme: a preview of the last one shows none of them.
         self.preview = None;
+        self.page_picture = None;
         self.pass_spent = Duration::ZERO;
         self.layout_width = avail;
         self.band = None;
@@ -10106,6 +10161,88 @@ impl App {
             frame.painted = Some(key);
         }
         Some(frame.pixels.clone())
+    }
+
+    /// The picture of the place the view keeps on a page that is read,
+    /// while a step lays the page out again and the pass has not
+    /// reached that place (`View::wanted_page`): a zoom step, a step of
+    /// the spacing, a new width, a font. The scroll is held inside what
+    /// the pass has placed meanwhile, so the layout shows another place
+    /// of the page. The blocks around the kept place are laid out as a
+    /// small document, at the width the layout was made for, and
+    /// painted where the landing will put them. None in any other
+    /// case, and for a place no picture can be built for: the frame is
+    /// then the layout's.
+    fn page_frame(&mut self, width: u32, height: u32) -> Option<Vec<u32>> {
+        let view_h = height as f32;
+        let place = {
+            let (view, page) = self.page_at(view_h);
+            view.wanted_page(&page)
+        };
+        let Some(place) = place else {
+            self.page_picture = None;
+            return None;
+        };
+        let laid = self.layout_width;
+        let fresh = self.page_picture.as_ref().is_some_and(|kept| {
+            kept.place == place && kept.laid == laid && kept.width == width && kept.height == height
+        });
+        if !fresh {
+            let order = self.pass.as_ref()?.order();
+            let part = paint::preview::build_page(
+                &self.document,
+                &self.theme,
+                &mut self.fonts,
+                &mut self.media,
+                &self.cfg,
+                laid,
+                order,
+                &place,
+                view_h,
+            );
+            let row_h = row_height(&self.document, &self.cfg);
+            let pixels = part.as_ref().and_then(|part| {
+                let top = Wanted::Top(place);
+                let y = wanted_scroll(&top, &part.lay, &part.doc, view_h, row_h)?;
+                Some(paint::band_numbered(
+                    &part.lay,
+                    &part.doc,
+                    &self.theme,
+                    &mut self.fonts,
+                    &mut self.media,
+                    &[],
+                    None,
+                    y,
+                    width,
+                    height,
+                ))
+            });
+            self.page_picture = Some(PagePicture {
+                place,
+                laid,
+                width,
+                height,
+                blocks: part.map(|part| part.blocks).unwrap_or_default(),
+                pixels,
+            });
+        }
+        self.page_picture.as_ref()?.pixels.clone()
+    }
+
+    /// Whether the frame shows the picture of a place of a page
+    /// (`View::page_pictured`): a press and the pointer then read
+    /// nothing of the layout.
+    fn page_pictured(&mut self) -> bool {
+        let painted = self
+            .page_picture
+            .as_ref()
+            .is_some_and(|kept| kept.pixels.is_some());
+        if !painted {
+            return false;
+        }
+        let view_h = self.shown_rows.view as f32;
+        let (view, page) = self.page_at(view_h);
+        view.page_pictured(&page, painted)
     }
 
     /// Applies a scroll position or an anchor asked for before the pass
@@ -10346,7 +10483,10 @@ impl App {
         if step_waited && !self.view.step_waits() {
             self.request_redraw();
         }
-        let preview = self.preview_frame(avail_px, view_px);
+        let lines_picture = self.preview_frame(avail_px, view_px);
+        let page_picture = self.page_frame(avail_px, view_px);
+        let page_pictured = page_picture.is_some();
+        let preview = lines_picture.or(page_picture);
         let thumb = self.thumb();
         let lay = self.layout.as_ref().expect("layout exists");
         let numbers = self.numbers_color();
@@ -10462,8 +10602,9 @@ impl App {
                 self.pending_band_for = (!interactive).then_some(size_tag);
             }
         }
-        // While a big file is measured, the place the view is going to
-        // is shown before the layout can show it.
+        // While a big file is measured, or a big page laid out again,
+        // the place the view is going to is shown before the layout
+        // can show it.
         if preview.is_some() {
             direct = preview;
         }
@@ -10682,8 +10823,10 @@ impl App {
         if let Some(side) = self.sidebar.as_mut() {
             // The outline describes the rendered page, so while the
             // source is on screen it holds the mark it had rather than
-            // tracking a layout of a different model.
-            let current = if self.mode == edit::Mode::Read {
+            // tracking a layout of a different model. It holds it too
+            // while the picture of a place shows: the scroll is then
+            // at another place of the page.
+            let current = if self.mode == edit::Mode::Read && !page_pictured {
                 outline_current(
                     &mut self.outline,
                     side,
@@ -11115,6 +11258,7 @@ impl ApplicationHandler for App {
             }
             images::Folded::Repaint => {
                 self.band = None;
+                self.page_picture = None;
                 self.request_redraw();
             }
             images::Folded::Nothing => {}

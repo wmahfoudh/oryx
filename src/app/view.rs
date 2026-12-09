@@ -44,6 +44,8 @@ pub(super) struct Page<'a> {
     /// A gesture of the pointer that the view follows: a drag that is
     /// not the scrollbar's thumb, a selection, the mouse on a dialog.
     pub(super) gesture: bool,
+    /// The gesture is the mouse on a dialog.
+    pub(super) on_dialog: bool,
 }
 
 impl Page<'_> {
@@ -1975,6 +1977,47 @@ impl View {
         Some((wanted, row, total, piece, anchor))
     }
 
+    /// What the picture of a page shows (`paint::preview::build_page`):
+    /// the place the view keeps across a new layout of a page that is
+    /// read (`Kept::Top`), while the pass has not reached it. Until
+    /// then the scroll is held inside what the pass has placed, and the
+    /// layout shows another place of the page. A file of lines has its
+    /// own rule (`wanted`).
+    ///
+    /// None while the parse or an export runs. None with the search
+    /// bar open, where the page shows its matches, and during a
+    /// selection or a drag, where the view follows the hand. The mouse
+    /// on a dialog does not stop it: a press on the arrow of a row of
+    /// the settings is the step itself.
+    pub(super) fn wanted_page(&self, page: &Page) -> Option<scroll::TopPlace> {
+        let doc = page.doc;
+        let read = !page.editing && !(doc.code_file || doc.plain_file || doc.comic_file);
+        let hand = page.gesture && !page.on_dialog;
+        if !read
+            || !page.pass_active()
+            || page.parse_pending
+            || page.exporting
+            || page.searching
+            || hand
+        {
+            return None;
+        }
+        match self.kept_view? {
+            Kept::Top(place) => Some(place),
+            _ => None,
+        }
+    }
+
+    /// Whether the frame shows the picture of a place of a page:
+    /// `painted` says the last frame painted one, and the view still
+    /// asks for it. The frame is then not the layout's. A press read
+    /// in the layout would follow a link, tick a box or start a
+    /// selection at the place the layout holds, somewhere else on the
+    /// page: a press and the pointer read nothing.
+    pub(super) fn page_pictured(&self, page: &Page, painted: bool) -> bool {
+        painted && self.wanted_page(page).is_some()
+    }
+
     /// What a press in the text of the editor at height `y` of the view
     /// is read on: what the frame shows there. `pictured` says that the
     /// last frame painted the picture of the wait. When the view asks
@@ -2079,6 +2122,10 @@ mod tests {
         shown: Option<(usize, usize, Option<std::ops::Range<usize>>)>,
         /// The place that picture showed.
         wanted: Option<Wanted>,
+        /// The place the picture of a page showed in the last frame
+        /// (`App::page_frame`), built when a test reads it
+        /// (`page_picture`).
+        page_wanted: Option<scroll::TopPlace>,
         /// The measures the settings ask for (`App::wanted_measures`):
         /// a frame gives them to the layout (`sync_measures`).
         asked: metrics::Measures,
@@ -2142,6 +2189,7 @@ mod tests {
                 current: 0,
                 shown: None,
                 wanted: None,
+                page_wanted: None,
                 asked: ViewConfig::default().measures,
             }
         }
@@ -2166,6 +2214,7 @@ mod tests {
                     exporting: false,
                     searching: self.searching,
                     gesture: false,
+                    on_dialog: false,
                 },
             )
         }
@@ -2298,7 +2347,9 @@ mod tests {
             let (view, page) = self.page();
             view.show_waiting_row(&page);
             let shown = view.wanted(&page);
+            let page_wanted = view.wanted_page(&page);
             view.moved = false;
+            self.page_wanted = page_wanted;
             self.shown = shown
                 .as_ref()
                 .map(|(_, row, total, piece, _)| (*row, *total, piece.clone()));
@@ -2333,6 +2384,38 @@ mod tests {
                     piece?,
                 )
             })
+        }
+
+        /// The part `App::page_frame` builds for what the last frame
+        /// showed of a page.
+        fn page_picture(&mut self) -> Option<preview::PagePart> {
+            let place = self.page_wanted?;
+            let order = self.pass.as_ref()?.order().to_vec();
+            preview::build_page(
+                &self.doc,
+                &self.theme,
+                &mut self.fonts,
+                &mut self.media,
+                &self.cfg,
+                self.laid_width,
+                &order,
+                &place,
+                self.view_h,
+            )
+        }
+
+        /// A press on a page that is read, at height `y` of the view,
+        /// as `App::left_press` reads it: the block under the pointer
+        /// in the layout. None when the frame shows the picture of a
+        /// place, where the press reads nothing.
+        fn press(&mut self, y: f32) -> Option<usize> {
+            let painted = self.page_picture().is_some();
+            let (view, page) = self.page();
+            if view.page_pictured(&page, painted) {
+                return None;
+            }
+            let lay = self.lay.as_ref()?;
+            lay.block_at(self.view.scroll_y + DocY::from(y))
         }
 
         /// Frames until the pass has ended and no step of the spacing
@@ -3184,6 +3267,189 @@ mod tests {
             (bench.top(), bench.view.scroll_y)
         };
         assert_eq!(ends(true), ends(false));
+    }
+
+    /// What lays a page out again and keeps the place of the view.
+    #[derive(Debug, Clone, Copy)]
+    enum Step {
+        Zoom(f32),
+        Spacing(u32),
+        Width(f32),
+    }
+
+    impl Bench {
+        fn step(&mut self, step: Step) {
+            match step {
+                Step::Zoom(zoom) => self.zoom(zoom),
+                Step::Spacing(percent) => self.spacing(percent),
+                Step::Width(width) => self.width = width,
+            }
+        }
+
+        /// The help page of the bench, read from its middle: far from
+        /// its end, where a shorter page cannot keep the top block.
+        fn page_from_the_middle(pace: usize) -> Bench {
+            let mut bench = Bench::new(numbered(LINES), false, pace);
+            bench.help();
+            bench.settle(REST);
+            bench.wheel(14.0);
+            bench.frame();
+            bench
+        }
+
+        /// How far the top edge of the view is under the top of the
+        /// block of `offset`, in a layout of the page or of a part of
+        /// it painted at `scroll`.
+        fn depth(lay: &LayoutDoc, doc: &Document, offset: usize, scroll: DocY) -> DocY {
+            scroll - scroll::offset_top(lay, doc, offset).expect("a placed block")
+        }
+    }
+
+    /// A step that lays a page out again far down the page: while the
+    /// pass has not reached the kept place, the scroll is held inside
+    /// what is placed, and the view asks for the picture of the place.
+    /// At each frame of the wait the picture shows the kept block at
+    /// the top of the view, as far under the edge as the landing then
+    /// puts it. A page laid out in one frame asks for none.
+    #[test]
+    fn the_picture_of_a_page_shows_the_kept_place_while_the_pass_runs() {
+        let steps = [
+            Step::Zoom(1.25),
+            Step::Zoom(0.8),
+            Step::Spacing(40),
+            Step::Spacing(200),
+            Step::Width(480.0),
+        ];
+        for step in steps {
+            for pace in [3, usize::MAX] {
+                let what = format!("{step:?}, pace {pace}");
+                let mut bench = Bench::page_from_the_middle(pace);
+                let before = bench.top();
+                assert!(before > 0, "{what}: the wheel went down the page");
+                assert_eq!(bench.page_wanted, None, "{what}: no picture at rest");
+                bench.step(step);
+                let mut shown = Vec::new();
+                loop {
+                    bench.frame();
+                    let Some(place) = bench.page_wanted else {
+                        break;
+                    };
+                    assert_eq!(place.offset, before, "{what}: the kept place");
+                    let lay = bench.lay.as_ref().expect("a layout");
+                    assert_ne!(
+                        scroll::top_offset(lay, &bench.doc, bench.view.scroll_y),
+                        before,
+                        "{what}: the layout shows another place"
+                    );
+                    let (view_h, row_h) = (bench.view_h, bench.row_h());
+                    let part = bench.page_picture().expect("a picture");
+                    let at =
+                        wanted_scroll(&Wanted::Top(place), &part.lay, &part.doc, view_h, row_h)
+                            .expect("the picture answers the place");
+                    assert_eq!(
+                        scroll::top_offset(&part.lay, &part.doc, at),
+                        before,
+                        "{what}: the kept block at the top of the picture"
+                    );
+                    shown.push(Bench::depth(&part.lay, &part.doc, before, at));
+                    assert!(shown.len() < 1000, "{what}: the pass does not end");
+                }
+                bench.settle(REST);
+                assert_eq!(bench.top(), before, "{what}: the landing");
+                assert!(!bench.view.waits(), "{what}: nothing waits");
+                if pace == usize::MAX {
+                    assert!(shown.is_empty(), "{what}: a page laid out in one frame");
+                    continue;
+                }
+                assert!(
+                    shown.len() >= 3,
+                    "{what}: the wait lasts, {} frames",
+                    shown.len()
+                );
+                // The picture is painted at a whole pixel.
+                let lay = bench.lay.as_ref().expect("a layout");
+                let landed = Bench::depth(lay, &bench.doc, before, bench.view.scroll_y);
+                for depth in shown {
+                    assert!(
+                        (depth - landed).abs() < 1.0,
+                        "{what}: the picture {depth} under the top of the block, the landing {landed}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// While the picture of a place shows, a press reads nothing: the
+    /// layout holds another place of the page under the pointer. After
+    /// the landing a press reads the page again.
+    #[test]
+    fn a_press_on_the_picture_of_a_page_reads_nothing() {
+        let mut bench = Bench::page_from_the_middle(3);
+        let before = bench.top();
+        let at_rest = bench.press(20.0);
+        assert!(at_rest.is_some(), "a press at rest reads the page");
+        bench.zoom(1.25);
+        let mut frames = 0;
+        loop {
+            bench.frame();
+            if bench.page_wanted.is_none() {
+                break;
+            }
+            frames += 1;
+            assert_eq!(bench.press(20.0), None, "frame {frames} of the wait");
+        }
+        assert!(frames >= 3, "the wait lasts, {frames} frames");
+        bench.settle(REST);
+        assert_eq!(bench.top(), before);
+        assert_eq!(bench.press(20.0), at_rest, "after the landing");
+    }
+
+    /// The picture of a page is for a page that is read, with the
+    /// search bar closed and no selection or drag held: in the other
+    /// cases the frame is the layout's, as before. The mouse on a
+    /// dialog does not stop it. A step of the wheel during the wait
+    /// drops the kept place, and the picture with it.
+    #[test]
+    fn the_picture_of_a_page_is_for_a_page_that_is_read_alone() {
+        // A file of lines has the picture of its rows.
+        let mut lines = Bench::new(numbered(LINES), false, 3);
+        lines.settle(REST);
+        lines.wheel(40.0);
+        lines.frame();
+        lines.zoom(1.25);
+        lines.frame();
+        assert!(lines.shown.is_some(), "a file of lines has its picture");
+        assert_eq!(lines.page_wanted, None, "a file of lines");
+
+        let waiting = || {
+            let mut bench = Bench::page_from_the_middle(3);
+            bench.zoom(1.25);
+            bench.frame();
+            assert!(bench.page_wanted.is_some(), "the picture is asked");
+            bench
+        };
+        let mut bench = waiting();
+        {
+            let (view, mut page) = bench.page();
+            page.searching = true;
+            assert_eq!(view.wanted_page(&page), None, "the search bar open");
+            page.searching = false;
+            page.gesture = true;
+            assert_eq!(view.wanted_page(&page), None, "a selection or a drag");
+            page.on_dialog = true;
+            assert!(view.wanted_page(&page).is_some(), "the mouse on a dialog");
+            page.gesture = false;
+            page.on_dialog = false;
+            page.exporting = true;
+            assert_eq!(view.wanted_page(&page), None, "an export");
+            page.exporting = false;
+            page.parse_pending = true;
+            assert_eq!(view.wanted_page(&page), None, "a parse still owed");
+        }
+        let mut bench = waiting();
+        bench.wheel(1.0);
+        bench.frame();
+        assert_eq!(bench.page_wanted, None, "the wheel drops the kept place");
     }
 
     /// What starts the measure again under a request that waits: a
