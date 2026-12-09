@@ -865,21 +865,30 @@ pub const ICON_SIDE: u32 = 192;
 const ICON_SHOWN: u32 = 22;
 
 /// The legend of the status bar's icons: a bullet per icon, in the
-/// bar's order, with the zone's name, the icon, then its meaning. A
+/// bar's order, with the zone's name, the icon, then its meaning, and
+/// the key that changes the state where a key does. A
 /// bullet opens with words: a picture that opens a line has a row of
 /// its own in the layout, and its text would go under it. One icon to
 /// a bullet, so that a narrow window cannot leave an icon at the end
 /// of a line beside the meaning of the next.
 const BAR_LEGEND: &[(Icon, &str, &str)] = &[
-    (Icon::PaneSidebar, "Keys:", "in the sidebar"),
-    (Icon::PaneDocument, "Keys:", "in the document"),
+    (
+        Icon::PaneSidebar,
+        "Keys:",
+        "in the sidebar, `Right` to go to the document",
+    ),
+    (
+        Icon::PaneDocument,
+        "Keys:",
+        "in the document, `Left` to go to the sidebar",
+    ),
     (
         Icon::PaneAlone,
         "Keys:",
-        "in the document, the sidebar hidden",
+        "in the document, the sidebar hidden, `Ctrl+Shift+B` to show it",
     ),
-    (Icon::Reading, "Mode:", "reading"),
-    (Icon::Editing, "Mode:", "editing"),
+    (Icon::Reading, "Mode:", "reading, `Ctrl+E` to edit"),
+    (Icon::Editing, "Mode:", "editing, `Ctrl+E` to read"),
     (Icon::Modified, "File:", "unsaved changes"),
     (
         Icon::DirectionLtr,
@@ -899,7 +908,8 @@ fn bar_legend() -> String {
     use std::fmt::Write;
     let mut out = String::from("The icons of the status bar:\n\n");
     for (icon, zone, meaning) in BAR_LEGEND {
-        let meaning = meaning.replace("Ctrl+D", &keymap::display("Ctrl+D"));
+        // A key of a meaning in the platform's form: Cmd on a Mac.
+        let meaning = keymap::display(meaning);
         let _ = writeln!(
             out,
             "- {zone} <img src=\"{}\" width=\"{ICON_SHOWN}\" height=\"{ICON_SHOWN}\" alt=\"\"> {meaning}",
@@ -1656,6 +1666,37 @@ mod tests {
         for bullet in bullets {
             assert!(!bullet.starts_with("- <img"), "a picture opens {bullet:?}");
             assert_eq!(bullet.matches("<img ").count(), 1, "{bullet:?}");
+        }
+    }
+
+    /// A row of the legend whose state a key changes names that key,
+    /// and the key is one of the shortcut table: the pane that has the
+    /// keys, the mode and the direction.
+    #[test]
+    fn the_legend_names_the_key_that_changes_each_state() {
+        let legend = bar_legend();
+        for (icon, key) in [
+            (Icon::PaneSidebar, "Right"),
+            (Icon::PaneDocument, "Left"),
+            (Icon::PaneAlone, "Ctrl+Shift+B"),
+            (Icon::Reading, "Ctrl+E"),
+            (Icon::Editing, "Ctrl+E"),
+            (Icon::DirectionLtr, "Ctrl+D"),
+            (Icon::DirectionRtl, "Ctrl+D"),
+        ] {
+            let bullet = legend
+                .lines()
+                .find(|line| line.contains(&icon_address(icon)))
+                .expect("the icon's bullet");
+            let shown = format!("`{}`", keymap::display(key));
+            assert!(bullet.contains(&shown), "{bullet:?} names {shown}");
+            assert_eq!(bullet.matches('`').count(), 2, "one key in {bullet:?}");
+            assert!(
+                keymap::SHORTCUTS
+                    .iter()
+                    .any(|shortcut| shortcut.keys.split(" / ").any(|keys| keys == key)),
+                "{key} is a key of the shortcut table"
+            );
         }
     }
 
