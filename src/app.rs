@@ -3934,13 +3934,23 @@ impl App {
     /// of the dialog's row. It is a zoom step for the view, by the
     /// ratio of the two heights of a row: the caret's row keeps its
     /// height on the screen in the editor, and the line or the block at
-    /// the top of the view stays there while reading. Called in each frame before a pass starts, and
-    /// `layout_begin` takes the measures for the layout: a pass has
-    /// those of the frame that starts it.
-    fn sync_measures(&mut self) {
+    /// the top of the view stays there while reading. Called in each
+    /// frame before a pass starts, and `layout_begin` takes the
+    /// measures for the layout: a pass has those of the frame that
+    /// starts it.
+    ///
+    /// A step waits while the view is kept as a distance
+    /// (`View::step_waits`), and the answer is then true: the measures
+    /// stay as they are, the pass under way lands the distance, and
+    /// the frame after the landing makes the step (`redraw` asks for
+    /// it).
+    fn sync_measures(&mut self) -> bool {
         let wanted = self.wanted_measures();
         if wanted == self.cfg.measures {
-            return;
+            return false;
+        }
+        if self.view.step_waits() {
+            return true;
         }
         if self.layout.is_some() {
             let ratio = wanted.line / self.cfg.measures.line;
@@ -3950,6 +3960,7 @@ impl App {
             self.band = None;
         }
         self.cfg.measures = wanted;
+        false
     }
 
     /// An edit schedules its count itself. Two edits inside one frame
@@ -10199,7 +10210,7 @@ impl App {
         let above_px = rows.above_bar();
         self.sync_gutter(avail);
         self.sync_column(avail);
-        self.sync_measures();
+        let step_waited = self.sync_measures();
         // What the page's width holds, for a dialog whose choices count
         // from it.
         let column_fits = self.overlay.is_some().then(|| self.column_fits(avail));
@@ -10328,6 +10339,12 @@ impl App {
         {
             let (view, page) = self.page_at(view_px as f32);
             view.show_waiting_row(&page);
+        }
+        // The distance a step of the spacing waited for has landed or
+        // was dropped in this frame. A pass that ends asks for no
+        // frame, and the step is made in the next one.
+        if step_waited && !self.view.step_waits() {
+            self.request_redraw();
         }
         let preview = self.preview_frame(avail_px, view_px);
         let thumb = self.thumb();

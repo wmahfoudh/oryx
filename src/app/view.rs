@@ -1682,6 +1682,16 @@ impl View {
         }
     }
 
+    /// Whether a step of the line spacing waits (`App::sync_measures`):
+    /// the view is kept as a distance, which is counted in the rows of
+    /// the layout that was dropped. The pass under way lands it in
+    /// those rows, and the step then keeps a place. No ratio of the
+    /// two rows is exact for a distance: the margin above a file of
+    /// lines does not follow it, and on a page no height does.
+    pub(super) fn step_waits(&self) -> bool {
+        matches!(self.kept_view, Some(Kept::Distance(_) | Kept::Edit(_)))
+    }
+
     /// A zoom step, before the layout is dropped. The view keeps its
     /// place: the caret's row in the editor, the top of the view on
     /// the page. A step of the line spacing is the same step, with the
@@ -2069,6 +2079,9 @@ mod tests {
         shown: Option<(usize, usize, Option<std::ops::Range<usize>>)>,
         /// The place that picture showed.
         wanted: Option<Wanted>,
+        /// The measures the settings ask for (`App::wanted_measures`):
+        /// a frame gives them to the layout (`sync_measures`).
+        asked: metrics::Measures,
     }
 
     /// What a test compares of the view between two frames.
@@ -2129,6 +2142,7 @@ mod tests {
                 current: 0,
                 shown: None,
                 wanted: None,
+                asked: ViewConfig::default().measures,
             }
         }
 
@@ -2218,6 +2232,7 @@ mod tests {
         fn frame(&mut self) -> Option<WantedPlace> {
             // The event loop between two frames, `App::about_to_wait`.
             self.make_held_steps();
+            self.sync_measures();
             // `start_pass`.
             if self.lay.is_none() || self.laid_width != self.width {
                 let (view, page) = self.page();
@@ -2320,10 +2335,15 @@ mod tests {
             })
         }
 
-        /// Frames until the pass has ended, then `more` frames.
+        /// Frames until the pass has ended and no step of the spacing
+        /// is owed, then `more` frames.
         fn settle(&mut self, more: usize) {
             let mut frames = 0;
-            while self.lay.is_none() || self.laid_width != self.width || self.pass_active() {
+            while self.lay.is_none()
+                || self.laid_width != self.width
+                || self.pass_active()
+                || self.asked != self.cfg.measures
+            {
                 self.frame();
                 frames += 1;
                 assert!(frames < 100_000, "the pass does not end");
@@ -2513,11 +2533,16 @@ mod tests {
             self.lay = None;
         }
 
-        /// A step of the line spacing, as the frame after it applies
-        /// it: `App::sync_measures`.
+        /// A step of a spacing row of the settings: the next frame
+        /// gives the layout its rows (`sync_measures`).
         fn spacing(&mut self, percent: u32) {
-            let wanted = metrics::Measures::spaced(percent);
-            if wanted == self.cfg.measures {
+            self.asked = metrics::Measures::spaced(percent);
+        }
+
+        /// `App::sync_measures`.
+        fn sync_measures(&mut self) {
+            let wanted = self.asked;
+            if wanted == self.cfg.measures || self.view.step_waits() {
                 return;
             }
             if self.lay.is_some() {
@@ -2635,6 +2660,7 @@ mod tests {
             self.lay = None;
             self.pass = None;
             self.laid_width = 0.0;
+            self.cfg.measures = self.asked;
             self.view.scroll_y = 0.0;
             self.view.kept_view = None;
             self.view.pending_anchor = None;
@@ -3003,6 +3029,163 @@ mod tests {
         }
     }
 
+    impl Bench {
+        /// The layout is dropped with no place kept, as a summary
+        /// opened drops it (`App::restart_layout`): the new pass keeps
+        /// the scroll as a distance.
+        fn restart(&mut self) {
+            self.lay = None;
+            self.pass = None;
+            self.laid_width = 0.0;
+        }
+
+        /// The offset of what stands at the top of the view.
+        fn top(&self) -> usize {
+            let lay = self.lay.as_ref().expect("a layout");
+            scroll::top_offset(lay, &self.doc, self.view.scroll_y)
+        }
+    }
+
+    /// A step of the line spacing in a file of lines whose view is kept
+    /// as a distance, after a reload: the step waits for the distance
+    /// to land, and the view ends where it ends in the file measured
+    /// whole at each frame. A distance multiplied by the ratio of the
+    /// rows ended some rows away.
+    #[test]
+    fn a_step_of_the_spacing_waits_for_a_kept_distance_in_a_file_of_lines() {
+        for percent in [40, 200] {
+            let ends = |pace: usize| {
+                let mut bench = Bench::new(numbered(LINES), false, pace);
+                bench.frame();
+                for act in [Act::GoTo(60), Act::Frames(5), Act::Reload] {
+                    bench.act(act);
+                    bench.frame();
+                }
+                let kept = bench.view.kept_view;
+                bench.spacing(percent);
+                bench.frame();
+                bench.settle(REST);
+                assert!(
+                    !bench.view.waits(),
+                    "{percent}%, pace {pace}: nothing waits"
+                );
+                assert_eq!(bench.cfg.measures, bench.asked, "{percent}%, pace {pace}");
+                (bench.view.scroll_y, bench.top_row(), kept)
+            };
+            let (whole, row, _) = ends(usize::MAX);
+            assert!(
+                row > 20,
+                "{percent}%: the view went down the file, to row {row}"
+            );
+            // At a slower pace the go to line still waits at the
+            // reload, and no distance is kept.
+            for pace in [15, 31] {
+                let (scroll, _, kept) = ends(pace);
+                assert!(
+                    matches!(kept, Some(Kept::Distance(_))),
+                    "{percent}%, pace {pace}: a distance is kept, {kept:?}"
+                );
+                assert_eq!(scroll, whole, "{percent}%, pace {pace}");
+            }
+        }
+    }
+
+    /// The same on a page that is read, its layout dropped with no
+    /// place kept: the block at the top of the view stays there.
+    #[test]
+    fn a_step_of_the_spacing_waits_for_a_kept_distance_on_a_page() {
+        for pace in [3, usize::MAX] {
+            for percent in [40, 200] {
+                let mut bench = Bench::new(numbered(LINES), false, pace);
+                bench.help();
+                bench.settle(REST);
+                bench.wheel(8.0);
+                bench.frame();
+                let before = bench.top();
+                assert!(before > 0, "the wheel went down the page");
+                bench.restart();
+                bench.frame();
+                let what = format!("pace {pace}, {percent}%");
+                if pace == 3 {
+                    assert!(
+                        matches!(bench.view.kept_view, Some(Kept::Distance(_))),
+                        "{what}: a distance is kept, {:?}",
+                        bench.view.kept_view
+                    );
+                }
+                bench.spacing(percent);
+                bench.frame();
+                bench.settle(REST);
+                assert_eq!(bench.top(), before, "{what}");
+                assert_eq!(bench.cfg.measures, bench.asked, "{what}");
+                assert!(!bench.view.waits(), "{what}: nothing waits");
+            }
+        }
+    }
+
+    /// A step of the spacing taken back while it waits lays nothing
+    /// out: the pass under way goes on with the rows it has.
+    #[test]
+    fn a_step_taken_back_while_it_waits_lays_nothing_out() {
+        let mut bench = Bench::new(numbered(LINES), false, 3);
+        bench.help();
+        bench.settle(REST);
+        bench.wheel(8.0);
+        bench.frame();
+        let (before, scroll) = (bench.top(), bench.view.scroll_y);
+        bench.restart();
+        bench.frame();
+        let mut placed = bench.lay.as_ref().expect("a layout").height;
+        bench.spacing(200);
+        bench.frame();
+        bench.spacing(100);
+        while bench.pass_active() {
+            bench.frame();
+            let height = bench.lay.as_ref().expect("a layout").height;
+            assert!(height >= placed, "the pass went on: {placed} then {height}");
+            placed = height;
+        }
+        bench.settle(REST);
+        assert_eq!(bench.cfg.measures, metrics::Measures::spaced(100));
+        assert_eq!((bench.top(), bench.view.scroll_y), (before, scroll));
+    }
+
+    /// A zoom step while a step of the spacing waits: the distance
+    /// takes the zoom, the step goes on waiting, and the view ends
+    /// where it ends when the step comes after the landing.
+    #[test]
+    fn a_zoom_step_leaves_a_step_of_the_spacing_waiting() {
+        let ends = |early: bool| {
+            let mut bench = Bench::new(numbered(LINES), false, 3);
+            bench.help();
+            bench.settle(REST);
+            bench.wheel(8.0);
+            bench.frame();
+            bench.restart();
+            bench.frame();
+            if early {
+                bench.spacing(200);
+                bench.frame();
+                assert!(bench.view.step_waits(), "the step waits");
+                assert_ne!(bench.cfg.measures, bench.asked, "the rows are the old ones");
+            }
+            bench.zoom(1.25);
+            bench.frame();
+            if early {
+                assert!(bench.view.step_waits(), "the step still waits");
+            } else {
+                bench.settle(REST);
+                bench.spacing(200);
+                bench.frame();
+            }
+            bench.settle(REST);
+            assert_eq!(bench.cfg.measures, bench.asked);
+            assert!(!bench.view.waits(), "nothing waits");
+            (bench.top(), bench.view.scroll_y)
+        };
+        assert_eq!(ends(true), ends(false));
+    }
+
     /// What starts the measure again under a request that waits: a
     /// zoom step, or a new width of the window, which the sidebar and
     /// a resize give.
@@ -3062,6 +3245,7 @@ mod tests {
                 .map(|n| format!("Paragraph {n} of the help page.\n\n"))
                 .collect();
             self.doc = oryx::doc::markdown::parse(self.text.clone());
+            self.cfg.measures = self.asked;
             self.view.other_document();
         }
     }
@@ -4942,6 +5126,13 @@ mod tests {
                 // view.
                 Act::Reload if self.view.click_mark.is_some_and(|mark| mark.depth > 0.0) => {
                     Some("reload under a click low in a wrapped line")
+                }
+                // A reload while a step of the spacing waits for a kept
+                // distance. The file opened again takes the new rows
+                // (`App::open_file`), and the distance comes back
+                // counted in the old ones.
+                Act::Reload if self.asked != self.cfg.measures => {
+                    Some("reload under a step of the spacing that waits")
                 }
                 _ => None,
             }
