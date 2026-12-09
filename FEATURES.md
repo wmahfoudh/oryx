@@ -197,7 +197,7 @@ A text file is shown in the body font, where the letters have different widths. 
 
 ### Line spacing
 
-With `Markdown spacing` and `Plain text spacing`, in the Text tab of the settings (`Ctrl+,`), you choose the space between the lines: 100% is the standard, and you can go from 40% to 200% in steps of 10%. The size of the text does not change.
+With `Markdown spacing` and `Plain text spacing`, in the Text tab of the settings (`Ctrl+,`), you choose the vertical space between the lines: 100% is the standard, and you can go from 40% to 200% in steps of 10%. The size of the text does not change.
 
 - `Markdown spacing` applies to markdown pages while you read them, to books and to the help page. The space between two paragraphs, between two list items and around the text of a table's row follows it.
 - `Plain text spacing` applies to code files and text files, and to markdown files while you edit them.
