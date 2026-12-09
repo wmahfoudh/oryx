@@ -627,6 +627,11 @@ pub const TIPS: &[Tip] = &[
     Tip {
         kind: TipKind::Tip,
         area: Area::Looks,
+        text: r#"In the settings (Text tab), you can control the vertical space between lines for markdown and for plain text."#,
+    },
+    Tip {
+        kind: TipKind::Tip,
+        area: Area::Looks,
         text: r#"`Ctrl+J` justifies the text so lines end on the same right edge, like print. Books start justified and markdown files ragged, and Oryx remembers your choice for each kind."#,
     },
     Tip {
