@@ -7330,6 +7330,329 @@ fn a_superscript_alone_after_an_inline_image_keeps_its_raise() {
     assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
 
+/// A small picture sized by its tag: it has room on a line of text.
+const SMALL: &str = "<img src=\"small.png\" width=\"14\" height=\"14\">";
+
+/// A folder that holds `small.png`, for a page laid out at many widths
+/// with one font store. Removed first: a failed run leaves it, and
+/// process ids come back.
+fn picture_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("oryx-laytest-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    image::RgbaImage::from_pixel(100, 50, image::Rgba([10, 20, 30, 255]))
+        .save(dir.join("small.png"))
+        .unwrap();
+    dir
+}
+
+/// The lines of text of a layout, top to bottom, by the baseline of
+/// their line box, the runs of each from left to right.
+fn text_lines(l: &LayoutDoc) -> Vec<(DocY, Vec<&TextRun>)> {
+    let mut lines: Vec<(DocY, Vec<&TextRun>)> = Vec::new();
+    for r in &l.runs {
+        let base = r.baseline + DocY::from(r.rise);
+        match lines.iter_mut().find(|(b, _)| (*b - base).abs() < 1.0) {
+            Some((_, runs)) => runs.push(r),
+            None => lines.push((base, vec![r])),
+        }
+    }
+    lines.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+    for (_, runs) in &mut lines {
+        runs.sort_by(|a, b| a.x.partial_cmp(&b.x).unwrap());
+    }
+    lines
+}
+
+#[test]
+fn the_words_that_fit_after_a_picture_stay_on_its_line() {
+    // A row of the F1 page's legend at 380 wide: the words that fit
+    // after the icon stay on its line, and the next line starts at the
+    // margin with a word, as after a formula.
+    let (doc, l) = lay_lone(
+        &format!("- Keys: {SMALL} in the sidebar, `Right` to go to the document\n"),
+        380.0,
+        DirectionMode::Auto,
+    );
+    let keys = find_word(&l, &doc, "Keys:");
+    let picture = &l.images[0];
+    let lines = text_lines(&l);
+    assert!(lines.len() >= 2, "the row wraps");
+    let first: Vec<&str> = lines[0].1.iter().map(|r| l.run_text(&doc, r)).collect();
+    let after = lines[0]
+        .1
+        .iter()
+        .find(|r| r.x >= picture.x + picture.width - 0.5);
+    assert!(
+        after.is_some_and(|r| l
+            .run_text(&doc, r)
+            .trim_start()
+            .starts_with("in the sidebar")),
+        "the words after the picture are on its line: {first:?}"
+    );
+    let second = lines[1].1[0];
+    assert!(
+        (second.x - keys.x).abs() < 0.5,
+        "the next line starts at the margin, not at {}",
+        second.x
+    );
+    let text = l.run_text(&doc, second);
+    assert!(
+        !text.starts_with(char::is_whitespace),
+        "the next line starts with a word: {text:?}"
+    );
+    // The meaning reads back in order through the model offsets, on
+    // the picture's line and under it.
+    let read: Vec<&str> = lines
+        .iter()
+        .flat_map(|(_, runs)| runs.iter())
+        .filter(|r| r.x >= picture.x || r.baseline > keys.baseline + 2.0)
+        .map(|r| l.run_text(&doc, r))
+        .collect();
+    let read = read.join(" ");
+    let read: Vec<&str> = read.split_whitespace().collect();
+    assert_eq!(
+        read,
+        ["in", "the", "sidebar,", "Right", "to", "go", "to", "the", "document"]
+    );
+}
+
+#[test]
+fn no_line_starts_with_a_space_under_a_picture_on_a_line_of_text() {
+    // The sentence of the formula's sweep, a small picture in place of
+    // each formula, from 400 to 1200 wide: the line under a line of
+    // text that holds a picture starts with a word. A picture alone on
+    // its row is no part of a line of text, and the text under it keeps
+    // its space.
+    let dir = picture_dir("sweep");
+    let source = format!(
+        "A pendulum of length {SMALL} takes the same time for each swing. The period {SMALL} depends on the length and on gravity {SMALL}:\n"
+    );
+    let doc = markdown::parse(source.as_str());
+    let mut fonts = fonts();
+    let mut faults = Vec::new();
+    let mut hosted = 0;
+    for w in (400..=1200).step_by(3) {
+        let mut media = MediaCache::offline(dir.clone());
+        let l = layout(
+            &doc,
+            &Theme::default_dark(),
+            &mut fonts,
+            &mut media,
+            &cfg(),
+            w as f32,
+        );
+        let lines = text_lines(&l);
+        for picture in &l.images {
+            // A picture on a line of text has its foot at the line's
+            // baseline and words at its left.
+            let foot = picture.y + DocY::from(picture.height);
+            let Some(at) = lines.iter().position(|(base, runs)| {
+                (*base - foot).abs() < 8.0 && runs.iter().any(|r| r.x < picture.x)
+            }) else {
+                continue;
+            };
+            hosted += 1;
+            let Some((next, runs)) = lines.get(at + 1) else {
+                continue;
+            };
+            let base = lines[at].0;
+            let row_between = l
+                .images
+                .iter()
+                .any(|other| other.y > base && other.y + DocY::from(other.height) < *next - 8.0);
+            let text = l.run_text(&doc, runs[0]);
+            if !row_between && text.starts_with(' ') {
+                faults.push((w, text.to_string()));
+            }
+        }
+    }
+    assert!(hosted > 400, "the pictures are on lines of text: {hosted}");
+    assert!(faults.is_empty(), "lines starting with a space: {faults:?}");
+}
+
+#[test]
+fn a_hard_break_after_the_words_that_follow_a_box_starts_a_line() {
+    // "aa" joins the line of the picture or of the formula. One hard
+    // break puts "bb" on the next line, and two leave a blank line, as
+    // in a paragraph of text alone.
+    let drop = |source: &str| {
+        let (doc, l) = lay_lone(source, 800.0, DirectionMode::Auto);
+        let text = run_with(&l, &doc, "Text").baseline;
+        let aa = run_with(&l, &doc, "aa").baseline;
+        let bb = find_word(&l, &doc, "bb").baseline;
+        (aa - text, bb - text)
+    };
+    let (_, one) = drop("Text xx aa<br>bb\n");
+    let (_, two) = drop("Text xx aa<br><br>bb\n");
+    let mut faults = Vec::new();
+    for boxed in [SMALL, "$x$"] {
+        for (breaks, expected) in [("<br>", one), ("<br><br>", two)] {
+            let source = format!("Text {boxed} aa{breaks}bb\n");
+            let (aa, bb) = drop(&source);
+            if aa.abs() > 1.0 {
+                faults.push(format!("{source:?}: \"aa\" is {aa} under the line"));
+            }
+            if (bb - expected).abs() > 2.0 {
+                faults.push(format!(
+                    "{source:?}: \"bb\" is {bb} under the line, {expected} in a paragraph of text"
+                ));
+            }
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+#[test]
+fn a_blank_then_a_hard_break_after_a_picture_leaves_no_empty_line() {
+    let drop = |source: &str| {
+        let (doc, l) = lay_lone(source, 800.0, DirectionMode::Auto);
+        find_word(&l, &doc, "bb").baseline - run_with(&l, &doc, "Text").baseline
+    };
+    let plain = drop("Text xx<br>bb\n");
+    let pictured = drop(&format!("Text {SMALL} <br>bb\n"));
+    assert!(
+        (pictured - plain).abs() < 2.0,
+        "\"bb\" is {pictured} under the line, {plain} in a paragraph of text"
+    );
+}
+
+#[test]
+fn a_justified_line_goes_on_to_the_margin_after_a_picture() {
+    let dir = picture_dir("justified");
+    let source = format!(
+        "Keys: {SMALL} in the sidebar and in the document, with enough words after the picture to fill three lines of a narrow page and a few more.\n"
+    );
+    let doc = markdown::parse(source.as_str());
+    let mut media = MediaCache::offline(dir);
+    let config = ViewConfig {
+        justify: true,
+        ..cfg()
+    };
+    let l = layout(
+        &doc,
+        &Theme::default_dark(),
+        &mut fonts(),
+        &mut media,
+        &config,
+        380.0,
+    );
+    let lines = text_lines(&l);
+    assert!(lines.len() >= 3, "three lines: {}", lines.len());
+    let right = |runs: &[&TextRun]| runs.iter().map(|r| r.x + r.width).fold(f32::MIN, f32::max);
+    let picture = &l.images[0];
+    assert!(
+        right(&lines[0].1) > picture.x + picture.width,
+        "words follow the picture on its line"
+    );
+    assert!(
+        (right(&lines[0].1) - right(&lines[1].1)).abs() < 1.0,
+        "the picture's line ends at {}, the next at {}",
+        right(&lines[0].1),
+        right(&lines[1].1)
+    );
+}
+
+#[test]
+fn text_glued_to_a_picture_stays_with_it_and_is_not_cut_inside() {
+    let (doc, l) = lay_lone(
+        &format!(
+            "Text words here {SMALL}, glued and thousandfoldnessofthings {SMALL}thousandfoldnessofthings again\n"
+        ),
+        380.0,
+        DirectionMode::Auto,
+    );
+    let text = run_with(&l, &doc, "Text");
+    let comma = l
+        .runs
+        .iter()
+        .find(|r| l.run_text(&doc, r).starts_with(','))
+        .expect("the comma opens a run");
+    let picture = &l.images[0];
+    assert!(
+        (comma.baseline - text.baseline).abs() < 1.0,
+        "the comma is at baseline {}, the picture's line at {}",
+        comma.baseline,
+        text.baseline
+    );
+    assert!(
+        comma.x >= picture.x + picture.width - 0.5,
+        "after the picture"
+    );
+    // The room after the second picture holds no part of the word
+    // glued to it: the word goes to the next line whole.
+    let whole = l
+        .runs
+        .iter()
+        .filter(|r| l.run_text(&doc, r).contains("thousandfoldnessofthings"))
+        .count();
+    assert_eq!(whole, 2, "each long word is whole in one run");
+}
+
+#[test]
+fn words_follow_the_second_of_two_pictures_on_their_line() {
+    let (doc, l) = lay_lone(
+        &format!(
+            "Text {SMALL} {SMALL} two pictures then words that go on and on past the end of the line.\n"
+        ),
+        380.0,
+        DirectionMode::Auto,
+    );
+    let text = run_with(&l, &doc, "Text");
+    let words = run_with(&l, &doc, "two pictures");
+    let second = &l.images[1];
+    assert!(
+        (words.baseline - text.baseline).abs() < 1.0,
+        "the words are at baseline {}, the pictures' line at {}",
+        words.baseline,
+        text.baseline
+    );
+    assert!(
+        words.x >= second.x + second.width - 0.5,
+        "after the second picture"
+    );
+}
+
+#[test]
+fn right_to_left_words_after_a_picture_start_the_next_line() {
+    // Shaped alone, a right-to-left line is laid out from the right
+    // edge: it does not join the picture's line. It starts the next
+    // line from its first word.
+    let (doc, l) = lay_lone(
+        &format!("Text {SMALL} يعتمد على الطول والجاذبية\n"),
+        800.0,
+        DirectionMode::Auto,
+    );
+    let text = run_with(&l, &doc, "Text");
+    let arabic = run_with(&l, &doc, "يعتمد");
+    assert!(
+        arabic.baseline > text.baseline + 5.0,
+        "under the picture's line"
+    );
+    assert!(
+        !l.run_text(&doc, arabic).starts_with(' '),
+        "from its first word: {:?}",
+        l.run_text(&doc, arabic)
+    );
+}
+
+#[test]
+fn a_small_picture_that_opens_a_paragraph_keeps_its_row() {
+    let (doc, l) = lay_lone(
+        &format!("{SMALL} A picture first, then words.\n"),
+        800.0,
+        DirectionMode::Auto,
+    );
+    let picture = &l.images[0];
+    let words = run_with(&l, &doc, "picture first");
+    assert!(
+        words.y >= picture.y + DocY::from(picture.height) - 0.5,
+        "the words are under the picture: {} against {}",
+        words.y,
+        picture.y + DocY::from(picture.height)
+    );
+}
+
 #[test]
 fn a_raised_mark_that_opens_a_line_before_a_formula_keeps_its_raise() {
     // A superscript or a footnote mark alone before a formula, at the

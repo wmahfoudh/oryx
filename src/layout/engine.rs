@@ -6683,21 +6683,22 @@ fn chunk_metrics(runs: &[TextRun], x0: f32, y: DocY) -> (DocY, f32, DocY) {
     (last_top, end_x, last_base)
 }
 
-/// Lays out the text chunk after an equation on an open line. The chunk
-/// is shaped in the room left, first visual line only, and that line
-/// joins the open line as shaped, so a justified paragraph stretches it
-/// to the margin. The remainder is shaped again at the full width, from
+/// Lays out the text chunk after a box, an equation or a picture, on an
+/// open line with a baseline. The chunk holds no hard break. It is
+/// shaped in the room left, first visual line only, and that line joins
+/// the open line as shaped, so a justified paragraph stretches it to
+/// the margin. The remainder is shaped again at the full width, from
 /// the first word after the cut, the model offsets of the cut span
 /// shifted by the bytes skipped, so selection and copy stay exact. The
 /// chunk starts a new line whole, from its first word, when no word
 /// fits, when the first word fits only without the blank before it,
 /// when the first line would end inside a word, or when the chunk reads
 /// right to left: shaped alone, such a line is laid out right to left
-/// and lands over the text before the equation. Answers the
+/// and lands over the text before the box. Answers the
 /// remainder's marks and height; marks at the end of the runs mean the
 /// whole chunk joined the line.
 #[allow(clippy::too_many_arguments)]
-fn split_after_equation(
+fn split_after_box(
     fonts: &mut FontStore,
     theme: &Theme,
     cfg: &ViewConfig,
@@ -6908,9 +6909,11 @@ fn align_factor(align: Option<Align>) -> f32 {
 
 /// Text with inline images or equations. Text shapes normally; an image
 /// or equation joins the last text line when it fits there, otherwise it
-/// opens its own row. A one-line text chunk that follows an equation on an
-/// open line merges back onto that line, so a sentence flows around its
-/// math; longer continuations start below.
+/// opens its own row. The text that follows a box on an open line with a
+/// baseline goes on from the box, so a sentence flows around its math and
+/// its small pictures: the words that fit join the line and the rest
+/// starts below (`split_after_box`). A picture alone on its row has no
+/// baseline, and the text after it starts a line under it.
 #[allow(clippy::too_many_arguments)]
 fn layout_flow(
     fonts: &mut FontStore,
@@ -6951,7 +6954,16 @@ fn layout_flow(
             // a full-length span list so run span indices keep mapping to
             // the model.
             let start = i;
-            while i < spans.len() && spans[i].image.is_none() && !spans[i].math {
+            // An open line with a baseline is the line of the box before
+            // the chunk. The chunk then ends at its first hard break,
+            // which the flow takes itself: the split skips the blanks
+            // after its cut, and a break is a blank for it.
+            let on_line = line.as_ref().is_some_and(|l| l.baseline.is_some());
+            while i < spans.len()
+                && spans[i].image.is_none()
+                && !spans[i].math
+                && !(on_line && is_break(&spans[i]))
+            {
                 i += 1;
             }
             // A hard break closes the open line: the next box starts a
@@ -6989,107 +7001,74 @@ fn layout_flow(
                 .collect();
             let runs_mark = out.runs.len();
             let rects_mark = out.rects.len();
-            // After an equation on an open text line, the split lays the
-            // chunk out: the words that fit join the line, and the rest
-            // flows below from its first word.
-            let after_equation = start > 0
-                && spans[start - 1].math
-                && line.as_ref().is_some_and(|l| l.baseline.is_some());
-            let (h, runs_mark, rects_mark, merged) = if after_equation {
+            // After a box on an open line with a baseline, the split lays
+            // the chunk out: the words that fit join the line, and the
+            // rest flows below from its first word. Under a picture alone
+            // on its row, which has no baseline, the chunk starts a line.
+            let (h, runs_mark, rects_mark) = if on_line {
                 let l = line.as_mut().expect("an open line with a baseline");
-                let (rm, rcm, rh) = split_after_equation(
+                let (rm, rcm, rh) = split_after_box(
                     fonts, theme, cfg, source, &masked, start, i, l, base, x0, y, avail, runs_mark,
                     rects_mark, out,
                 );
                 if out.runs.len() == rm {
-                    // The whole chunk joined the line, which stays open
-                    // unless the chunk ended with a hard break.
+                    // The whole chunk joined the line, which stays open.
                     broke = false;
-                    if ends_with_break {
-                        hard_break(&mut line, &mut y, under, line_height, &mut broke);
-                    }
                     continue;
                 }
-                (rh, rm, rcm, false)
+                (rh, rm, rcm)
             } else {
                 let h = shape_block(
                     fonts, theme, cfg, source, &masked, true, base, x0, y, avail, out,
                 );
-                let (_, end_x, last_base) = chunk_metrics(&out.runs[runs_mark..], x0, y);
-                let single_line = h <= DocY::from(1.5 * line_height);
-                let merged = if let Some(l) = line.as_mut() {
-                    let fits = l.end_x + (end_x - x0) <= x0 + avail;
-                    match l.baseline {
-                        Some(lb) if single_line && fits => {
-                            let dx = l.end_x - x0;
-                            let dy = lb - last_base;
-                            for run in &mut out.runs[runs_mark..] {
-                                run.x += dx;
-                                run.y += dy;
-                                run.baseline += dy;
-                            }
-                            for rect in &mut out.rects[rects_mark..] {
-                                rect.x += dx;
-                                rect.y += dy;
-                            }
-                            l.end_x += end_x - x0;
-                            true
-                        }
-                        _ => false,
-                    }
-                } else {
-                    false
-                };
-                (h, runs_mark, rects_mark, merged)
+                (h, runs_mark, rects_mark)
             };
             let (mut last_top, end_x, mut last_base) = chunk_metrics(&out.runs[runs_mark..], x0, y);
-            if !merged {
-                if let Some(l) = line.take() {
-                    if l.row {
-                        let below = l.top + l.height + DocY::from(under);
-                        if below > y {
-                            // The chunk shaped over the open row; it moves
-                            // below, and the line metrics move with it so
-                            // the next box joins the real line, not a stale
-                            // baseline over the row.
-                            let dy = below - y;
-                            for run in &mut out.runs[runs_mark..] {
-                                run.y += dy;
-                                run.baseline += dy;
-                            }
-                            for rect in &mut out.rects[rects_mark..] {
-                                rect.y += dy;
-                            }
-                            last_top += dy;
-                            last_base += dy;
-                            y = below;
+            if let Some(l) = line.take() {
+                if l.row {
+                    let below = l.top + l.height + DocY::from(under);
+                    if below > y {
+                        // The chunk shaped over the open row; it moves
+                        // below, and the line metrics move with it so
+                        // the next box joins the real line, not a stale
+                        // baseline over the row.
+                        let dy = below - y;
+                        for run in &mut out.runs[runs_mark..] {
+                            run.y += dy;
+                            run.baseline += dy;
                         }
+                        for rect in &mut out.rects[rects_mark..] {
+                            rect.y += dy;
+                        }
+                        last_top += dy;
+                        last_base += dy;
+                        y = below;
                     }
                 }
-                y += h;
-                // The open line is the chunk's last visual line; raised
-                // marks like footnote references sit within half a size
-                // of its top.
-                let line_runs = (runs_mark..out.runs.len())
-                    .find(|&r| out.runs[r].y >= last_top - DocY::from(0.5 * base.size))
-                    .unwrap_or(runs_mark);
-                let line_rects = (rects_mark..out.rects.len())
-                    .find(|&r| out.rects[r].y >= last_top - DocY::from(0.5 * base.size))
-                    .unwrap_or(out.rects.len());
-                line = Some(FlowLine {
-                    top: last_top,
-                    height: DocY::from(line_height),
-                    end_x,
-                    baseline: Some(last_base),
-                    row: false,
-                    marks: LineMarks {
-                        runs: line_runs,
-                        rects: line_rects,
-                        images: out.images.len(),
-                        math: out.math_glyphs.len(),
-                    },
-                });
             }
+            y += h;
+            // The open line is the chunk's last visual line; raised
+            // marks like footnote references sit within half a size
+            // of its top.
+            let line_runs = (runs_mark..out.runs.len())
+                .find(|&r| out.runs[r].y >= last_top - DocY::from(0.5 * base.size))
+                .unwrap_or(runs_mark);
+            let line_rects = (rects_mark..out.rects.len())
+                .find(|&r| out.rects[r].y >= last_top - DocY::from(0.5 * base.size))
+                .unwrap_or(out.rects.len());
+            line = Some(FlowLine {
+                top: last_top,
+                height: DocY::from(line_height),
+                end_x,
+                baseline: Some(last_base),
+                row: false,
+                marks: LineMarks {
+                    runs: line_runs,
+                    rects: line_rects,
+                    images: out.images.len(),
+                    math: out.math_glyphs.len(),
+                },
+            });
             broke = false;
             if ends_with_break {
                 hard_break(&mut line, &mut y, under, line_height, &mut broke);
