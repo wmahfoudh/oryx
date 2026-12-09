@@ -824,11 +824,15 @@ impl Pictures for PagePictures<'_> {
             blocks: vec![Block::plain(kind)],
             ..Document::default()
         };
+        // The standard measures, as the PDF export names them: the
+        // row sets the baseline, so under a line spacing of the page
+        // the ink would fall on another part of a pixel.
         let cfg = ViewConfig {
             zoom: MATH_SCALE,
             gutter: 0.0,
             column: None,
             print: true,
+            measures: crate::layout::metrics::Measures::STANDARD,
             ..self.cfg.clone()
         };
         let laid = layout(&doc, self.theme, self.fonts, self.media, &cfg, MATH_WIDTH);

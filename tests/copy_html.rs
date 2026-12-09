@@ -945,3 +945,36 @@ fn footnote_references_that_touch_are_parted_in_the_copy() {
         "{html}"
     );
 }
+
+#[test]
+fn the_picture_of_a_formula_does_not_follow_a_line_spacing() {
+    // Task 499: the copy is an export, and a reading setting does not
+    // reach it. One formula gives one picture, whatever the space
+    // between the lines of the page it is copied from.
+    use oryx::layout::metrics::Measures;
+    let theme = Theme::default_dark();
+    for (tex, display) in [
+        ("x^2 + y^2", false),
+        ("\\sum_{n=1}^{\\infty} n", false),
+        ("\\sum_{n=1}^{\\infty} n", true),
+        ("\\frac{a}{b}", false),
+    ] {
+        let mut answers = Vec::new();
+        for percent in [100, 40, 70, 200] {
+            let cfg = oryx::layout::ViewConfig {
+                measures: Measures::spaced(percent),
+                ..oryx::layout::ViewConfig::default()
+            };
+            let mut fonts = oryx::style::fonts::FontStore::new();
+            let mut media = oryx::doc::images::MediaCache::offline("tests/fixtures".into());
+            let mut pictures = page_pictures(&theme, &cfg, &mut fonts, &mut media);
+            let picture = pictures.math(tex, display).expect("a picture");
+            answers.push((percent, picture.width, picture.height, picture.bytes));
+        }
+        let (_, width, height, bytes) = &answers[0];
+        for (percent, w, h, b) in &answers[1..] {
+            assert_eq!((w, h), (width, height), "{tex:?} at {percent}%: the size");
+            assert!(b == bytes, "{tex:?} at {percent}%: the pixels");
+        }
+    }
+}
