@@ -2119,6 +2119,7 @@ mod tests {
                 prop_assert!((SIZE_MIN..=SIZE_MAX).contains(&s.code_size));
                 prop_assert!((UI_SCALE_MIN..=UI_SCALE_MAX).contains(&s.ui_scale));
                 prop_assert!((SPACING_MIN..=SPACING_MAX).contains(&s.code_text_spacing));
+                prop_assert!((SPACING_MIN..=SPACING_MAX).contains(&s.markdown_spacing));
                 match result {
                     OverlayResult::Open => prop_assert!(now.is_empty()),
                     OverlayResult::Apply(action) => {
