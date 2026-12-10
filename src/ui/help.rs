@@ -902,6 +902,11 @@ const BAR_LEGEND: &[(Icon, &str, &str)] = &[
     (Icon::Editing, "Mode:", "editing, `Ctrl+E` to read"),
     (Icon::Modified, "File:", "unsaved changes"),
     (
+        Icon::Typewriter,
+        "Typewriter mode:",
+        "on, `F9` to turn it off",
+    ),
+    (
         Icon::DirectionLtr,
         "Direction:",
         "left to right, set with `Ctrl+D`",
@@ -1682,7 +1687,7 @@ mod tests {
 
     /// A row of the legend whose state a key changes names that key,
     /// and the key is one of the shortcut table: the pane that has the
-    /// keys, the mode and the direction.
+    /// keys, the mode, typewriter mode and the direction.
     #[test]
     fn the_legend_names_the_key_that_changes_each_state() {
         let legend = bar_legend();
@@ -1692,6 +1697,7 @@ mod tests {
             (Icon::PaneAlone, "Ctrl+Shift+B"),
             (Icon::Reading, "Ctrl+E"),
             (Icon::Editing, "Ctrl+E"),
+            (Icon::Typewriter, "F9"),
             (Icon::DirectionLtr, "Ctrl+D"),
             (Icon::DirectionRtl, "Ctrl+D"),
         ] {

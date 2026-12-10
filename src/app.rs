@@ -2370,6 +2370,7 @@ impl App {
             modified,
             path: "",
             size: shown_size(self.disk_seen, self.file_deleted, self.on_note()),
+            typewriter: self.config.typewriter_mode,
             direction,
             zoom: (percent != 100).then_some(percent),
             caret: self.caret_place(),

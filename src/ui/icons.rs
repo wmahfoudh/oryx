@@ -23,6 +23,8 @@ pub enum Icon {
     Reading,
     Editing,
     Modified,
+    /// Typewriter mode is on: a round key with a T.
+    Typewriter,
     DirectionLtr,
     DirectionRtl,
     /// Oryx works in the background: a filled diamond.
@@ -30,13 +32,14 @@ pub enum Icon {
 }
 
 impl Icon {
-    pub const ALL: [Icon; 9] = [
+    pub const ALL: [Icon; 10] = [
         Icon::PaneSidebar,
         Icon::PaneDocument,
         Icon::PaneAlone,
         Icon::Reading,
         Icon::Editing,
         Icon::Modified,
+        Icon::Typewriter,
         Icon::DirectionLtr,
         Icon::DirectionRtl,
         Icon::Busy,
@@ -51,6 +54,7 @@ impl Icon {
             Icon::Reading => "reading",
             Icon::Editing => "editing",
             Icon::Modified => "modified",
+            Icon::Typewriter => "typewriter",
             Icon::DirectionLtr => "direction-ltr",
             Icon::DirectionRtl => "direction-rtl",
             Icon::Busy => "busy",
@@ -65,6 +69,7 @@ impl Icon {
             Icon::Reading => include_str!("../../assets/icons/reading.svg"),
             Icon::Editing => include_str!("../../assets/icons/editing.svg"),
             Icon::Modified => include_str!("../../assets/icons/modified.svg"),
+            Icon::Typewriter => include_str!("../../assets/icons/typewriter.svg"),
             Icon::DirectionLtr => include_str!("../../assets/icons/direction-ltr.svg"),
             Icon::DirectionRtl => include_str!("../../assets/icons/direction-rtl.svg"),
             Icon::Busy => include_str!("../../assets/icons/busy.svg"),
@@ -83,7 +88,7 @@ pub struct Mask {
 
 /// The masks rendered so far, by icon and by side in pixels. A display
 /// scale or an interface scale that changes asks for another side, and
-/// the older masks stay: nine icons a few hundred bytes each.
+/// the older masks stay: a mask is a few hundred bytes.
 #[derive(Default)]
 pub struct Icons {
     masks: HashMap<(Icon, u32), Option<Mask>>,
