@@ -28,14 +28,16 @@
 
 #### Settings
 
-- The settings dialog (`Ctrl+,`) now has two tabs, General and Text. `Tab` goes to the next tab and `Shift+Tab` to the previous one. Before, it was one list of ten rows.
+- The settings dialog (`Ctrl+,`) now has three tabs, General, Text and PDF. `Tab` goes to the next tab and `Shift+Tab` to the previous one. Before, it was one list of ten rows.
+- The export settings are now the PDF tab of the settings dialog: theme, fonts, sizes, page size, orientation and page numbers. `Ctrl+P` exports with them. Before, they were in a separate dialog, opened with `Ctrl+Shift+P`. That key now exports, as `Ctrl+P` does.
+- The PDF now has its own `Justify` setting in the PDF tab, for markdown files and books. It is on by default. Before, the PDF followed `Ctrl+J`, and a markdown file was not justified in the PDF unless you had justified it on the screen.
 - A line under the rows now says what the selected row applies to. For `Body size` it says "markdown pages, books and text files". Before, nothing said that the body size does not apply to a code file.
 - You can now choose the most characters on a line, with `Text width` in the Text tab: `max`, or a number from 40 up. The text is then a centered column, in text files and in markdown files while you edit them. Before, a line was as wide as the page.
 - You can now choose the vertical space between the lines, with `Markdown spacing` and `Plain text spacing` in the Text tab: from 40% to 200% of the standard space, in steps of 10%. The size of the text does not change. Before, the space between the lines was fixed.
 - `Markdown spacing` applies to markdown pages while you read them, to books and to the help page, with the space between paragraphs, between list items and in the rows of a table. `Plain text spacing` applies to code files, to text files, and to markdown files while you edit them.
-- The PDF export has a separate setting, `Line spacing`, in the export settings (`Ctrl+Shift+P`), with the same values. It does not follow the two settings of the Text tab. Before, the space between the lines of a PDF was fixed.
+- The PDF export has a separate setting, `Line spacing`, in the PDF tab, with the same values. It does not follow the two settings of the Text tab. Before, the space between the lines of a PDF was fixed.
 - You can now copy with a right click. Turn on `Copy on right click` in the General tab: a right click anywhere on the page then copies the selection, as `Ctrl+C` does, and a notice says `Copied`. It is off by default. Before, the right button did nothing.
-- You can choose how the front matter of a markdown file is shown, with `Front matter` in the Text tab: `table`, `text` or `hidden`. The PDF export has a separate `Front matter` setting, in the export settings (`Ctrl+Shift+P`).
+- You can choose how the front matter of a markdown file is shown, with `Front matter` in the Text tab: `table`, `text` or `hidden`. The PDF export has a separate `Front matter` setting, in the PDF tab.
 
 #### Display
 
