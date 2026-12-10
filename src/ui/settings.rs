@@ -897,6 +897,13 @@ impl Settings {
             list_top: py + HEADER_H + PAD / 2.0,
             list_h: panel_h - HEADER_H - FOOTER_H - PAD,
         };
+        // A list opened on a name of its last screen asks for a scroll
+        // past its end. The scroll is held here, once the list has its
+        // height: the frame, a click and the wheel then read one value.
+        let most = self.max_list_scroll();
+        if let Some(pick) = self.pick.as_mut() {
+            pick.scroll = pick.scroll.clamp(0.0, most);
+        }
     }
 }
 
@@ -923,7 +930,7 @@ impl Overlay for Settings {
 
         match &self.pick {
             Some(pick) => {
-                let scroll = pick.scroll.clamp(0.0, self.max_list_scroll());
+                let scroll = pick.scroll;
                 let first = (scroll / LIST_ROW_H).floor() as usize;
                 let offset = -(scroll - first as f32 * LIST_ROW_H);
                 let list_bottom = list_top + list_h;
@@ -2146,6 +2153,68 @@ mod tests {
             OverlayResult::Open
         ));
         assert!(none.pick.is_none(), "a list with no theme does not open");
+    }
+
+    /// A list is painted, clicked and scrolled from one scroll. A list
+    /// opened on a name of its last screen asks for a scroll past its
+    /// end: a click then chooses the name painted under it, and the
+    /// first notch of the wheel moves the list by a row.
+    #[test]
+    fn a_click_in_a_list_chooses_the_name_painted_under_it() {
+        let names: Vec<String> = (0..60).map(|i| format!("Name {i:02}")).collect();
+        // The first name the frame paints.
+        let top = |s: &Settings| {
+            let pick = s.pick.as_ref().expect("the list is open");
+            let scroll = pick.scroll.clamp(0.0, s.max_list_scroll());
+            ((scroll / LIST_ROW_H).floor() as usize, scroll)
+        };
+        // The list of a row, open on the name at `held`, after a frame.
+        let open = |row: Row, held: usize| {
+            let name = names[held].clone();
+            let mut s = Settings::new(
+                names.clone(),
+                Values {
+                    body_family: name.clone(),
+                    pdf: Some(ExportSettings {
+                        theme: name.clone(),
+                        code_family: name.clone(),
+                        ..table()
+                    }),
+                    ..values()
+                },
+            );
+            s.themes = Some(names.iter().map(|name| (name.clone(), None)).collect());
+            select(&mut s, row);
+            press(&mut s, NamedKey::Enter);
+            assert_eq!(s.pick.as_ref().map(|pick| pick.selected), Some(held));
+            seated(&mut s);
+            s
+        };
+        for row in [Row::BodyFont, Row::PdfCodeFont, Row::PdfTheme] {
+            for held in [0, 30, 59] {
+                // A click on the third name the frame paints.
+                let mut s = open(row, held);
+                let (first, scroll) = top(&s);
+                let offset = first as f32 * LIST_ROW_H - scroll;
+                let y = s.geometry.list_top + offset + 2.5 * LIST_ROW_H;
+                s.click(s.geometry.panel.0 + 100.0, y);
+                assert!(s.pick.is_none(), "{row:?} on {held}: the click chooses");
+                assert_eq!(
+                    s.listed(row).as_deref(),
+                    Some(names[first + 2].as_str()),
+                    "{row:?} on {held}: the click"
+                );
+                // A notch of the wheel.
+                let mut s = open(row, held);
+                s.scroll(-1.0);
+                seated(&mut s);
+                assert_eq!(
+                    top(&s).0,
+                    first.saturating_sub(1),
+                    "{row:?} on {held}: a notch of the wheel"
+                );
+            }
+        }
     }
 
     /// The PDF tab and its three lists are painted: each theme of the
