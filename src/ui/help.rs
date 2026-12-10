@@ -732,7 +732,12 @@ pub const TIPS: &[Tip] = &[
     Tip {
         kind: TipKind::Tip,
         area: Area::Markdown,
-        text: r#"A YAML block between two `---` lines at the top of a file shows as a small metadata panel above the document."#,
+        text: r#"A YAML block between two `---` lines at the top of a file is its front matter. It shows as a table of its keys and values above the document."#,
+    },
+    Tip {
+        kind: TipKind::Tip,
+        area: Area::Markdown,
+        text: r#"You can show the front matter of a markdown file as a table, as text, or hide it: `Front matter` in the settings (`Ctrl+,`)."#,
     },
     Tip {
         kind: TipKind::Tip,
