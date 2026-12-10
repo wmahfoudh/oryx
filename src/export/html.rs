@@ -16,6 +16,7 @@ use std::ops::Range;
 
 use base64::Engine;
 
+use crate::doc::frontmatter::web_address;
 use crate::doc::images::MediaCache;
 use crate::doc::model::{
     AlertKind, Block, BlockKind, ColumnAlign, Document, Marker, Span, SpanScript,
@@ -386,10 +387,20 @@ impl Writer<'_> {
                     if !(row.key.line..=last).any(|line| cut.keeps(line as usize)) {
                         continue;
                     }
+                    // A value that is a web address is a link, as on
+                    // the page.
                     let value: Vec<String> = row
                         .value
                         .iter()
-                        .map(|piece| escape(matter.text(source, piece)))
+                        .map(|piece| {
+                            let text = matter.text(source, piece);
+                            let shown = escape(text);
+                            if !row.stacked() && web_address(text) {
+                                format!("<a href=\"{shown}\">{shown}</a>")
+                            } else {
+                                shown
+                            }
+                        })
                         .collect();
                     let value = value.join(if row.stacked() { "<br>" } else { ", " });
                     // A nested key is set in under its key.

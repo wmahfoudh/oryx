@@ -488,6 +488,40 @@ fn a_frontmatter_with_a_list_and_nested_keys_is_copied_whole() {
     assert_eq!(html.texts("pre"), ["- a\n- b"]);
 }
 
+/// A value of the table that is a web address is a link in the copy,
+/// as it is on the page: a plain value and an item of a list. A line
+/// of a text under `|` is none.
+#[test]
+fn a_web_address_of_a_frontmatter_is_a_link_in_the_copy() {
+    let html = html_of_markdown(
+        "---\nsite: https://example.org/a?b=1&c=2\nsee:\n  - https://example.org/x\n  - a note\ntext: |\n  https://example.org/line\n---\n\nBody.\n",
+    );
+    let links: Vec<(String, String)> = html
+        .elements("a")
+        .iter()
+        .map(|a| (text_of(a), attr(a, "href").unwrap_or_default()))
+        .collect();
+    let link = |address: &str| (address.to_string(), address.to_string());
+    assert_eq!(
+        links,
+        [
+            link("https://example.org/a?b=1&c=2"),
+            link("https://example.org/x"),
+        ]
+    );
+    assert_eq!(
+        html.texts("td"),
+        [
+            "site",
+            "https://example.org/a?b=1&c=2",
+            "see",
+            "https://example.org/x, a note",
+            "text",
+            "https://example.org/line",
+        ]
+    );
+}
+
 struct OnePixel;
 
 impl Pictures for OnePixel {
