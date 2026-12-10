@@ -13,6 +13,8 @@
 
 - A key in the editor now costs 8 to 14 ms of work at the pace of fast typing. Before, it cost 28 to 37 ms. Oryx now paints only the line you typed in, where it painted five screens.
 - With the sidebar open, a key now costs 0.2 to 0.4 ms more than with it closed. Before, it cost 1.9 ms more.
+- You can now write in typewriter mode. Press `F9` in the editor, or turn on `Typewriter mode` in the General tab of the settings: the line you write stays in the middle of the window, and the text scrolls. At the end of a file the last line is in the middle too, with an empty space under it. Before, the line you wrote at the end of a file was at the bottom of the window.
+- In typewriter mode the mouse does not move the page. You can click, select and scroll with the wheel, and the next key brings the line back to the middle. A key costs the same with the mode on, in an 8 MB file too.
 
 #### Search
 
