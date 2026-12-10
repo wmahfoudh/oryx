@@ -35,11 +35,14 @@
 - `Markdown spacing` applies to markdown pages while you read them, to books and to the help page, with the space between paragraphs, between list items and in the rows of a table. `Plain text spacing` applies to code files, to text files, and to markdown files while you edit them.
 - The PDF export has a separate setting, `Line spacing`, in the export settings (`Ctrl+Shift+P`), with the same values. It does not follow the two settings of the Text tab. Before, the space between the lines of a PDF was fixed.
 - You can now copy with a right click. Turn on `Copy on right click` in the General tab: a right click anywhere on the page then copies the selection, as `Ctrl+C` does, and a notice says `Copied`. It is off by default. Before, the right button did nothing.
+- You can choose how the front matter of a markdown file is shown, with `Front matter` in the Text tab: `table`, `text` or `hidden`. The PDF export has a separate `Front matter` setting, in the export settings (`Ctrl+Shift+P`).
 
 #### Display
 
 - The text of a quote or of an alert now has room above its first line and under its last one, on the page and in the PDF. Before, it was close to the edges of its panel.
 - The page now has a small margin at the top and at the bottom of the window. Before, the first or the last line of text could look cut by the edge of the window or by the status bar. A comic has no margin.
+- The front matter at the top of a markdown file is now shown as a table: a row per key, with the key at the left and its value at the right. A list is on one line, a nested key is under its key, and a value that is a web address is a link. Before, it was a panel of faint lines.
+- You can now select the text of the front matter to the character, and the search highlights a match on its own letters. Before, a selection or a match took the whole line.
 
 ### Fixes
 
@@ -66,6 +69,7 @@
 - When you zoom, resize the window, show or hide the sidebar, or turn the justification on or off far down a big page, the page now stays at the same place. Before, it showed another place for a moment, more than a second at the end of an 8 MB page.
 - The text after a small picture in a line, such as an icon or a badge, now goes on after the picture, and the rest starts under it. Before, the whole text went to the next line when it was too long, and the picture stayed alone at the end of its line.
 - Two line breaks in a row now leave an empty line in a paragraph that has an inline formula. Before, the empty line could be missing.
+- A list written on several lines in the front matter is now shown with its items, and a nested key under its key. Before, a line with no colon was dropped.
 
 #### Line numbers
 
