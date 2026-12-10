@@ -359,7 +359,7 @@ impl Place {
         let floor = if editing || away { 0.0 } else { DocY::MIN };
         Place {
             offset,
-            below: below.min(DocY::from((view_h - row_h).max(0.0))).max(floor),
+            below: below.min(caret::bottom_row(view_h, row_h)).max(floor),
             line: false,
         }
     }
@@ -629,7 +629,7 @@ impl Kept {
 /// The height a kept caret row comes back at: where it stood, moved up
 /// when its rows grew taller and the bottom edge would cut it.
 pub(super) fn kept_caret_height(below: DocY, view_h: f32, row_h: f32) -> DocY {
-    below.min(DocY::from((view_h - row_h).max(0.0))).max(0.0)
+    below.min(caret::bottom_row(view_h, row_h)).max(0.0)
 }
 
 /// What a preview shows: the landing that waits, as `View::land`
@@ -842,7 +842,7 @@ pub(super) fn caret_line_edge(row_y: DocY, row_h: f32, scroll_y: DocY, view_h: f
     if row_y < scroll_y {
         0.0
     } else {
-        DocY::from((view_h - row_h).max(0.0))
+        caret::bottom_row(view_h, row_h)
     }
 }
 
@@ -5825,6 +5825,143 @@ mod tests {
         // reading, the scroll is.
         let scroll = (!editing).then_some(bench.view.scroll_y);
         Ok((scroll, bench.caret.map(|caret| caret.offset), gap))
+    }
+
+    /// The case the deep run of `fuzz_view_wait` failed on (Task 511).
+    /// A letter typed with the caret under the view seats the caret's
+    /// line at the bottom edge and owes the snap, and a new width in
+    /// the next frame drops the snap: the seat alone must leave the row
+    /// whole in the view. The rows are 26.4 px, a height with a
+    /// fraction.
+    #[test]
+    fn a_new_width_right_after_a_letter_typed_out_of_view_shows_the_caret_s_row() {
+        let acts = [
+            Act::Spacing(0),
+            Act::GoTo(318),
+            Act::Thumb(0),
+            Act::Letter,
+            Act::Width(true),
+        ];
+        check(&acts, true, 400).expect("the caret's row is in the view at rest");
+    }
+
+    /// A caret on the last whole row of the view keeps its row across
+    /// a zoom step, whatever the height of a row: 33 px, and 39.6, 30.8
+    /// and 31.9, heights with a fraction, where the edge counted in
+    /// `f32` was a hair off and the row read as cut (Task 511).
+    #[test]
+    fn a_caret_on_the_last_row_stays_in_view_across_a_zoom_step() {
+        for (zoom, next, percent) in [
+            (1.0f32, 1.1f32, 100u32),
+            (1.2, 1.3, 100),
+            (1.0, 1.1, 80),
+            (1.0, 1.1, 90),
+        ] {
+            let mut bench = Bench::new(numbered(LINES), true, usize::MAX);
+            bench.cfg.zoom = zoom;
+            bench.cfg.measures = metrics::Measures::spaced(percent);
+            bench.asked = bench.cfg.measures;
+            bench.settle(REST);
+            bench.go_to(100);
+            bench.settle(REST);
+            // Down until the view has followed the caret twice and the
+            // caret is on a line of one row.
+            let mut followed = 0;
+            for _ in 0..60 {
+                let before = bench.view.scroll_y;
+                bench.key(Motion::Down);
+                bench.frame();
+                if bench.view.scroll_y != before {
+                    followed += 1;
+                    if followed >= 2 && !bench.caret_line_wraps() {
+                        break;
+                    }
+                }
+            }
+            bench.settle(REST);
+            let scroll = bench.view.scroll_y;
+            let lay = bench.lay.as_ref().expect("a layout");
+            let row = bench
+                .caret
+                .and_then(|caret| caret.geometry(lay, &bench.doc, &mut bench.fonts))
+                .expect("the caret's row");
+            assert_eq!(
+                row.y + DocY::from(row.h),
+                scroll + DocY::from(bench.view_h),
+                "zoom {zoom}, spacing {percent}: the caret is on the last row of the view"
+            );
+            bench.zoom(next);
+            assert!(
+                matches!(bench.view.kept_view, Some(Kept::Caret(_))),
+                "zoom {zoom}, spacing {percent}: the step keeps {:?}",
+                bench.view.kept_view
+            );
+            bench.settle(REST);
+            bench
+                .caret_row_shown(true)
+                .unwrap_or_else(|what| panic!("zoom {zoom}, spacing {percent}: {what}"));
+        }
+    }
+
+    /// A row that a rule puts at the bottom edge of the view is whole
+    /// in it, and a row that the caret's snap put there is in view for
+    /// what a new pass keeps and for the history: each counts the edge
+    /// as `caret::snap` does (`caret::bottom_row`). The heights are
+    /// those of three sizes at each zoom and each spacing, in views of
+    /// whole pixels at three scales, 317 rows and 6,900,000 rows down a
+    /// file (Task 511).
+    #[test]
+    fn a_row_at_the_bottom_edge_is_whole_in_the_view_at_each_height() {
+        use super::{caret_line_edge, caret_line_in_view, filed_height, kept_caret_height};
+        for size in [15.0f32, 17.0, 22.0] {
+            for tenth in 5u16..=30 {
+                for percent in (40u32..=200).step_by(10) {
+                    let zoomed = size * f32::from(tenth) / 10.0;
+                    let row_h = metrics::Measures::spaced(percent).row(zoomed);
+                    for pixels in (200u16..=1400).step_by(7) {
+                        for scale in [1.0f32, 1.05, 1.25] {
+                            let view_h = f32::from(pixels) * scale;
+                            for rows in [317.0, 6_900_000.0] {
+                                let y: DocY = 44.0 + rows * DocY::from(row_h);
+                                let whole = |below: DocY| {
+                                    caret_line_in_view(y, row_h, caret::seated(y, below), view_h)
+                                };
+                                let said = format!("a row of {row_h} at {y} in a view of {view_h}");
+                                assert!(
+                                    whole(caret_line_edge(y, row_h, 0.0, view_h)),
+                                    "the seat of a far caret's line, {said}"
+                                );
+                                assert!(
+                                    whole(kept_caret_height(DocY::from(view_h), view_h, row_h)),
+                                    "a kept caret row, {said}"
+                                );
+                                let cut = DocY::from(view_h) - 1.0;
+                                assert!(
+                                    whole(
+                                        Place::returned(0, cut, false, view_h, row_h, true).below
+                                    ),
+                                    "a step of the history, {said}"
+                                );
+                                let snapped = caret::snap(
+                                    0.0,
+                                    view_h,
+                                    caret::CaretBox {
+                                        x: 0.0,
+                                        y,
+                                        h: row_h,
+                                    },
+                                );
+                                assert_eq!(
+                                    filed_height(y, row_h, snapped, view_h),
+                                    (y - snapped, false),
+                                    "a row the snap put at the bottom, {said}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// The rules of the waiting view against a file measured a few

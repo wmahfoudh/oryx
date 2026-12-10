@@ -783,7 +783,17 @@ fn rowless(lay: &LayoutDoc, doc: &Document, offset: usize, view_h: f32) -> Optio
 /// reader scrolled away from answers with the nearest edge, so it
 /// comes back whole inside the view.
 pub fn held(row_y: DocY, row_h: f32, scroll_y: DocY, view_h: f32) -> DocY {
-    (row_y - scroll_y).clamp(0.0, DocY::from((view_h - row_h).max(0.0)))
+    (row_y - scroll_y).clamp(0.0, bottom_row(view_h, row_h))
+}
+
+/// How far under the top of a view a row is when its bottom is at the
+/// view's bottom. Zero in a view shorter than the row. Counted in
+/// `DocY`, as `snap` counts: subtracted in `f32`, the answer is a hair
+/// off for a row height with a fraction, and a row that `snap` put at
+/// the bottom reads as cut, or a row seated there ends a hair under
+/// the view.
+pub fn bottom_row(view_h: f32, row_h: f32) -> DocY {
+    (DocY::from(view_h) - DocY::from(row_h)).max(0.0)
 }
 
 /// The scroll that stands a line `below` the top of the view.
@@ -3399,6 +3409,38 @@ mod tests {
             0.0,
             "a view shorter than a row"
         );
+    }
+
+    /// A row that `snap` brings up to the bottom of the view is held
+    /// where it is, whatever its height: both count the edge in `DocY`.
+    /// Counted in `f32`, the edge was a hair lower for some heights
+    /// with a fraction, and such a row read as cut (Task 511).
+    #[test]
+    fn a_row_that_snap_brings_to_the_bottom_is_held_where_it_is() {
+        for size in [15.0f32, 17.0, 22.0] {
+            for tenth in 5u16..=30 {
+                for percent in (40u32..=200).step_by(10) {
+                    let zoomed = size * f32::from(tenth) / 10.0;
+                    let row_h = metrics::Measures::spaced(percent).row(zoomed);
+                    for pixels in (200u16..=1400).step_by(7) {
+                        let view_h = f32::from(pixels);
+                        let y: DocY = 44.0 + 317.0 * DocY::from(row_h);
+                        let row = CaretBox {
+                            x: 0.0,
+                            y,
+                            h: row_h,
+                        };
+                        let scroll = snap(0.0, view_h, row);
+                        assert_eq!(
+                            held(y, row_h, scroll, view_h),
+                            y - scroll,
+                            "a row of {row_h} in a view of {view_h}"
+                        );
+                        assert_eq!(y - scroll, bottom_row(view_h, row_h));
+                    }
+                }
+            }
+        }
     }
 
     #[test]
