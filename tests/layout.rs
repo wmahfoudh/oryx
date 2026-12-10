@@ -15,6 +15,7 @@ use oryx::style::fonts::{FontStore, ARABIC_FAMILY, BODY_FAMILY, CODE_FAMILY, HEB
 use oryx::style::highlight::{self, Arrival};
 use oryx::style::theme::Theme;
 use oryx::ui::settings;
+use oryx::ui::{search, selection};
 
 fn fonts() -> FontStore {
     FontStore::new()
@@ -2924,6 +2925,85 @@ fn the_hidden_look_takes_the_first_front_matter_out_and_no_other() {
         find_text(&bare, &bare_doc, "Body").y
     );
     assert_eq!(hidden.height, bare.height);
+}
+
+/// The parser takes as a front matter a file that opens with `---`
+/// directly over a line of text and has a line `---` further down.
+/// Such a block is no list of keys: it stays on the page under the
+/// hidden look, so that no text of a page goes out of view.
+#[test]
+fn the_hidden_look_leaves_a_first_block_that_is_no_list_of_keys() {
+    let source = "---\nNotes from the meeting.\n\n---\n\nMore text.\n";
+    let (doc, shown) = lay_front(source, 800.0, FrontMatterLook::Table);
+    let BlockKind::Frontmatter(matter) = &doc.blocks[0].kind else {
+        panic!("the parser takes the block: {:?}", doc.blocks[0].kind)
+    };
+    assert!(matter.leading && matter.rows().is_none());
+    let (_, hidden) = lay_front(source, 800.0, FrontMatterLook::Hidden);
+    let lines = |l: &LayoutDoc| -> Vec<String> {
+        l.runs
+            .iter()
+            .filter(|run| run.block == 0)
+            .map(|run| l.run_text(&doc, run).to_string())
+            .collect()
+    };
+    assert_eq!(lines(&hidden), ["Notes from the meeting."]);
+    assert_eq!(lines(&hidden), lines(&shown));
+    assert_eq!(hidden.height, shown.height);
+}
+
+/// A query typed in the search bar starts from the view: the first
+/// match at the top of the view or under it, among the matches the
+/// page shows. A match in the front matter that the hidden look took
+/// out of the page, or inside a closed details group, has no place.
+#[test]
+fn a_query_starts_from_the_view_past_the_matches_the_page_does_not_show() {
+    let paragraphs: String = (1..=40)
+        .map(|n| format!("Paragraph {n} names the oryx.\n\n"))
+        .collect();
+    let source = format!("---\ntitle: The oryx\n---\n\n{paragraphs}");
+    let (doc, l) = lay_front(&source, 800.0, FrontMatterLook::Hidden);
+    let matches = search::matches(&doc, "oryx");
+    assert_eq!(matches.len(), 41);
+    assert_eq!(matches[0].ordered().0.block, 0, "a match in the block");
+    let tops = selection::match_tops(&l, &doc, &matches);
+    assert_eq!(
+        search::first_from_view(&l, &doc, &matches, tops[20] - 1.0),
+        Some(20)
+    );
+    // Under the last match the search goes around to the first match
+    // the page shows.
+    assert_eq!(
+        search::first_from_view(&l, &doc, &matches, l.height),
+        Some(1)
+    );
+    // With the table, the match of the title is the first of the page.
+    let (doc, l) = lay_front(&source, 800.0, FrontMatterLook::Table);
+    assert_eq!(search::first_from_view(&l, &doc, &matches, 0.0), Some(0));
+    assert_eq!(
+        search::first_from_view(&l, &doc, &matches, l.height),
+        Some(0)
+    );
+
+    let source = format!(
+        "<details>\n<summary>Notes</summary>\n\nA folded oryx.\n\n</details>\n\n{paragraphs}"
+    );
+    let (doc, l) = lay2(&source, 800.0);
+    let matches = search::matches(&doc, "oryx");
+    assert_eq!(matches.len(), 41);
+    assert!(
+        !doc.block_visible(matches[0].ordered().0.block),
+        "the group is closed"
+    );
+    let tops = selection::match_tops(&l, &doc, &matches);
+    assert_eq!(
+        search::first_from_view(&l, &doc, &matches, tops[20] - 1.0),
+        Some(20)
+    );
+    assert_eq!(
+        search::first_from_view(&l, &doc, &matches, l.height),
+        Some(1)
+    );
 }
 
 #[test]

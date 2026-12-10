@@ -8,12 +8,12 @@ use std::ops::Range;
 use crate::doc::model::{space_separator, BlockKind, CodeBody, Document};
 use crate::edit::caret::word_char;
 use crate::input::method::Shown;
-use crate::layout::DocY;
+use crate::layout::{DocY, LayoutDoc};
 use crate::paint::painter::Painter;
 use crate::style::fonts::CODE_FAMILY;
 use crate::style::theme::{Rgba, Theme};
 use crate::ui::compose;
-use crate::ui::selection::{block_pieces, ModelPos, Piece, Selection};
+use crate::ui::selection::{self, block_pieces, ModelPos, Piece, Selection};
 use crate::ui::textfield::TextField;
 
 /// A character no query can contain, planted between blocks so a match
@@ -937,6 +937,39 @@ fn sole_code_lines<'a>(doc: &'a Document, needle: &str) -> Option<&'a CodeBody> 
 /// the source view of the editor.
 pub fn sole_code_block(doc: &Document) -> bool {
     sole_code_lines(doc, "").is_some()
+}
+
+/// The match a query typed in the search bar starts from: the first
+/// whose top is at `y`, the top of the view, or under it, and the
+/// first match of the page when none is. In a file that is one code
+/// block the tops never decrease down the matches, so a binary search
+/// finds it; a page's matches (two cells of a table row) need each
+/// top. A match with no top is under what the pass has placed, unless
+/// the page does not show its block (`LayoutDoc::shows`): a match
+/// inside a closed details group, or in the front matter the hidden
+/// look took out, is passed over. None when the page shows no match.
+pub fn first_from_view(
+    lay: &LayoutDoc,
+    doc: &Document,
+    matches: &[Selection],
+    y: DocY,
+) -> Option<usize> {
+    if sole_code_block(doc) {
+        let found = selection::first_match_from(lay, doc, matches, y);
+        debug_assert_eq!(
+            found,
+            selection::match_tops(lay, doc, matches)
+                .iter()
+                .position(|top| *top >= y)
+        );
+        return found.or((!matches.is_empty()).then_some(0));
+    }
+    let tops = selection::match_tops(lay, doc, matches);
+    let shown =
+        |index: usize| tops[index] != DocY::MAX || lay.shows(doc, matches[index].ordered().0.block);
+    (0..matches.len())
+        .find(|&index| tops[index] >= y && shown(index))
+        .or_else(|| (0..matches.len()).find(|&index| shown(index)))
 }
 
 /// The matches `find` reports in each of the line parts `within` of a

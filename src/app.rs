@@ -6754,26 +6754,6 @@ impl App {
             state.current = index;
         } else {
             let document = &self.document;
-            // The first match at the view's top or below it. In a file
-            // that is one code block the tops never decrease down the
-            // matches, so a binary search finds it; a page's matches
-            // (two cells of a table row) need each top.
-            let below = |matches: &[Selection]| {
-                if search::sole_code_block(document) {
-                    let found = selection::first_match_from(lay, document, matches, scroll);
-                    debug_assert_eq!(
-                        found,
-                        selection::match_tops(lay, document, matches)
-                            .iter()
-                            .position(|top| *top >= scroll)
-                    );
-                    found
-                } else {
-                    selection::match_tops(lay, document, matches)
-                        .iter()
-                        .position(|top| *top >= scroll)
-                }
-            };
             state.current = match seek {
                 Some(offset) => state
                     .matches
@@ -6783,7 +6763,7 @@ impl App {
                             .is_some_and(|at| at >= offset)
                     })
                     .unwrap_or(0),
-                None => below(&state.matches).unwrap_or(0),
+                None => search::first_from_view(lay, document, &state.matches, scroll).unwrap_or(0),
             };
             // A query the reader typed is a movement of theirs, as a
             // step of the search is (`View::show_match`).
@@ -9590,12 +9570,16 @@ impl App {
                 self.config.front_matter = look;
                 self.view_dirty = true;
                 if look != self.cfg.front_matter {
-                    // The panel changes height or leaves the page.
+                    // On a page with a front matter the panel changes
+                    // height or leaves the page. Any other document
+                    // looks the same and keeps its layout.
                     let (view, page) = self.page();
-                    view.keep_across_front_matter(&page);
+                    let changes = view.keep_across_front_matter(&page);
                     self.cfg.front_matter = look;
-                    self.layout = None;
-                    self.band = None;
+                    if changes {
+                        self.layout = None;
+                        self.band = None;
+                    }
                 }
             }
             OverlayResult::Apply(Action::SetCodeTextSpacing(percent)) => {

@@ -115,6 +115,16 @@ impl FrontMatter {
         self.rows.as_deref()
     }
 
+    /// Whether the hidden look takes the block out of the page: the
+    /// first block of its file, when it reads as a list of keys. A
+    /// block that does not is shown as its lines under each look, so
+    /// that no text of a page goes out of view: the parser takes as a
+    /// front matter a file that opens with `---` directly over a line
+    /// of text and has a line `---` further down.
+    pub fn hides(&self) -> bool {
+        self.leading && self.rows.is_some()
+    }
+
     /// The text of a piece.
     pub fn text<'a>(&self, source: &'a str, piece: &Piece) -> &'a str {
         let line = self.line(source, piece.line as usize);

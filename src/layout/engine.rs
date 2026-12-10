@@ -1645,6 +1645,14 @@ impl LayoutDoc {
         })
     }
 
+    /// Whether the page shows `block`, placed yet or not. A block
+    /// inside a closed details group, and the front matter the hidden
+    /// look took out, are not in the order and get no place.
+    pub fn shows(&self, doc: &Document, block: usize) -> bool {
+        block < doc.blocks.len()
+            && in_order(doc, block, self.front_matter == FrontMatterLook::Hidden)
+    }
+
     /// `approx_top` for a place inside a line: in a code line longer
     /// than `LONG_LINE`, the top of the piece holding byte `byte` of
     /// the line. The line's top for any other line, the block's for a
@@ -2539,7 +2547,7 @@ pub fn layout_begin(
     // pass, so visibility is fixed for its lifetime.
     let hides_front = cfg.front_matter == FrontMatterLook::Hidden;
     let (body_order, mut note_order): (Vec<usize>, Vec<usize>) = (0..doc.blocks.len())
-        .filter(|&i| doc.block_visible(i) && !(hides_front && leading_front(&doc.blocks[i])))
+        .filter(|&i| in_order(doc, i, hides_front))
         .partition(|&i| !matches!(doc.blocks[i].kind, BlockKind::FootnoteDef { .. }));
     note_order.sort_by_key(|&i| footnote_number(&doc.blocks[i]));
     let notes_start = body_order.len();
@@ -2586,11 +2594,18 @@ pub fn layout_begin(
     (out, pass)
 }
 
-/// Whether a block is the front matter that opens its file, the one
-/// the "hidden" look takes out of the page. A block between two fences
-/// further down stays, so that no text of a page goes out of view.
+/// Whether a block is the front matter the "hidden" look takes out of
+/// the page (`FrontMatter::hides`). A block between two fences further
+/// down stays, and a first block that is no list of keys too.
 fn leading_front(block: &Block) -> bool {
-    matches!(&block.kind, BlockKind::Frontmatter(matter) if matter.leading)
+    matches!(&block.kind, BlockKind::Frontmatter(matter) if matter.hides())
+}
+
+/// Whether the page shows block `index`: each details group around it
+/// is open, and it is not the front matter the hidden look takes out.
+/// The order of a pass holds these blocks and no other.
+fn in_order(doc: &Document, index: usize, hides_front: bool) -> bool {
+    doc.block_visible(index) && !(hides_front && leading_front(&doc.blocks[index]))
 }
 
 /// Extends a pass over a document that grew by appending blocks, the
@@ -2609,7 +2624,7 @@ pub fn layout_extend(doc: &Document, pass: &mut LayoutPass) -> bool {
     }
     let hides_front = pass.hides_front;
     let (body, mut notes): (Vec<usize>, Vec<usize>) = (covered..doc.blocks.len())
-        .filter(|&i| doc.block_visible(i) && !(hides_front && leading_front(&doc.blocks[i])))
+        .filter(|&i| in_order(doc, i, hides_front))
         .partition(|&i| !matches!(doc.blocks[i].kind, BlockKind::FootnoteDef { .. }));
     notes.sort_by_key(|&i| footnote_number(&doc.blocks[i]));
     // A pass that placed its last block in a quote closed the panel

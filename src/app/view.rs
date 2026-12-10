@@ -54,6 +54,18 @@ impl Page<'_> {
         self.lay.map(|l| l.height).unwrap_or(0.0)
     }
 
+    /// Whether a look of the front matter can change the page: one of
+    /// its blocks is a front matter, or the rest of its text has not
+    /// arrived yet.
+    pub(super) fn has_front_matter(&self) -> bool {
+        self.parse_pending
+            || self
+                .doc
+                .blocks
+                .iter()
+                .any(|block| matches!(block.kind, BlockKind::Frontmatter(_)))
+    }
+
     pub(super) fn row_h(&self) -> f32 {
         row_height(self.doc, self.cfg)
     }
@@ -1637,29 +1649,37 @@ impl View {
         self.keep_view_with(page, page.row_h());
     }
 
-    /// What the view keeps across a new look of the front matter, the
-    /// panel that opens a page: the panel gets taller or shorter, or
-    /// leaves the page. A view whose top is in that panel, or above
-    /// the first block of the page, goes to the top of the page, where
-    /// the panel is or comes back. Any other view keeps the block at
-    /// its top.
-    pub(super) fn keep_across_front_matter(&mut self, page: &Page) {
+    /// What the view keeps across a new look of the front matter, and
+    /// whether the page changes with the look. A document with no
+    /// front matter looks the same under each look: nothing is kept,
+    /// the answer is false, and its layout stays. On a page with one,
+    /// the panel that opens the page gets taller or shorter, or leaves
+    /// the page. A view whose top is in that panel, in the space under
+    /// it or above the first block of the page goes to the top of the
+    /// page, where the panel is or comes back. Any other view keeps
+    /// the block at its top.
+    pub(super) fn keep_across_front_matter(&mut self, page: &Page) -> bool {
+        if !page.has_front_matter() {
+            return false;
+        }
         let Some(lay) = page.lay else {
-            return;
+            return true;
         };
         let opens_with_panel = page.doc.blocks.first().is_some_and(
-            |block| matches!(&block.kind, BlockKind::Frontmatter(matter) if matter.leading),
+            |block| matches!(&block.kind, BlockKind::Frontmatter(matter) if matter.hides()),
         );
-        let panel = opens_with_panel.then(|| lay.block_span(0)).flatten();
-        let at_head = match panel {
-            Some(panel) => self.scroll_y < panel.end,
-            None => lay.block_at(self.scroll_y).is_none(),
+        // `block_at` answers a block down to the top of the next one:
+        // the space under the panel is the panel's.
+        let at_head = match lay.block_at(self.scroll_y) {
+            Some(block) => block == 0 && opens_with_panel,
+            None => true,
         };
         if at_head {
             self.scroll_to(page, 0.0);
         } else {
             self.keep_view(page);
         }
+        true
     }
 
     /// Whether an edit still owes the view to its caret (`caret_snap`).
@@ -2725,9 +2745,7 @@ mod tests {
                 Some(offset) => self.matches.iter().position(|sel| {
                     caret::model_offset(&self.doc, &sel.ordered().0).is_some_and(|at| at >= offset)
                 }),
-                None => {
-                    selection::first_match_from(lay, &self.doc, &self.matches, self.view.scroll_y)
-                }
+                None => search::first_from_view(lay, &self.doc, &self.matches, self.view.scroll_y),
             }
             .unwrap_or(0);
             self.scroll_match_into_view();
@@ -3543,9 +3561,11 @@ mod tests {
                 return;
             }
             let (view, page) = self.page();
-            view.keep_across_front_matter(&page);
+            let changes = view.keep_across_front_matter(&page);
             self.cfg.front_matter = look;
-            self.lay = None;
+            if changes {
+                self.lay = None;
+            }
         }
     }
 
@@ -3624,6 +3644,91 @@ mod tests {
             assert_eq!(bench.view.scroll_y, 0.0, "pace {pace}: the panel left");
             assert!(!bench.view.waits(), "pace {pace}: nothing waits");
         }
+    }
+
+    /// The space under the panel is the head of the page too: a view
+    /// whose top is there is at the top of the page once the panel has
+    /// left, with the block that was under the panel in view.
+    #[test]
+    fn a_view_just_under_the_panel_goes_to_the_top_when_the_panel_leaves() {
+        use oryx::layout::FrontMatterLook;
+        for pace in [3, usize::MAX] {
+            let mut bench = Bench::new(numbered(LINES), false, pace);
+            bench.page_with_front_matter();
+            bench.settle(REST);
+            let lay = bench.lay.as_ref().expect("a layout");
+            let panel = lay.block_span(0).expect("the panel");
+            let next = lay.block_span(1).expect("the block under it");
+            assert!(next.start > panel.end, "a space under the panel");
+            let under = panel.end + (next.start - panel.end) / 2.0;
+            let (view, page) = bench.page();
+            view.scroll_to(&page, under);
+            bench.frame();
+            assert_eq!(bench.view.scroll_y, under, "pace {pace}");
+            bench.front_matter(FrontMatterLook::Hidden);
+            bench.frame();
+            bench.settle(REST);
+            assert_eq!(bench.view.scroll_y, 0.0, "pace {pace}: the panel left");
+            assert!(!bench.view.waits(), "pace {pace}: nothing waits");
+        }
+    }
+
+    /// A page with no front matter looks the same under each look: a
+    /// step of the row leaves its layout and its view as they are. A
+    /// file of lines too.
+    #[test]
+    fn a_look_of_the_front_matter_lays_out_no_document_without_one() {
+        use oryx::layout::FrontMatterLook;
+        let mut bench = Bench::new(numbered(LINES), false, usize::MAX);
+        bench.help();
+        bench.settle(REST);
+        bench.wheel(8.0);
+        bench.frame();
+        let scroll = bench.view.scroll_y;
+        assert!(scroll > 0.0, "the wheel went down the page");
+        for look in [
+            FrontMatterLook::Text,
+            FrontMatterLook::Hidden,
+            FrontMatterLook::Table,
+        ] {
+            bench.front_matter(look);
+            assert!(bench.lay.is_some(), "{look:?}: the layout stays");
+            assert_eq!(bench.cfg.front_matter, look);
+            bench.frame();
+            assert_eq!(bench.view.scroll_y, scroll, "{look:?}");
+            assert!(!bench.view.waits(), "{look:?}: nothing waits");
+        }
+        let mut lines = Bench::new(numbered(LINES), false, usize::MAX);
+        lines.settle(REST);
+        lines.front_matter(FrontMatterLook::Hidden);
+        assert!(lines.lay.is_some(), "a file of lines");
+    }
+
+    /// With the front matter out of the page, a query typed in the
+    /// search bar starts from the view: the match of the hidden block
+    /// is not the current one, and a match in view moves nothing.
+    #[test]
+    fn a_query_starts_from_the_view_when_the_front_matter_is_hidden() {
+        use oryx::layout::FrontMatterLook;
+        let mut bench = Bench::new(numbered(LINES), false, usize::MAX);
+        bench.page_with_front_matter();
+        bench.front_matter(FrontMatterLook::Hidden);
+        bench.frame();
+        bench.settle(REST);
+        bench.wheel(8.0);
+        bench.frame();
+        let scroll = bench.view.scroll_y;
+        assert!(scroll > 0.0, "the wheel went down the page");
+        // "page" is in the title of the front matter and in each
+        // paragraph.
+        bench.query("page");
+        assert_eq!(bench.matches.len(), 61);
+        assert_eq!(bench.matches[0].ordered().0.block, 0);
+        let current = bench.matches[bench.current];
+        assert_ne!(current.ordered().0.block, 0, "a match the page shows");
+        let (top, _) = bench.match_top().expect("the match has a place");
+        assert!(top >= scroll, "at the top of the view or under it");
+        assert_eq!(bench.view.scroll_y, scroll, "a match in view");
     }
 
     impl Bench {
