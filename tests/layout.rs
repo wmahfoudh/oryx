@@ -3006,6 +3006,174 @@ fn a_query_starts_from_the_view_past_the_matches_the_page_does_not_show() {
     );
 }
 
+/// A footnote written in the middle of a file is shown at the end of
+/// the page. A typed query starts from it only when no match of the
+/// body is at the view or under it.
+#[test]
+fn a_query_starts_from_a_note_only_after_the_matches_of_the_body() {
+    let paragraphs: String = (1..=40)
+        .map(|n| format!("Paragraph {n} names the oryx.\n\n"))
+        .collect();
+    let source = format!("Intro.[^1]\n\n[^1]: A note on the oryx.\n\n{paragraphs}");
+    let (doc, l) = lay2(&source, 800.0);
+    let matches = search::matches(&doc, "oryx");
+    assert_eq!(matches.len(), 41);
+    let tops = selection::match_tops(&l, &doc, &matches);
+    assert!(tops[0] > tops[40], "the note is under the body");
+    assert_eq!(
+        search::first_from_view(&l, &doc, &matches, tops[20] - 1.0),
+        Some(20),
+        "a match in view"
+    );
+    assert_eq!(search::first_from_view(&l, &doc, &matches, 0.0), Some(1));
+    assert_eq!(
+        search::first_from_view(&l, &doc, &matches, tops[40] + 1.0),
+        Some(0),
+        "under the body the note is next on the page"
+    );
+    assert_eq!(
+        search::first_from_view(&l, &doc, &matches, l.height),
+        Some(1),
+        "under the note the search goes around to the top of the page"
+    );
+
+    // Two notes written in the other order than the page shows them:
+    // the one higher on the page is taken.
+    let source = format!(
+        "One.[^a] Two.[^b]\n\n[^b]: The second oryx.\n\n[^a]: The first oryx.\n\n{paragraphs}"
+    );
+    let (doc, l) = lay2(&source, 800.0);
+    let matches = search::matches(&doc, "oryx");
+    let tops = selection::match_tops(&l, &doc, &matches);
+    assert!(tops[1] < tops[0], "the first note is above the second");
+    assert_eq!(
+        search::first_from_view(&l, &doc, &matches, tops[41] + 1.0),
+        Some(1)
+    );
+}
+
+/// On a page with no footnote, a typed query starts where the rule of
+/// before started it: the first match of the file at the view or under
+/// it that the page shows, two cells of a table row included.
+#[test]
+fn a_query_on_a_page_with_no_note_starts_as_before() {
+    let mut source = String::from("---\ntitle: The oryx\n---\n\n");
+    for n in 1..=12 {
+        source.push_str(&format!("Paragraph {n} names the oryx.\n\n"));
+        if n % 4 == 0 {
+            source.push_str(
+                "| Name | Note |\n|---|---|\n| A cell written long enough to wrap over \
+                 several lines of its column before it names the oryx | oryx |\n\n",
+            );
+            source.push_str(
+                "<details>\n<summary>The oryx</summary>\n\nA folded oryx.\n\n</details>\n\n",
+            );
+            source.push_str("> A quoted oryx.\n\n- An oryx in a list.\n\n");
+        }
+    }
+    for look in [FrontMatterLook::Table, FrontMatterLook::Hidden] {
+        let (doc, l) = lay_front(&source, 420.0, look);
+        let matches = search::matches(&doc, "oryx");
+        let tops = selection::match_tops(&l, &doc, &matches);
+        assert!(
+            tops.windows(2).any(|pair| pair[1] < pair[0]),
+            "two cells of a row are not in the order of their tops"
+        );
+        let shown = |index: usize| {
+            tops[index] != oryx::layout::DocY::MAX
+                || l.shows(&doc, matches[index].ordered().0.block)
+        };
+        let mut y = 0.0;
+        while y <= l.height + 20.0 {
+            let before = (0..matches.len())
+                .find(|&index| tops[index] >= y && shown(index))
+                .or_else(|| (0..matches.len()).find(|&index| shown(index)));
+            assert_eq!(
+                search::first_from_view(&l, &doc, &matches, y),
+                before,
+                "at {y}"
+            );
+            y += 7.0;
+        }
+    }
+}
+
+/// A query typed while a place waits, and the step after a replace,
+/// start from a place of the file: the first match at that place or
+/// after it that the page shows.
+#[test]
+fn a_query_from_a_place_of_the_file_passes_over_what_the_page_does_not_show() {
+    let paragraphs: String = (1..=40)
+        .map(|n| format!("Paragraph {n} names the oryx.\n\n"))
+        .collect();
+    let source = format!(
+        "{paragraphs}<details>\n<summary>Notes</summary>\n\nA folded oryx.\n\n</details>\n\n{paragraphs}"
+    );
+    let (doc, l) = lay2(&source, 800.0);
+    let matches = search::matches(&doc, "oryx");
+    assert_eq!(matches.len(), 81);
+    assert!(
+        !doc.block_visible(matches[40].ordered().0.block),
+        "the group is closed"
+    );
+    let at = |index: usize| {
+        oryx::edit::caret::model_offset(&doc, &matches[index].ordered().0).expect("a place")
+    };
+    assert_eq!(
+        search::first_from_offset(&l, &doc, &matches, at(20)),
+        Some(20)
+    );
+    assert_eq!(
+        search::first_from_offset(&l, &doc, &matches, at(20) + 1),
+        Some(21)
+    );
+    assert_eq!(
+        search::first_from_offset(&l, &doc, &matches, at(39) + 1),
+        Some(41),
+        "the match in the closed group is passed over"
+    );
+    assert_eq!(
+        search::first_from_offset(&l, &doc, &matches, source.len()),
+        Some(0),
+        "past the last match, around to the first"
+    );
+
+    let source = format!("---\ntitle: The oryx\n---\n\n{paragraphs}");
+    let (doc, l) = lay_front(&source, 800.0, FrontMatterLook::Hidden);
+    let matches = search::matches(&doc, "oryx");
+    assert_eq!(matches.len(), 41);
+    assert_eq!(search::first_from_offset(&l, &doc, &matches, 0), Some(1));
+    assert_eq!(
+        search::first_from_offset(&l, &doc, &matches, source.len()),
+        Some(1)
+    );
+    assert_eq!(search::first_from_offset(&l, &doc, &[], 0), None);
+
+    // A replace is made in the editor, whose document is one code
+    // block that the page shows whole: its step is the one of before.
+    let lines: String = (1..=30)
+        .map(|n| format!("Line {n} names the oryx.\n"))
+        .collect();
+    let path = std::env::temp_dir().join("oryx_first_from_offset_test.txt");
+    std::fs::write(&path, &lines).unwrap();
+    let doc = load::open(&path, None).unwrap().document;
+    std::fs::remove_file(&path).ok();
+    let l = lay_doc(&doc, 800.0, &mut fonts());
+    let matches = search::matches(&doc, "oryx");
+    assert_eq!(matches.len(), 30);
+    for index in [0, 7, 29] {
+        let at = oryx::edit::caret::model_offset(&doc, &matches[index].ordered().0).unwrap();
+        assert_eq!(
+            search::first_from_offset(&l, &doc, &matches, at),
+            Some(index)
+        );
+        assert_eq!(
+            search::first_from_offset(&l, &doc, &matches, at + 1),
+            Some((index + 1) % 30)
+        );
+    }
+}
+
 #[test]
 fn a_front_matter_that_is_no_list_of_keys_shows_its_lines() {
     let theme = Theme::default_dark();

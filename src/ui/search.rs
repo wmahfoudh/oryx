@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use std::ops::Range;
 
 use crate::doc::model::{space_separator, BlockKind, CodeBody, Document};
-use crate::edit::caret::word_char;
+use crate::edit::caret::{model_offset, word_char};
 use crate::input::method::Shown;
 use crate::layout::{DocY, LayoutDoc};
 use crate::paint::painter::Painter;
@@ -948,6 +948,11 @@ pub fn sole_code_block(doc: &Document) -> bool {
 /// the page does not show its block (`LayoutDoc::shows`): a match
 /// inside a closed details group, or in the front matter the hidden
 /// look took out, is passed over. None when the page shows no match.
+///
+/// The matches are in the order of the file, which is the order of
+/// the page but for the footnotes: `layout_begin` places them after
+/// the body. A match of the body comes before a match of a note, and
+/// of two notes the higher on the page comes first.
 pub fn first_from_view(
     lay: &LayoutDoc,
     doc: &Document,
@@ -967,9 +972,48 @@ pub fn first_from_view(
     let tops = selection::match_tops(lay, doc, matches);
     let shown =
         |index: usize| tops[index] != DocY::MAX || lay.shows(doc, matches[index].ordered().0.block);
-    (0..matches.len())
-        .find(|&index| tops[index] >= y && shown(index))
-        .or_else(|| (0..matches.len()).find(|&index| shown(index)))
+    let note = |index: usize| {
+        doc.blocks
+            .get(matches[index].ordered().0.block)
+            .is_some_and(|block| matches!(block.kind, BlockKind::FootnoteDef { .. }))
+    };
+    let first = |from: DocY| {
+        let mut highest_note: Option<usize> = None;
+        for index in 0..matches.len() {
+            if tops[index] < from || !shown(index) {
+                continue;
+            }
+            if !note(index) {
+                return Some(index);
+            }
+            match highest_note {
+                Some(held) if tops[held] <= tops[index] => {}
+                _ => highest_note = Some(index),
+            }
+        }
+        highest_note
+    };
+    first(y).or_else(|| first(DocY::MIN))
+}
+
+/// The match a query starts from when a place of the file is asked
+/// in place of the view: the place of a replace, or the place a
+/// waiting request names. The first match of the file at `offset` or
+/// after it that the page shows (`LayoutDoc::shows`), and the first
+/// the page shows when none is. None when the page shows no match.
+pub fn first_from_offset(
+    lay: &LayoutDoc,
+    doc: &Document,
+    matches: &[Selection],
+    offset: usize,
+) -> Option<usize> {
+    let shown = |sel: &Selection| lay.shows(doc, sel.ordered().0.block);
+    matches
+        .iter()
+        .position(|sel| {
+            model_offset(doc, &sel.ordered().0).is_some_and(|at| at >= offset) && shown(sel)
+        })
+        .or_else(|| matches.iter().position(shown))
 }
 
 /// The matches `find` reports in each of the line parts `within` of a

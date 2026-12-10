@@ -6755,14 +6755,9 @@ impl App {
         } else {
             let document = &self.document;
             state.current = match seek {
-                Some(offset) => state
-                    .matches
-                    .iter()
-                    .position(|sel| {
-                        caret::model_offset(document, &sel.ordered().0)
-                            .is_some_and(|at| at >= offset)
-                    })
-                    .unwrap_or(0),
+                Some(offset) => {
+                    search::first_from_offset(lay, document, &state.matches, offset).unwrap_or(0)
+                }
                 None => search::first_from_view(lay, document, &state.matches, scroll).unwrap_or(0),
             };
             // A query the reader typed is a movement of theirs, as a
