@@ -63,6 +63,7 @@
 #### Editor
 
 - A pasted picture is now named with a number, for example `notes-1796308453.png`. Before, the name had the date and the minute, `notes-20261203-1542.png`. The pictures already pasted are not renamed. Oryx no longer uses the date library, which is not maintained any more.
+- When you zoom in with the caret on the last line of the window, the caret's line now stays in view. Before, at some zoom levels, it ended under the window until the next key.
 
 #### Display
 
@@ -76,6 +77,10 @@
 #### Line numbers
 
 - With line numbers on, in a file of 100,000 lines or more and a narrow window, leaving the `F1` page no longer measures the whole file again. On 120,000 lines, opening and closing the page costs 0.2 s of work. Before, it cost 3.5 s.
+
+#### PDF export
+
+- In a PDF, a table row of several lines now stays on one page. Before, when the last row of the table went to the next page, the row above it could be cut in two.
 
 #### Dialogs
 
