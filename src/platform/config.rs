@@ -108,9 +108,10 @@ pub struct Config {
     /// of the next tip to show. Advances each time the page shows one,
     /// at a launch with no file or on the link under the tip.
     pub tip: u32,
-    /// How the reader last exported; None until the first export, which
-    /// seeds it from the fields above. A table, so it follows the plain
-    /// values and precedes the window.
+    /// The PDF's settings, the rows of the PDF tab of the settings
+    /// dialog; None until one of them is first changed, and an export
+    /// is then seeded from the fields above (`export_settings`). A
+    /// table, so it follows the plain values and precedes the window.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub export: Option<ExportSettings>,
     /// Window geometry from the last clean exit; None until the first
@@ -410,6 +411,17 @@ fn held(value: f32, fallback: f32, min: f32, max: f32) -> f32 {
 }
 
 impl Config {
+    /// What an export renders with: the saved table, or the values
+    /// seeded from the appearance settings while no row of the PDF tab
+    /// was ever changed. No reading preference is written over a saved
+    /// value: `justify` is the PDF's own, whatever `Ctrl+J` last set
+    /// for the screen.
+    pub fn export_settings(&self) -> ExportSettings {
+        self.export
+            .clone()
+            .unwrap_or_else(|| ExportSettings::seeded_from(self))
+    }
+
     /// The settings as the file holds them, for a copy whose stored
     /// paths are relative to `base`: the last folder in its stored form.
     /// The reference a save compares against is in this form too.
@@ -877,6 +889,60 @@ mod tests {
             crate::ui::sidebar::Tab::Files,
             "a config predating the tab field defaults to Files"
         );
+    }
+
+    /// The PDF's "Justify" is its own value: on with no table, and the
+    /// saved one with a table, whatever the two reading preferences
+    /// say.
+    #[test]
+    fn the_justification_of_an_export_is_the_pdf_s_own_value() {
+        for (books, markdown) in [(false, false), (true, false), (false, true), (true, true)] {
+            let reading = Config {
+                justify: books,
+                justify_markdown: markdown,
+                ..Config::default()
+            };
+            assert!(
+                reading.export_settings().justify,
+                "on with no table, reading at {books} and {markdown}"
+            );
+            for saved in [false, true] {
+                let config = Config {
+                    export: Some(ExportSettings {
+                        justify: saved,
+                        ..ExportSettings::default()
+                    }),
+                    ..reading.clone()
+                };
+                assert_eq!(config.export_settings().justify, saved);
+            }
+        }
+    }
+
+    /// With no table an export follows the appearance settings, and
+    /// with one it is the table.
+    #[test]
+    fn an_export_reads_the_saved_table_or_the_seed() {
+        let config = Config {
+            theme: "nord".to_string(),
+            body_size: 19.0,
+            ..Config::default()
+        };
+        assert_eq!(
+            config.export_settings(),
+            ExportSettings::seeded_from(&config)
+        );
+        let table = ExportSettings {
+            theme: "black-and-white".to_string(),
+            body_size: 11.0,
+            page: PageSize::Letter,
+            ..ExportSettings::default()
+        };
+        let saved = Config {
+            export: Some(table.clone()),
+            ..config
+        };
+        assert_eq!(saved.export_settings(), table);
     }
 
     #[test]

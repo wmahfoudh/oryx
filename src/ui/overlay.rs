@@ -24,8 +24,9 @@ pub enum Action {
     Notice(String),
     /// Restyle with an in-memory theme, without persisting anything.
     PreviewTheme(Box<Theme>),
-    /// Persist the export settings, then export with them.
-    Export(Box<crate::export::ExportSettings>),
+    /// Keep the PDF's settings for the next export, and persist them.
+    /// Nothing in the window changes.
+    SetExport(Box<crate::export::ExportSettings>),
     /// Apply and persist font families, sizes, and the interface scale.
     SetView {
         body_family: String,

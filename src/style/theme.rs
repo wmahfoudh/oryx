@@ -660,6 +660,28 @@ pub fn preview(path: &Path) -> Option<(Rgba, Rgba)> {
     Some((theme.surface.background, theme.headings.h1))
 }
 
+/// A theme as a list offers it: its name and its two preview colors.
+pub type Choice = (String, Option<(Rgba, Rgba)>);
+
+/// The themes of `dirs` as a list offers them, in the order of the
+/// theme browser: the light ones, then the dark ones, by name in each
+/// group. The first directory wins on a name two of them hold. Each
+/// theme file is read for its colors.
+pub fn shelf(dirs: &[PathBuf]) -> Vec<Choice> {
+    let mut themes: Vec<Choice> = Vec::new();
+    for dir in dirs {
+        for entry in scan(dir) {
+            if themes.iter().any(|(name, _)| *name == entry.name) {
+                continue;
+            }
+            let colors = preview(&entry.path);
+            themes.push((entry.name, colors));
+        }
+    }
+    themes.sort_by(|a, b| (dark_rank(&a.1), &a.0).cmp(&(dark_rank(&b.1), &b.0)));
+    themes
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -833,6 +855,35 @@ selection_bg = "#33445566"
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].name, "alpha");
         assert_eq!(entries[1].name, "zeta");
+    }
+
+    /// The list a row of themes offers: the light themes, then the
+    /// dark ones, by name in each group, and the first directory wins
+    /// on a name two of them hold.
+    #[test]
+    fn the_shelf_lists_light_then_dark_and_the_first_directory_wins() {
+        let base = std::env::temp_dir().join(format!("oryx-shelf-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (user, system) = (base.join("user"), base.join("system"));
+        std::fs::create_dir_all(&user).unwrap();
+        std::fs::create_dir_all(&system).unwrap();
+        let light = "[surface]\nbackground = \"#ffffff\"\n";
+        let dark = "[surface]\nbackground = \"#000000\"\n";
+        std::fs::write(user.join("night.toml"), dark).unwrap();
+        std::fs::write(user.join("paper.toml"), light).unwrap();
+        std::fs::write(system.join("ash.toml"), dark).unwrap();
+        std::fs::write(system.join("paper.toml"), dark).unwrap();
+        std::fs::write(system.join("zinc.toml"), light).unwrap();
+        let listed = shelf(&[user, system]);
+        std::fs::remove_dir_all(&base).unwrap();
+        let names: Vec<&str> = listed.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["paper", "zinc", "ash", "night"]);
+        assert_eq!(
+            listed[0].1.map(|(background, _)| background),
+            Some(hex("#ffffff")),
+            "the paper of the first directory"
+        );
+        assert!(shelf(&[]).is_empty());
     }
 
     #[test]

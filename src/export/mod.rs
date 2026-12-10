@@ -76,6 +76,24 @@ impl PageSize {
             PageSize::FiveByEight => "5 x 8 in",
         }
     }
+
+    /// The sizes in the order the row "Page" offers them: the office
+    /// sizes, then the book sizes.
+    pub const ALL: [PageSize; 6] = [
+        PageSize::A4,
+        PageSize::Letter,
+        PageSize::Legal,
+        PageSize::A5,
+        PageSize::SixByNine,
+        PageSize::FiveByEight,
+    ];
+
+    /// The size `delta` places further in `ALL`, around at each end.
+    pub fn step(self, delta: i32) -> PageSize {
+        let count = PageSize::ALL.len() as i32;
+        let at = PageSize::ALL.iter().position(|p| *p == self).unwrap_or(0) as i32;
+        PageSize::ALL[(at + delta).rem_euclid(count) as usize]
+    }
 }
 
 /// Which way the sheet turns: landscape swaps its axes.
@@ -94,6 +112,14 @@ impl Orientation {
             Orientation::Landscape => "landscape",
         }
     }
+
+    /// The other way.
+    pub fn turned(self) -> Orientation {
+        match self {
+            Orientation::Portrait => Orientation::Landscape,
+            Orientation::Landscape => Orientation::Portrait,
+        }
+    }
 }
 
 /// What an export renders with, held apart from the appearance settings
@@ -108,35 +134,55 @@ pub struct ExportSettings {
     pub code_size: f32,
     /// The space between the lines of the exported pages, with the gaps
     /// between their blocks, as a percent of the standard space; 100
-    /// with no key. The two spacing rows of the settings dialog are for
-    /// the screen, and the export does not read them. A row in the
-    /// export dialog offers the tens from 40 to 200; a value written by
-    /// hand is honored as it stands, between the same two ends.
+    /// with no key. The two spacing rows of the Text tab of the
+    /// settings dialog are for the screen, and the export does not read
+    /// them. A row of the PDF tab offers the tens from 40 to 200; a
+    /// value written by hand is honored as it stands, between the same
+    /// two ends.
     pub line_spacing: u32,
     pub page: PageSize,
     pub orientation: Orientation,
     pub page_numbers: bool,
     /// Justify prose in the exported pages, markdown and books; the
-    /// pass clears it for code and text files.
+    /// pass clears it for code and text files. On with no key. `Ctrl+J`
+    /// is for the screen, and the export does not read it.
     pub justify: bool,
     /// How the exported pages show the front matter of a markdown
-    /// file; the table with no key. The row "Front matter" of the
-    /// settings dialog is for the screen, and the export does not read
-    /// it.
+    /// file; the table with no key. The row "Front matter" of the Text
+    /// tab of the settings dialog is for the screen, and the export
+    /// does not read it.
     pub front_matter: FrontMatterLook,
 }
 
 impl ExportSettings {
     /// The values an export starts life with: whatever the reader is
-    /// looking at, on portrait A4, numbered, at the standard line
-    /// spacing.
+    /// looking at, on portrait A4, numbered, justified, at the standard
+    /// line spacing.
     pub fn seeded_from(config: &Config) -> ExportSettings {
+        ExportSettings::seeded(
+            &config.theme,
+            &config.body_family,
+            &config.code_family,
+            config.body_size,
+            config.code_size,
+        )
+    }
+
+    /// As `seeded_from`, from the theme, the families and the sizes the
+    /// reader is looking at.
+    pub fn seeded(
+        theme: &str,
+        body_family: &str,
+        code_family: &str,
+        body_size: f32,
+        code_size: f32,
+    ) -> ExportSettings {
         ExportSettings {
-            theme: config.theme.clone(),
-            body_family: config.body_family.clone(),
-            code_family: config.code_family.clone(),
-            body_size: config.body_size,
-            code_size: config.code_size,
+            theme: theme.to_string(),
+            body_family: body_family.to_string(),
+            code_family: code_family.to_string(),
+            body_size,
+            code_size,
             line_spacing: SPACING_STANDARD,
             page: PageSize::A4,
             orientation: Orientation::Portrait,
@@ -679,9 +725,49 @@ mod tests {
 
     #[test]
     fn every_page_size_is_taller_than_it_is_wide() {
-        for page in [PageSize::A4, PageSize::Letter, PageSize::Legal] {
+        for page in PageSize::ALL {
             let (w, h) = page.points();
             assert!(h > w, "{} is portrait", page.label());
         }
+    }
+
+    #[test]
+    fn the_page_sizes_go_around_office_then_book_sizes() {
+        let mut page = PageSize::A4;
+        let seen: Vec<PageSize> = (0..6)
+            .map(|_| {
+                let here = page;
+                page = page.step(1);
+                here
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                PageSize::A4,
+                PageSize::Letter,
+                PageSize::Legal,
+                PageSize::A5,
+                PageSize::SixByNine,
+                PageSize::FiveByEight,
+            ]
+        );
+        assert_eq!(page, PageSize::A4, "six steps come back around");
+        assert_eq!(PageSize::A4.step(-1), PageSize::FiveByEight);
+        assert_eq!(PageSize::A5.step(-1), PageSize::Legal);
+    }
+
+    #[test]
+    fn the_orientation_turns_both_ways() {
+        assert_eq!(Orientation::Portrait.turned(), Orientation::Landscape);
+        assert_eq!(Orientation::Landscape.turned(), Orientation::Portrait);
+    }
+
+    #[test]
+    fn a_theme_that_has_vanished_falls_back_to_the_active_one() {
+        let active = Theme::default_dark();
+        let (theme, fell_back) = resolve_theme(&[], "no-such-theme", &active);
+        assert!(fell_back, "the reader is told");
+        assert_eq!(theme.surface.background, active.surface.background);
     }
 }

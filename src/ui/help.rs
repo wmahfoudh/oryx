@@ -612,7 +612,7 @@ pub const TIPS: &[Tip] = &[
     Tip {
         kind: TipKind::Tip,
         area: Area::Looks,
-        text: r#"`Ctrl+,` opens the settings: the body font and the code font, their sizes, the interface scale, the line numbers, the status bar, the text width, the line spacing, the front matter, autosave, the input method and copy on right click."#,
+        text: r#"`Ctrl+,` opens the settings: the body font and the code font, their sizes, the interface scale, the line numbers, the status bar, the text width, the line spacing, the front matter, autosave, the input method, copy on right click and the PDF's settings."#,
     },
     Tip {
         kind: TipKind::Tip,
@@ -642,22 +642,22 @@ pub const TIPS: &[Tip] = &[
     Tip {
         kind: TipKind::Tip,
         area: Area::Export,
-        text: r#"`Ctrl+P` exports the document to PDF with your export settings, in one go. Headings become the PDF's outline and the fonts are embedded."#,
+        text: r#"`Ctrl+P` exports the document to PDF. Headings become the PDF's outline and the fonts are embedded."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Export,
-        text: r#"`Ctrl+Shift+P` lets you choose the export settings before exporting: theme, fonts, sizes, line spacing, page size, orientation and page numbers."#,
+        text: r#"To choose how the PDF looks, open the settings with `Ctrl+,` and go to the PDF tab: theme, fonts, sizes, line spacing, page size, orientation and page numbers."#,
     },
     Tip {
         kind: TipKind::Note,
         area: Area::Export,
-        text: r#"The export settings are separate from your reading settings. You can read in a dark theme at a large size and export in a light one at a small size, without switching back and forth."#,
+        text: r#"The PDF's settings are separate from your reading settings. You can read in a dark theme at a large size and export in a light one at a small size, without switching back and forth."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Export,
-        text: r#"`black-and-white` is a theme made for printing. Choose it in the export settings (`Ctrl+Shift+P`)."#,
+        text: r#"`black-and-white` is a theme made for printing. Choose it in the PDF tab of the settings (`Ctrl+,`)."#,
     },
     Tip {
         kind: TipKind::Tip,

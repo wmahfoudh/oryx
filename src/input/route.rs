@@ -938,6 +938,6 @@ mod tests {
                 }
             }
         }
-        assert_eq!(cases, 2 * 3 * 2 * 2 * 2 * 3 * 32 * 68);
+        assert_eq!(cases, 2 * 3 * 2 * 2 * 2 * 3 * 32 * 67);
     }
 }

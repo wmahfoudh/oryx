@@ -1,15 +1,20 @@
 //! Settings overlay: the rows of the settings in tabs, the body and
-//! code font families and sizes, the on/off rows and the autosave
-//! pause, applied live and persisted by the app. Zoom stepping helpers
-//! live here too; zoom is session state and never saved.
+//! code font families and sizes, the on/off rows, the autosave pause
+//! and the PDF's settings, applied live and persisted by the app. Zoom
+//! stepping helpers live here too; zoom is session state and never
+//! saved.
+
+use std::borrow::Cow;
+use std::path::PathBuf;
 
 use winit::keyboard::{Key, NamedKey};
 
 use crate::edit::autosave;
+use crate::export::ExportSettings;
 use crate::layout::FrontMatterLook;
 use crate::paint::painter::Painter;
 use crate::style::fonts::BODY_FAMILY;
-use crate::style::theme::Theme;
+use crate::style::theme::{self, Theme};
 use crate::ui::overlay::{self, Action, Overlay, OverlayResult, PanelDrag};
 
 const ROW_H: f32 = 40.0;
@@ -41,15 +46,18 @@ const VALUE_COLUMN: f32 = 0.46;
 const RADIUS: f32 = 8.0;
 
 /// A tab of the dialog. General has what is not about the text: the
-/// window, typing, the editor's saves. Text has how the text looks.
+/// window, typing, the editor's saves. Text has how the text looks on
+/// the screen. PDF has what an export renders with, held apart from
+/// the two others: a row there changes nothing in the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
     General,
     Text,
+    Pdf,
 }
 
 /// The tabs, in the order of the dialog.
-const TABS: [Tab; 2] = [Tab::General, Tab::Text];
+const TABS: [Tab; 3] = [Tab::General, Tab::Text, Tab::Pdf];
 
 /// A row of the dialog: one setting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +77,17 @@ enum Row {
     FrontMatter,
     SaveOnFocusLoss,
     SaveAfterPause,
+    PdfTheme,
+    PdfBodyFont,
+    PdfBodySize,
+    PdfCodeFont,
+    PdfCodeSize,
+    PdfLineSpacing,
+    PdfPage,
+    PdfOrientation,
+    PdfPageNumbers,
+    PdfFrontMatter,
+    PdfJustify,
 }
 
 impl Tab {
@@ -76,6 +95,7 @@ impl Tab {
         match self {
             Tab::General => "General",
             Tab::Text => "Text",
+            Tab::Pdf => "PDF",
         }
     }
 
@@ -102,6 +122,22 @@ impl Tab {
                 Row::LineNumbers,
                 Row::FrontMatter,
             ],
+            // Each row shows whatever is open: "Front matter" is read
+            // by the export of a markdown file, and "Justify" by the
+            // export of a markdown file or a book.
+            Tab::Pdf => &[
+                Row::PdfTheme,
+                Row::PdfBodyFont,
+                Row::PdfBodySize,
+                Row::PdfCodeFont,
+                Row::PdfCodeSize,
+                Row::PdfLineSpacing,
+                Row::PdfPage,
+                Row::PdfOrientation,
+                Row::PdfPageNumbers,
+                Row::PdfFrontMatter,
+                Row::PdfJustify,
+            ],
         }
     }
 }
@@ -124,6 +160,17 @@ impl Row {
             Row::FrontMatter => "Front matter",
             Row::SaveOnFocusLoss => "Save on focus loss",
             Row::SaveAfterPause => "Save after a pause",
+            Row::PdfTheme => "Theme",
+            Row::PdfBodyFont => "Body font",
+            Row::PdfBodySize => "Body size",
+            Row::PdfCodeFont => "Code font",
+            Row::PdfCodeSize => "Code size",
+            Row::PdfLineSpacing => "Line spacing",
+            Row::PdfPage => "Page",
+            Row::PdfOrientation => "Orientation",
+            Row::PdfPageNumbers => "Page numbers",
+            Row::PdfFrontMatter => "Front matter",
+            Row::PdfJustify => "Justify",
         }
     }
 
@@ -145,18 +192,42 @@ impl Row {
             Row::FrontMatter => "the keys at the top of a markdown page",
             Row::SaveOnFocusLoss => "saves the file when you switch to another window",
             Row::SaveAfterPause => "saves the file once you stop typing",
+            // The first row of the tab says which key exports: the
+            // dialog has no row that does.
+            Row::PdfTheme if cfg!(target_os = "macos") => {
+                "the colors of the PDF that Cmd+P exports"
+            }
+            Row::PdfTheme => "the colors of the PDF that Ctrl+P exports",
+            Row::PdfBodyFont | Row::PdfBodySize => "markdown, books and text files, in the PDF",
+            Row::PdfCodeFont | Row::PdfCodeSize => "code files and code in a page, in the PDF",
+            Row::PdfLineSpacing => "the space between the lines of the PDF",
+            Row::PdfPage => "the size of the PDF's pages",
+            Row::PdfOrientation => "tall pages or wide pages",
+            Row::PdfPageNumbers => "a number at the bottom of each page",
+            Row::PdfFrontMatter => "the keys at the top of a markdown file, in the PDF",
+            Row::PdfJustify => "markdown files and books, in the PDF",
         }
     }
 
-    /// Whether the row chooses a font family, from a list that Enter
-    /// opens.
+    /// Whether the row chooses a font family.
     fn is_font(self) -> bool {
-        matches!(self, Row::BodyFont | Row::CodeFont)
+        matches!(
+            self,
+            Row::BodyFont | Row::CodeFont | Row::PdfBodyFont | Row::PdfCodeFont
+        )
+    }
+
+    /// Whether the row chooses its value from a list that Enter opens:
+    /// a font family or a theme.
+    fn is_list(self) -> bool {
+        self.is_font() || self == Row::PdfTheme
     }
 
     /// The second line under the rows: the keys that act on the row.
     fn keys(self) -> &'static str {
-        if self.is_font() {
+        if self == Row::PdfTheme {
+            "enter: change theme \u{00B7} tab: next tab \u{00B7} esc: close"
+        } else if self.is_font() {
             "enter: change font \u{00B7} tab: next tab \u{00B7} esc: close"
         } else {
             "\u{2190}/\u{2192}: adjust \u{00B7} tab: next tab \u{00B7} esc: close"
@@ -299,7 +370,8 @@ pub fn ui_scale_label(scale: f32) -> String {
     }
 }
 
-/// Family list open for one of the two font rows.
+/// The list open over the rows for a list row: the families of a font
+/// row, or the themes of the PDF's theme row.
 struct Pick {
     row: Row,
     selected: usize,
@@ -307,12 +379,18 @@ struct Pick {
 }
 
 /// What a row shows beside its label.
-enum Shown<'a> {
+enum Shown {
     /// A font family, drawn in its own face.
-    Family(&'a str),
+    Family(String),
+    /// A theme, by its name.
+    Named(String),
     /// A value between two arrows.
     Stepped(String),
 }
+
+/// Where the name of a theme starts in its list, past the room of its
+/// two preview colors.
+const SWATCHES_W: f32 = 40.0;
 
 #[derive(Default, Clone, Copy)]
 struct Geometry {
@@ -344,6 +422,17 @@ pub struct Settings {
     code_text_spacing: u32,
     text_width: Option<u32>,
     front_matter: FrontMatterLook,
+    /// The name of the theme the window shows, which seeds the PDF's.
+    theme: String,
+    /// The PDF's settings as saved. None while no row of the PDF tab
+    /// was ever changed: the tab then shows the seed (`pdf`).
+    pdf: Option<ExportSettings>,
+    /// Where the theme files are, for the list of the PDF's theme row.
+    theme_dirs: Vec<PathBuf>,
+    /// The themes that list offers, read from `theme_dirs` when it
+    /// first opens: reading each theme file is not a cost of opening
+    /// the dialog.
+    themes: Option<Vec<theme::Choice>>,
     /// The whole characters a row of the text column holds at the
     /// page's width (`Overlay::column_fits`).
     fits: f32,
@@ -372,6 +461,14 @@ pub struct Values {
     pub code_text_spacing: u32,
     pub text_width: Option<u32>,
     pub front_matter: FrontMatterLook,
+    /// The name of the theme the window shows.
+    pub theme: String,
+    /// The PDF's settings as the settings file holds them, None with
+    /// no table.
+    pub pdf: Option<ExportSettings>,
+    /// The directories of the theme files, the first one winning on a
+    /// shared name.
+    pub theme_dirs: Vec<PathBuf>,
     /// The whole characters a row of the text column holds at the
     /// page's width.
     pub fits: f32,
@@ -395,6 +492,9 @@ impl Settings {
             code_text_spacing,
             text_width,
             front_matter,
+            theme,
+            pdf,
+            theme_dirs,
             fits,
         } = values;
         Settings {
@@ -414,6 +514,10 @@ impl Settings {
             code_text_spacing,
             text_width,
             front_matter,
+            theme,
+            pdf,
+            theme_dirs,
+            themes: None,
             fits,
             tab: TABS[0],
             row: 0,
@@ -459,20 +563,76 @@ impl Settings {
             .map(|(tab, _)| *tab)
     }
 
-    /// The family a font row holds. None for a row that is not one.
-    fn family(&self, row: Row) -> Option<&String> {
+    /// What an export renders with: the saved table, or the values
+    /// seeded from what the reader is looking at, as the dialog holds
+    /// it. With no table the PDF tab so follows a step of the Text tab,
+    /// as `Ctrl+P` does.
+    fn pdf(&self) -> Cow<'_, ExportSettings> {
+        match &self.pdf {
+            Some(saved) => Cow::Borrowed(saved),
+            None => Cow::Owned(ExportSettings::seeded(
+                &self.theme,
+                &self.body_family,
+                &self.code_family,
+                self.body_size,
+                self.code_size,
+            )),
+        }
+    }
+
+    /// Changes the PDF's settings and gives them to the window. The
+    /// first change keeps the whole table, the seed with it. A step
+    /// that changes nothing, a size at its end, keeps nothing.
+    fn pdf_change(&mut self, change: impl FnOnce(&mut ExportSettings)) -> OverlayResult {
+        let before = self.pdf().into_owned();
+        let mut after = before.clone();
+        change(&mut after);
+        if after == before {
+            return OverlayResult::Open;
+        }
+        self.pdf = Some(after.clone());
+        OverlayResult::Apply(Action::SetExport(Box::new(after)))
+    }
+
+    /// The name a list row holds: a family or a theme. None for a row
+    /// with no list.
+    fn listed(&self, row: Row) -> Option<String> {
         match row {
-            Row::BodyFont => Some(&self.body_family),
-            Row::CodeFont => Some(&self.code_family),
+            Row::BodyFont => Some(self.body_family.clone()),
+            Row::CodeFont => Some(self.code_family.clone()),
+            Row::PdfTheme => Some(self.pdf().theme.clone()),
+            Row::PdfBodyFont => Some(self.pdf().body_family.clone()),
+            Row::PdfCodeFont => Some(self.pdf().code_family.clone()),
             _ => None,
         }
     }
 
-    fn shown(&self, row: Row) -> Shown<'_> {
+    /// How many names the list of a row offers.
+    fn options(&self, row: Row) -> usize {
+        match row {
+            Row::PdfTheme => self.themes.as_ref().map_or(0, Vec::len),
+            _ if row.is_font() => self.families.len(),
+            _ => 0,
+        }
+    }
+
+    /// A name of the list of a row.
+    fn option(&self, row: Row, index: usize) -> Option<&str> {
+        match row {
+            Row::PdfTheme => {
+                let (name, _) = self.themes.as_ref()?.get(index)?;
+                Some(name)
+            }
+            _ if row.is_font() => self.families.get(index).map(String::as_str),
+            _ => None,
+        }
+    }
+
+    fn shown(&self, row: Row) -> Shown {
         let on_off = |on: bool| Shown::Stepped(if on { "on" } else { "off" }.to_string());
         match row {
-            Row::BodyFont => Shown::Family(&self.body_family),
-            Row::CodeFont => Shown::Family(&self.code_family),
+            Row::BodyFont => Shown::Family(self.body_family.clone()),
+            Row::CodeFont => Shown::Family(self.code_family.clone()),
             Row::BodySize => Shown::Stepped(format!("{}", self.body_size as i32)),
             Row::CodeSize => Shown::Stepped(format!("{}", self.code_size as i32)),
             Row::InterfaceScale => Shown::Stepped(format!("{}%", ui_scale_label(self.ui_scale))),
@@ -486,6 +646,17 @@ impl Settings {
             Row::FrontMatter => Shown::Stepped(self.front_matter.name().to_string()),
             Row::SaveOnFocusLoss => on_off(self.save_on_focus_loss),
             Row::SaveAfterPause => Shown::Stepped(autosave::pause_label(self.save_after_pause)),
+            Row::PdfTheme => Shown::Named(self.pdf().theme.clone()),
+            Row::PdfBodyFont => Shown::Family(self.pdf().body_family.clone()),
+            Row::PdfBodySize => Shown::Stepped(format!("{:.0}", self.pdf().body_size)),
+            Row::PdfCodeFont => Shown::Family(self.pdf().code_family.clone()),
+            Row::PdfCodeSize => Shown::Stepped(format!("{:.0}", self.pdf().code_size)),
+            Row::PdfLineSpacing => Shown::Stepped(format!("{}%", self.pdf().line_spacing)),
+            Row::PdfPage => Shown::Stepped(self.pdf().page.label().to_string()),
+            Row::PdfOrientation => Shown::Stepped(self.pdf().orientation.label().to_string()),
+            Row::PdfPageNumbers => on_off(self.pdf().page_numbers),
+            Row::PdfFrontMatter => Shown::Stepped(self.pdf().front_matter.name().to_string()),
+            Row::PdfJustify => on_off(self.pdf().justify),
         }
     }
 
@@ -499,16 +670,26 @@ impl Settings {
         })
     }
 
-    /// Opens the list of families on the selected row, when it is a
-    /// font row.
+    /// Opens the list of the selected row, when it is a list row: on
+    /// the name the row holds, or on the first one when the list does
+    /// not have it. A list with no name does not open.
     fn open_pick(&mut self) {
         let Some(row) = self.current() else {
             return;
         };
-        let Some(current) = self.family(row) else {
+        let Some(current) = self.listed(row) else {
             return;
         };
-        let selected = self.families.iter().position(|f| f == current).unwrap_or(0);
+        if row == Row::PdfTheme && self.themes.is_none() {
+            self.themes = Some(theme::shelf(&self.theme_dirs));
+        }
+        let count = self.options(row);
+        if count == 0 {
+            return;
+        }
+        let selected = (0..count)
+            .find(|&index| self.option(row, index) == Some(current.as_str()))
+            .unwrap_or(0);
         self.pick = Some(Pick {
             row,
             selected,
@@ -516,17 +697,20 @@ impl Settings {
         });
     }
 
-    /// Applies the picked family and closes the list.
+    /// Applies the picked name and closes the list.
     fn choose(&mut self, index: usize) -> OverlayResult {
         let Some(pick) = self.pick.take() else {
             return OverlayResult::Open;
         };
-        let Some(family) = self.families.get(index) else {
+        let Some(name) = self.option(pick.row, index).map(str::to_string) else {
             return OverlayResult::Open;
         };
         match pick.row {
-            Row::BodyFont => self.body_family = family.clone(),
-            Row::CodeFont => self.code_family = family.clone(),
+            Row::BodyFont => self.body_family = name,
+            Row::CodeFont => self.code_family = name,
+            Row::PdfTheme => return self.pdf_change(|pdf| pdf.theme = name),
+            Row::PdfBodyFont => return self.pdf_change(|pdf| pdf.body_family = name),
+            Row::PdfCodeFont => return self.pdf_change(|pdf| pdf.code_family = name),
             _ => return OverlayResult::Open,
         }
         self.view_change()
@@ -556,6 +740,12 @@ impl Settings {
                 self.save_on_focus_loss = !self.save_on_focus_loss;
                 Action::SetSaveOnFocusLoss(self.save_on_focus_loss)
             }
+            Row::PdfPageNumbers => {
+                return Some(self.pdf_change(|pdf| pdf.page_numbers = !pdf.page_numbers));
+            }
+            Row::PdfJustify => {
+                return Some(self.pdf_change(|pdf| pdf.justify = !pdf.justify));
+            }
             Row::BodyFont
             | Row::CodeFont
             | Row::BodySize
@@ -565,7 +755,16 @@ impl Settings {
             | Row::CodeTextSpacing
             | Row::TextWidth
             | Row::FrontMatter
-            | Row::SaveAfterPause => return None,
+            | Row::SaveAfterPause
+            | Row::PdfTheme
+            | Row::PdfBodyFont
+            | Row::PdfBodySize
+            | Row::PdfCodeFont
+            | Row::PdfCodeSize
+            | Row::PdfLineSpacing
+            | Row::PdfPage
+            | Row::PdfOrientation
+            | Row::PdfFrontMatter => return None,
         };
         Some(OverlayResult::Apply(action))
     }
@@ -602,7 +801,30 @@ impl Settings {
                 self.save_after_pause = autosave::step_pause(self.save_after_pause, delta as i32);
                 return OverlayResult::Apply(Action::SetSaveAfterPause(self.save_after_pause));
             }
-            // A font row changes in its list, and an on/off row has
+            Some(Row::PdfBodySize) => {
+                return self.pdf_change(|pdf| pdf.body_size = step_size(pdf.body_size, delta));
+            }
+            Some(Row::PdfCodeSize) => {
+                return self.pdf_change(|pdf| pdf.code_size = step_size(pdf.code_size, delta));
+            }
+            Some(Row::PdfLineSpacing) => {
+                return self.pdf_change(|pdf| {
+                    pdf.line_spacing = step_spacing(pdf.line_spacing, delta as i32);
+                });
+            }
+            // The office sizes then the book sizes, around at each end.
+            Some(Row::PdfPage) => {
+                return self.pdf_change(|pdf| pdf.page = pdf.page.step(delta as i32));
+            }
+            Some(Row::PdfOrientation) => {
+                return self.pdf_change(|pdf| pdf.orientation = pdf.orientation.turned());
+            }
+            Some(Row::PdfFrontMatter) => {
+                return self.pdf_change(|pdf| {
+                    pdf.front_matter = pdf.front_matter.step(delta as i32);
+                });
+            }
+            // A list row changes in its list, and an on/off row has
             // flipped above.
             _ => return OverlayResult::Open,
         }
@@ -610,6 +832,10 @@ impl Settings {
     }
 
     fn pick_key(&mut self, key: &Key) -> OverlayResult {
+        let Some(row) = self.pick.as_ref().map(|pick| pick.row) else {
+            return OverlayResult::Open;
+        };
+        let count = self.options(row);
         let Some(pick) = self.pick.as_mut() else {
             return OverlayResult::Open;
         };
@@ -618,7 +844,7 @@ impl Settings {
                 self.pick = None;
             }
             Key::Named(NamedKey::ArrowDown) => {
-                pick.selected = (pick.selected + 1).min(self.families.len().saturating_sub(1));
+                pick.selected = (pick.selected + 1).min(count.saturating_sub(1));
                 pick.scroll = overlay::scroll_into_view(
                     pick.selected,
                     LIST_ROW_H,
@@ -645,7 +871,8 @@ impl Settings {
     }
 
     fn max_list_scroll(&self) -> f32 {
-        (self.families.len() as f32 * LIST_ROW_H - self.geometry.list_h).max(0.0)
+        let count = self.pick.as_ref().map_or(0, |pick| self.options(pick.row));
+        (count as f32 * LIST_ROW_H - self.geometry.list_h).max(0.0)
     }
 
     /// Places the panel in a window of `w` by `h` and records where
@@ -704,7 +931,10 @@ impl Overlay for Settings {
                 loop {
                     let index = first + slot;
                     let ry = list_top + offset + slot as f32 * LIST_ROW_H;
-                    if index >= self.families.len() || ry > list_bottom {
+                    let Some(name) = self.option(pick.row, index) else {
+                        break;
+                    };
+                    if ry > list_bottom {
                         break;
                     }
                     slot += 1;
@@ -718,12 +948,25 @@ impl Overlay for Settings {
                             overlay::row_highlight(theme),
                         );
                     }
-                    // Each family renders in itself, as its own preview.
+                    // A family is drawn in itself, as its own preview.
+                    // A theme is drawn after its two colors, and the
+                    // names of a list of themes start at one place,
+                    // with or without colors.
+                    let (name_x, family) = if pick.row.is_font() {
+                        (px + PAD, name)
+                    } else {
+                        let colors = self.themes.as_ref().and_then(|themes| themes.get(index));
+                        if let Some((_, Some((background, heading)))) = colors {
+                            painter.fill(px + PAD, ry + 6.0, 14.0, 14.0, 3.0, *background);
+                            painter.fill(px + PAD + 17.0, ry + 6.0, 14.0, 14.0, 3.0, *heading);
+                        }
+                        (px + PAD + SWATCHES_W, BODY_FAMILY)
+                    };
                     painter.text(
-                        px + PAD,
+                        name_x,
                         ry + 4.0,
-                        &self.families[index],
-                        &self.families[index],
+                        name,
+                        family,
                         15.0,
                         if index == pick.selected { 700 } else { 400 },
                         ui.overlay_fg,
@@ -835,8 +1078,19 @@ impl Overlay for Settings {
                             painter.text(
                                 value_x,
                                 ry + 8.0,
-                                family,
-                                family,
+                                &family,
+                                &family,
+                                15.0,
+                                400,
+                                ui.overlay_fg,
+                            );
+                        }
+                        Shown::Named(name) => {
+                            painter.text(
+                                value_x,
+                                ry + 8.0,
+                                &name,
+                                BODY_FAMILY,
                                 15.0,
                                 400,
                                 ui.overlay_fg,
@@ -896,7 +1150,7 @@ impl Overlay for Settings {
             Key::Named(NamedKey::Tab) => self.step_tab(if shift { -1 } else { 1 }),
             Key::Named(NamedKey::ArrowDown) => self.row = (self.row + 1).min(last),
             Key::Named(NamedKey::ArrowUp) => self.row = self.row.saturating_sub(1),
-            Key::Named(NamedKey::Enter) if self.current().is_some_and(Row::is_font) => {
+            Key::Named(NamedKey::Enter) if self.current().is_some_and(Row::is_list) => {
                 self.open_pick();
             }
             Key::Named(NamedKey::Enter | NamedKey::Space) => {
@@ -927,9 +1181,9 @@ impl Overlay for Settings {
             if y < list_top || y >= list_top + self.geometry.list_h {
                 return OverlayResult::Open;
             }
-            let scroll = pick.scroll;
+            let (row, scroll) = (pick.row, pick.scroll);
             let index = ((y - list_top + scroll) / LIST_ROW_H).floor() as usize;
-            if index < self.families.len() {
+            if index < self.options(row) {
                 return self.choose(index);
             }
             return OverlayResult::Open;
@@ -949,7 +1203,7 @@ impl Overlay for Settings {
         if x < self.geometry.value_x {
             return OverlayResult::Open;
         }
-        if rows[self.row].is_font() {
+        if rows[self.row].is_list() {
             self.open_pick();
             return OverlayResult::Open;
         }
@@ -986,7 +1240,9 @@ impl Overlay for Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::export::{Orientation, PageSize};
     use crate::style::fonts::FontStore;
+    use crate::style::theme::Rgba;
     use crate::ui::overlay::Action;
     use tiny_skia::Pixmap;
 
@@ -1026,21 +1282,89 @@ mod tests {
             code_text_spacing: 100,
             text_width: None,
             front_matter: FrontMatterLook::Table,
+            theme: "dracula".to_string(),
+            pdf: None,
+            theme_dirs: Vec::new(),
             // A page 1920 wide in the code face at 20: 1612.8 px of
             // text, 11.99 px a character.
             fits: 134.0,
         }
     }
 
+    const PAPER: Rgba = Rgba {
+        r: 250,
+        g: 240,
+        b: 230,
+        a: 255,
+    };
+    const INK: Rgba = Rgba {
+        r: 20,
+        g: 40,
+        b: 160,
+        a: 255,
+    };
+
+    /// The themes the list of the PDF's theme row offers in the tests:
+    /// one with its two colors, and three whose file gave none.
+    fn themes() -> Vec<theme::Choice> {
+        vec![
+            ("paper".to_string(), Some((PAPER, INK))),
+            ("black-and-white".to_string(), None),
+            ("dracula".to_string(), None),
+            ("nord".to_string(), None),
+        ]
+    }
+
+    fn families() -> Vec<String> {
+        vec![
+            "Courier Prime".to_string(),
+            "DejaVu Sans".to_string(),
+            "Other Font".to_string(),
+        ]
+    }
+
+    /// The dialog on a settings file with no export table.
     fn settings() -> Settings {
-        Settings::new(
-            vec![
-                "Courier Prime".to_string(),
-                "DejaVu Sans".to_string(),
-                "Other Font".to_string(),
-            ],
-            values(),
-        )
+        let mut s = Settings::new(families(), values());
+        s.themes = Some(themes());
+        s
+    }
+
+    /// A saved export table.
+    fn table() -> ExportSettings {
+        ExportSettings {
+            theme: "nord".to_string(),
+            body_size: 11.0,
+            code_size: 9.0,
+            ..ExportSettings::default()
+        }
+    }
+
+    /// The dialog on a settings file with the table of `table`.
+    fn settings_with_table() -> Settings {
+        let mut s = Settings::new(
+            families(),
+            Values {
+                pdf: Some(table()),
+                ..values()
+            },
+        );
+        s.themes = Some(themes());
+        s
+    }
+
+    /// What an export renders with under some values of the dialog: the
+    /// saved table, or the seed.
+    fn pdf_of(values: &Values) -> ExportSettings {
+        values.pdf.clone().unwrap_or_else(|| {
+            ExportSettings::seeded(
+                &values.theme,
+                &values.body_family,
+                &values.code_family,
+                values.body_size,
+                values.code_size,
+            )
+        })
     }
 
     fn press(s: &mut Settings, key: NamedKey) -> OverlayResult {
@@ -1093,14 +1417,20 @@ mod tests {
             code_text_spacing: s.code_text_spacing,
             text_width: s.text_width,
             front_matter: s.front_matter,
+            theme: s.theme.clone(),
+            pdf: s.pdf.clone(),
+            theme_dirs: s.theme_dirs.clone(),
             fits: s.fits,
         }
     }
 
     /// The rows whose value differs between two states of the dialog.
+    /// A row of the PDF tab is compared on the table the dialog keeps:
+    /// with none kept the tab shows the seed, which a step of the Text
+    /// tab moves and no PDF row has set.
     fn changed(before: &Values, s: &Settings) -> Vec<Row> {
         let now = held(s);
-        let pairs = [
+        let mut pairs = vec![
             (Row::BodyFont, before.body_family != now.body_family),
             (Row::CodeFont, before.code_family != now.code_family),
             (Row::BodySize, before.body_size != now.body_size),
@@ -1132,6 +1462,22 @@ mod tests {
             (Row::TextWidth, before.text_width != now.text_width),
             (Row::FrontMatter, before.front_matter != now.front_matter),
         ];
+        if let Some(pdf) = &now.pdf {
+            let was = pdf_of(before);
+            pairs.extend([
+                (Row::PdfTheme, was.theme != pdf.theme),
+                (Row::PdfBodyFont, was.body_family != pdf.body_family),
+                (Row::PdfBodySize, was.body_size != pdf.body_size),
+                (Row::PdfCodeFont, was.code_family != pdf.code_family),
+                (Row::PdfCodeSize, was.code_size != pdf.code_size),
+                (Row::PdfLineSpacing, was.line_spacing != pdf.line_spacing),
+                (Row::PdfPage, was.page != pdf.page),
+                (Row::PdfOrientation, was.orientation != pdf.orientation),
+                (Row::PdfPageNumbers, was.page_numbers != pdf.page_numbers),
+                (Row::PdfFrontMatter, was.front_matter != pdf.front_matter),
+                (Row::PdfJustify, was.justify != pdf.justify),
+            ]);
+        }
         pairs
             .into_iter()
             .filter(|(_, differs)| *differs)
@@ -1177,14 +1523,19 @@ mod tests {
             }
             (Row::TextWidth, Action::SetTextWidth(chars)) => *chars == s.text_width,
             (Row::FrontMatter, Action::SetFrontMatter(look)) => *look == s.front_matter,
+            // A row of the PDF tab gives the table the dialog keeps.
+            (row, Action::SetExport(pdf)) if Tab::Pdf.rows().contains(&row) => {
+                s.pdf.as_ref() == Some(&**pdf)
+            }
             _ => false,
         }
     }
 
     /// General has what is not about the text: the window, typing, the
-    /// editor's saves. Text has how the text looks.
+    /// editor's saves. Text has how the text looks on the screen. PDF
+    /// has what an export renders with, and no row that exports.
     #[test]
-    fn the_dialog_has_two_tabs_general_then_text() {
+    fn the_dialog_has_three_tabs_general_text_then_pdf() {
         let tabs: Vec<(&str, Vec<&str>)> = TABS
             .iter()
             .map(|tab| {
@@ -1220,6 +1571,22 @@ mod tests {
                         "Front matter",
                     ]
                 ),
+                (
+                    "PDF",
+                    vec![
+                        "Theme",
+                        "Body font",
+                        "Body size",
+                        "Code font",
+                        "Code size",
+                        "Line spacing",
+                        "Page",
+                        "Orientation",
+                        "Page numbers",
+                        "Front matter",
+                        "Justify",
+                    ]
+                ),
             ]
         );
     }
@@ -1240,13 +1607,13 @@ mod tests {
             assert!(matches!(press(&mut s, NamedKey::Tab), OverlayResult::Open));
             seen.push(s.tab);
         }
-        assert_eq!(seen, [Tab::Text, Tab::General, Tab::Text], "Tab");
+        assert_eq!(seen, [Tab::Text, Tab::Pdf, Tab::General], "Tab");
         let mut back = Vec::new();
         for _ in 0..3 {
             assert!(matches!(shift_tab(&mut s), OverlayResult::Open));
             back.push(s.tab);
         }
-        assert_eq!(back, [Tab::General, Tab::Text, Tab::General], "Shift+Tab");
+        assert_eq!(back, [Tab::Pdf, Tab::Text, Tab::General], "Shift+Tab");
     }
 
     /// The keys stop on each tab, and each tab has a row.
@@ -1316,9 +1683,21 @@ mod tests {
     /// times for "Markdown spacing", five times for "Plain text
     /// spacing" (`497-spacing.sh`), six times for "Text width"
     /// (`487-width.sh`), eight times for "Front matter"
-    /// (`506-front.sh`).
+    /// (`506-front.sh`), and `Tab` twice then twice for the PDF's
+    /// "Body size", five times for its "Line spacing", six times for
+    /// its "Page", nine times for its "Front matter" and ten times for
+    /// its "Justify" (`513-pdf-tab.sh`, `502-pdf-spacing.sh`,
+    /// `506-front.sh`).
     #[test]
     fn the_rows_are_where_the_recipes_count_them() {
+        assert_eq!(TABS[2], Tab::Pdf);
+        let pdf = Tab::Pdf.rows();
+        assert_eq!(pdf.first(), Some(&Row::PdfTheme));
+        assert_eq!(pdf.get(2), Some(&Row::PdfBodySize));
+        assert_eq!(pdf.get(5), Some(&Row::PdfLineSpacing));
+        assert_eq!(pdf.get(6), Some(&Row::PdfPage));
+        assert_eq!(pdf.get(9), Some(&Row::PdfFrontMatter));
+        assert_eq!(pdf.get(10), Some(&Row::PdfJustify));
         let general = Tab::General.rows();
         assert_eq!(general.get(2), Some(&Row::InputMethod));
         assert_eq!(general.get(3), Some(&Row::CopyOnRightClick));
@@ -1382,7 +1761,7 @@ mod tests {
                     _ => NamedKey::ArrowRight,
                 };
                 let result = press(&mut s, key);
-                if row.is_font() {
+                if row.is_list() {
                     assert!(matches!(result, OverlayResult::Open), "{row:?}");
                     assert!(changed(&before, &s).is_empty(), "{row:?}");
                     continue;
@@ -1400,14 +1779,19 @@ mod tests {
     /// name, and the family chosen there is the row's.
     #[test]
     fn a_font_row_opens_its_list_and_sets_its_family() {
-        for row in [Row::BodyFont, Row::CodeFont] {
+        for row in [
+            Row::BodyFont,
+            Row::CodeFont,
+            Row::PdfBodyFont,
+            Row::PdfCodeFont,
+        ] {
             let mut s = settings();
             select(&mut s, row);
             let before = held(&s);
             press(&mut s, NamedKey::Enter);
             let pick = s.pick.as_ref().expect("the font list is open");
             assert_eq!(pick.row, row);
-            assert_eq!(s.families[pick.selected], *s.family(row).unwrap());
+            assert_eq!(s.families[pick.selected], s.listed(row).unwrap());
             // Tab is the list's key while it is open, and it does nothing.
             press(&mut s, NamedKey::Tab);
             assert!(s.pick.is_some());
@@ -1421,8 +1805,384 @@ mod tests {
             };
             assert!(s.pick.is_none());
             assert_eq!(changed(&before, &s), [row]);
-            assert_eq!(s.family(row).map(String::as_str), Some("Other Font"));
+            assert_eq!(s.listed(row).as_deref(), Some("Other Font"));
             assert!(action_of(row, &action, &s), "{row:?}");
+        }
+    }
+
+    /// With no export table the PDF tab shows what `Ctrl+P` would use:
+    /// the seed from the reading values, which follows a step of the
+    /// Text tab. The first step of a PDF row keeps the whole table,
+    /// the seed with it, and the Text tab then moves it no more.
+    #[test]
+    fn the_pdf_tab_follows_the_reading_values_until_a_first_step() {
+        let seed =
+            |body| ExportSettings::seeded("dracula", "DejaVu Sans", "Courier Prime", body, 20.0);
+        let mut s = settings();
+        assert!(s.pdf.is_none());
+        assert_eq!(*s.pdf(), seed(22.0));
+        assert!(s.pdf().justify, "justified at install");
+        select(&mut s, Row::BodySize);
+        press(&mut s, NamedKey::ArrowRight);
+        assert!(s.pdf.is_none(), "a step of the Text tab keeps no table");
+        assert!(matches!(s.shown(Row::PdfBodySize), Shown::Stepped(text) if text == "23"));
+        select(&mut s, Row::PdfPage);
+        let OverlayResult::Apply(Action::SetExport(pdf)) = press(&mut s, NamedKey::ArrowRight)
+        else {
+            panic!("the row gives the table");
+        };
+        let kept = ExportSettings {
+            page: PageSize::Letter,
+            ..seed(23.0)
+        };
+        assert_eq!(*pdf, kept, "the step, and the seed with it");
+        assert_eq!(s.pdf.as_ref(), Some(&kept));
+        select(&mut s, Row::BodySize);
+        press(&mut s, NamedKey::ArrowLeft);
+        assert_eq!(s.body_size, 22.0);
+        assert!(
+            matches!(s.shown(Row::PdfBodySize), Shown::Stepped(text) if text == "23"),
+            "the table no longer follows"
+        );
+    }
+
+    /// The PDF tab opens on the saved table, whatever the reading
+    /// values are.
+    #[test]
+    fn the_pdf_tab_opens_on_the_saved_table() {
+        let s = settings_with_table();
+        assert_eq!(*s.pdf(), table());
+        assert!(matches!(s.shown(Row::PdfTheme), Shown::Named(name) if name == "nord"));
+        assert!(matches!(s.shown(Row::PdfBodySize), Shown::Stepped(text) if text == "11"));
+        assert!(matches!(s.shown(Row::BodySize), Shown::Stepped(text) if text == "22"));
+        assert!(matches!(s.shown(Row::PdfPage), Shown::Stepped(text) if text == "A4"));
+        assert!(matches!(s.shown(Row::PdfOrientation), Shown::Stepped(text) if text == "portrait"));
+        assert!(matches!(s.shown(Row::PdfJustify), Shown::Stepped(text) if text == "on"));
+    }
+
+    /// A step that changes nothing gives no action and keeps no table:
+    /// a size at its end, and the theme the row already holds chosen
+    /// again in its list.
+    #[test]
+    fn a_step_of_a_pdf_row_that_changes_nothing_keeps_no_table() {
+        let mut s = settings();
+        s.body_size = SIZE_MAX;
+        select(&mut s, Row::PdfBodySize);
+        assert!(matches!(
+            press(&mut s, NamedKey::ArrowRight),
+            OverlayResult::Open
+        ));
+        assert!(s.pdf.is_none());
+        select(&mut s, Row::PdfTheme);
+        press(&mut s, NamedKey::Enter);
+        assert!(s.pick.is_some(), "the list of themes is open");
+        assert!(matches!(
+            press(&mut s, NamedKey::Enter),
+            OverlayResult::Open
+        ));
+        assert!(s.pick.is_none());
+        assert!(s.pdf.is_none());
+        // With a table, a step at an end leaves it as it is.
+        let mut s = settings_with_table();
+        select(&mut s, Row::PdfLineSpacing);
+        for _ in 0..12 {
+            press(&mut s, NamedKey::ArrowRight);
+        }
+        assert_eq!(s.pdf().line_spacing, SPACING_MAX);
+        let before = s.pdf.clone();
+        assert!(matches!(
+            press(&mut s, NamedKey::ArrowRight),
+            OverlayResult::Open
+        ));
+        assert_eq!(s.pdf, before);
+    }
+
+    /// The step of a PDF row: its value in the table it gives.
+    fn pdf_step(s: &mut Settings, key: NamedKey) -> ExportSettings {
+        match press(s, key) {
+            OverlayResult::Apply(Action::SetExport(pdf)) => *pdf,
+            _ => panic!("{key:?} gives the table"),
+        }
+    }
+
+    /// The two sizes of the PDF step by one between 8 and 32.
+    #[test]
+    fn the_sizes_of_the_pdf_step_by_one_within_their_range() {
+        let mut s = settings_with_table();
+        select(&mut s, Row::PdfBodySize);
+        assert_eq!(pdf_step(&mut s, NamedKey::ArrowLeft).body_size, 10.0);
+        for _ in 0..40 {
+            press(&mut s, NamedKey::ArrowRight);
+        }
+        assert_eq!(s.pdf().body_size, SIZE_MAX, "held at the top");
+        for _ in 0..40 {
+            press(&mut s, NamedKey::ArrowLeft);
+        }
+        assert_eq!(s.pdf().body_size, SIZE_MIN, "held at the bottom");
+        assert_eq!(s.pdf().code_size, 9.0, "the other size did not move");
+        select(&mut s, Row::PdfCodeSize);
+        assert_eq!(pdf_step(&mut s, NamedKey::ArrowRight).code_size, 10.0);
+        assert_eq!(s.body_size, 22.0, "nor did the size of the screen");
+        assert!(
+            matches!(press(&mut s, NamedKey::Enter), OverlayResult::Open),
+            "a number has nothing to flip"
+        );
+    }
+
+    /// The PDF's line spacing steps by ten between 40 and 200, and
+    /// Enter and Space leave it.
+    #[test]
+    fn the_line_spacing_of_the_pdf_steps_by_ten_within_its_range() {
+        let mut s = settings_with_table();
+        select(&mut s, Row::PdfLineSpacing);
+        assert!(matches!(s.shown(Row::PdfLineSpacing), Shown::Stepped(text) if text == "100%"));
+        assert_eq!(pdf_step(&mut s, NamedKey::ArrowLeft).line_spacing, 90);
+        assert!(matches!(s.shown(Row::PdfLineSpacing), Shown::Stepped(text) if text == "90%"));
+        for _ in 0..30 {
+            press(&mut s, NamedKey::ArrowRight);
+        }
+        assert_eq!(s.pdf().line_spacing, 200, "held at the top");
+        for _ in 0..30 {
+            press(&mut s, NamedKey::ArrowLeft);
+        }
+        assert_eq!(s.pdf().line_spacing, 40, "held at the bottom");
+        for key in [NamedKey::Enter, NamedKey::Space] {
+            assert!(matches!(press(&mut s, key), OverlayResult::Open));
+        }
+        assert!(s.pick.is_none(), "no list opens");
+        assert_eq!(s.pdf().line_spacing, 40);
+        assert_eq!(s.markdown_spacing, 100, "the screen's spacing did not move");
+    }
+
+    /// The page goes around its six sizes, the orientation between its
+    /// two, and the look of the front matter around its three.
+    #[test]
+    fn the_page_the_orientation_and_the_front_matter_of_the_pdf_go_around() {
+        let mut s = settings_with_table();
+        select(&mut s, Row::PdfPage);
+        let mut pages = Vec::new();
+        for key in [
+            NamedKey::ArrowRight,
+            NamedKey::ArrowRight,
+            NamedKey::ArrowRight,
+            NamedKey::ArrowLeft,
+        ] {
+            pages.push(pdf_step(&mut s, key).page);
+        }
+        assert_eq!(
+            pages,
+            [
+                PageSize::Letter,
+                PageSize::Legal,
+                PageSize::A5,
+                PageSize::Legal
+            ]
+        );
+        assert!(matches!(s.shown(Row::PdfPage), Shown::Stepped(text) if text == "Legal"));
+        select(&mut s, Row::PdfOrientation);
+        let mut turns = Vec::new();
+        for key in [
+            NamedKey::ArrowRight,
+            NamedKey::ArrowRight,
+            NamedKey::ArrowLeft,
+        ] {
+            turns.push(pdf_step(&mut s, key).orientation);
+        }
+        assert_eq!(
+            turns,
+            [
+                Orientation::Landscape,
+                Orientation::Portrait,
+                Orientation::Landscape
+            ]
+        );
+        select(&mut s, Row::PdfFrontMatter);
+        assert!(
+            matches!(s.shown(Row::PdfFrontMatter), Shown::Stepped(text) if text == "table"),
+            "the table with no key"
+        );
+        let mut looks = Vec::new();
+        for key in [
+            NamedKey::ArrowRight,
+            NamedKey::ArrowRight,
+            NamedKey::ArrowRight,
+            NamedKey::ArrowLeft,
+        ] {
+            looks.push(pdf_step(&mut s, key).front_matter.name());
+        }
+        assert_eq!(looks, ["text", "hidden", "table", "hidden"]);
+        assert_eq!(
+            s.front_matter,
+            FrontMatterLook::Table,
+            "the screen's look did not move"
+        );
+    }
+
+    /// "Page numbers" and "Justify" flip as each on/off row of the
+    /// dialog: either arrow, Space and Enter. Both are on with no key.
+    #[test]
+    fn the_two_on_off_rows_of_the_pdf_flip_with_the_arrows_space_and_enter() {
+        type Read = fn(&ExportSettings) -> bool;
+        let rows: [(Row, Read); 2] = [
+            (Row::PdfPageNumbers, |pdf| pdf.page_numbers),
+            (Row::PdfJustify, |pdf| pdf.justify),
+        ];
+        for (row, read) in rows {
+            let mut s = settings();
+            select(&mut s, row);
+            assert!(read(&s.pdf()), "{row:?} is on at install");
+            let mut seen = Vec::new();
+            for key in [
+                NamedKey::ArrowRight,
+                NamedKey::ArrowLeft,
+                NamedKey::Space,
+                NamedKey::Enter,
+            ] {
+                let before = held(&s);
+                let pdf = pdf_step(&mut s, key);
+                assert_eq!(changed(&before, &s), [row], "{key:?}");
+                seen.push(read(&pdf));
+            }
+            assert_eq!(seen, [false, true, false, true], "{row:?}");
+        }
+    }
+
+    /// Enter on the PDF's theme row opens the list of the themes under
+    /// the row's name, on the theme the row holds. The theme chosen
+    /// there is the PDF's, and the window's theme is not asked to
+    /// change. Escape closes the list before the dialog.
+    #[test]
+    fn the_theme_row_of_the_pdf_opens_its_list_and_sets_its_theme() {
+        let mut s = settings_with_table();
+        select(&mut s, Row::PdfTheme);
+        assert_eq!(Row::PdfTheme.keys().split(' ').nth(2), Some("theme"));
+        press(&mut s, NamedKey::Enter);
+        let pick = s.pick.as_ref().expect("the list of themes is open");
+        assert_eq!(pick.row, Row::PdfTheme);
+        assert_eq!(s.option(Row::PdfTheme, pick.selected), Some("nord"));
+        assert_eq!(s.options(Row::PdfTheme), themes().len());
+        assert!(
+            matches!(press(&mut s, NamedKey::Escape), OverlayResult::Open),
+            "the list closes and the dialog stays"
+        );
+        assert!(s.pick.is_none());
+        assert_eq!(s.pdf().theme, "nord");
+        press(&mut s, NamedKey::Enter);
+        for _ in 0..themes().len() {
+            press(&mut s, NamedKey::ArrowUp);
+        }
+        let before = held(&s);
+        let OverlayResult::Apply(Action::SetExport(pdf)) = press(&mut s, NamedKey::Enter) else {
+            panic!("the list gives the table");
+        };
+        assert_eq!(pdf.theme, "paper");
+        assert_eq!(changed(&before, &s), [Row::PdfTheme]);
+        assert_eq!(s.theme, "dracula", "the window's theme is as it was");
+        assert!(matches!(
+            press(&mut s, NamedKey::Escape),
+            OverlayResult::Close
+        ));
+        // A theme the list does not have, a file that is gone: the list
+        // opens on its first name.
+        let mut s = Settings::new(
+            families(),
+            Values {
+                pdf: Some(ExportSettings {
+                    theme: "gone".to_string(),
+                    ..table()
+                }),
+                ..values()
+            },
+        );
+        s.themes = Some(themes());
+        select(&mut s, Row::PdfTheme);
+        press(&mut s, NamedKey::Enter);
+        assert_eq!(s.pick.as_ref().map(|pick| pick.selected), Some(0));
+    }
+
+    /// The themes are read from their directories when the list first
+    /// opens, in the order of the theme browser. A list with no theme
+    /// does not open.
+    #[test]
+    fn the_themes_are_read_when_their_list_first_opens() {
+        let dir = std::env::temp_dir().join(format!("oryx-settings-themes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("night.toml"),
+            "[surface]\nbackground = \"#000000\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("paper.toml"),
+            "[surface]\nbackground = \"#ffffff\"\n",
+        )
+        .unwrap();
+        let mut s = Settings::new(
+            families(),
+            Values {
+                theme: "night".to_string(),
+                theme_dirs: vec![dir.clone()],
+                ..values()
+            },
+        );
+        select(&mut s, Row::PdfTheme);
+        assert!(s.themes.is_none(), "no file is read before the list opens");
+        press(&mut s, NamedKey::Enter);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let names: Vec<&str> = (0..s.options(Row::PdfTheme))
+            .filter_map(|index| s.option(Row::PdfTheme, index))
+            .collect();
+        assert_eq!(
+            names,
+            ["paper", "night"],
+            "the light one, then the dark one"
+        );
+        assert_eq!(s.pick.as_ref().map(|pick| pick.selected), Some(1));
+        let mut none = Settings::new(families(), values());
+        select(&mut none, Row::PdfTheme);
+        assert!(matches!(
+            press(&mut none, NamedKey::Enter),
+            OverlayResult::Open
+        ));
+        assert!(none.pick.is_none(), "a list with no theme does not open");
+    }
+
+    /// The PDF tab and its three lists are painted: each theme of the
+    /// list after the room of its two colors, and the two colors where
+    /// the file gave them.
+    #[test]
+    fn the_list_of_themes_shows_the_two_colors_of_a_theme() {
+        let mut fonts = FontStore::new();
+        let theme = Theme::default_dark();
+        let mut s = settings_with_table();
+        for row in [Row::PdfBodyFont, Row::PdfCodeFont, Row::PdfTheme] {
+            select(&mut s, row);
+            let mut pixmap = Pixmap::new(1000, 700).unwrap();
+            let mut painter = Painter::new(&mut pixmap, &mut fonts, None, 1.0);
+            s.draw(&mut painter, &theme, false);
+            drop(painter);
+            press(&mut s, NamedKey::Enter);
+            assert_eq!(s.pick.as_ref().map(|pick| pick.row), Some(row));
+            let mut pixmap = Pixmap::new(1000, 700).unwrap();
+            let mut painter = Painter::new(&mut pixmap, &mut fonts, None, 1.0);
+            s.draw(&mut painter, &theme, false);
+            drop(painter);
+            if row == Row::PdfTheme {
+                let g = s.geometry;
+                let at = |x: f32, slot: usize| {
+                    let y = g.list_top + slot as f32 * LIST_ROW_H + 13.0;
+                    let pixel = pixmap
+                        .pixel((g.panel.0 + PAD + x) as u32, y as u32)
+                        .unwrap();
+                    (pixel.red(), pixel.green(), pixel.blue())
+                };
+                assert_eq!(at(7.0, 0), (PAPER.r, PAPER.g, PAPER.b), "the background");
+                assert_eq!(at(24.0, 0), (INK.r, INK.g, INK.b), "the heading");
+                let bg = theme.ui.overlay_bg;
+                assert_eq!(at(7.0, 1), (bg.r, bg.g, bg.b), "a theme with no colors");
+            }
+            press(&mut s, NamedKey::Escape);
         }
     }
 
@@ -1945,10 +2705,11 @@ mod tests {
             heights.windows(2).all(|pair| pair[0] == pair[1]),
             "{heights:?}"
         );
-        // The first window is 600 px high: the panel leaves 40 px
-        // above and under it. A tab of nine rows makes it 516 px, and
-        // a tenth row in a tab asks the question again.
-        assert!(heights[0] <= 600.0 - 80.0, "inside the first window");
+        // The first window is 600 px high. The eleven rows of the PDF
+        // tab make the panel 596 px, and a twelfth row in a tab asks
+        // the question again.
+        assert_eq!(heights[0], 596.0);
+        assert!(heights[0] <= 600.0, "inside the first window");
     }
 
     /// The read of Task 419 found a line that ran past the border of
@@ -2023,7 +2784,10 @@ mod tests {
             lines.push(under);
             press(&mut s, NamedKey::Tab);
         }
-        assert_eq!(lines, [[true, false], [false, true]]);
+        let alone: Vec<Vec<bool>> = (0..TABS.len())
+            .map(|open| (0..TABS.len()).map(|slot| slot == open).collect())
+            .collect();
+        assert_eq!(lines, alone);
     }
 
     #[test]
@@ -2033,7 +2797,8 @@ mod tests {
             .flat_map(|tab| tab.rows())
             .map(|row| row.label());
         let tabs = TABS.iter().map(|tab| tab.label());
-        for label in rows.chain(tabs) {
+        // "PDF" is written as the name it is.
+        for label in rows.chain(tabs).filter(|label| *label != "PDF") {
             let mut letters = label.chars();
             assert!(letters.next().is_some_and(char::is_uppercase), "{label}");
             assert!(letters.all(|c| !c.is_uppercase()), "{label}");
@@ -2068,15 +2833,26 @@ mod tests {
                 assert!(keys.contains("tab: next tab"), "{row:?}");
                 assert!(keys.contains("esc: close"), "{row:?}");
                 assert_eq!(keys.contains("enter: change font"), row.is_font());
-                assert_eq!(keys.contains("adjust"), !row.is_font(), "{row:?}");
+                assert_eq!(keys.contains("enter: change theme"), *row == Row::PdfTheme);
+                assert_eq!(keys.contains("adjust"), !row.is_list(), "{row:?}");
             }
         }
+        // The rows of the PDF tab say that they are the PDF's, and the
+        // first one names the key that exports.
+        for row in Tab::Pdf.rows() {
+            let line = row.applies_to();
+            assert!(line.contains("PDF") || line.contains("page"), "{line}");
+        }
+        assert!(Row::PdfTheme.applies_to().ends_with("+P exports"));
+        assert_eq!(Row::PdfBodyFont.applies_to(), Row::PdfBodySize.applies_to());
+        assert_eq!(Row::PdfCodeFont.applies_to(), Row::PdfCodeSize.applies_to());
     }
 
     /// Any order of keys, clicks, drags and wheel steps leaves the
-    /// dialog on a row of its tab and an open font list on its font
-    /// row. What an event changes is the value of the selected row and
-    /// no other, and its action is that row's.
+    /// dialog on a row of its tab and an open list on its list row.
+    /// What an event changes is the value of the selected row and no
+    /// other, and its action is that row's. The export table is first
+    /// kept by a change of a row of the PDF tab.
     #[test]
     #[ignore]
     fn fuzz_settings() {
@@ -2157,8 +2933,8 @@ mod tests {
                 let row = row.unwrap();
                 if let Some(pick) = &s.pick {
                     prop_assert_eq!(pick.row, row);
-                    prop_assert!(row.is_font());
-                    prop_assert!(pick.selected < s.families.len());
+                    prop_assert!(row.is_list());
+                    prop_assert!(pick.selected < s.options(row));
                 }
                 let now = changed(&before, &s);
                 prop_assert!(
@@ -2170,6 +2946,16 @@ mod tests {
                 prop_assert!((UI_SCALE_MIN..=UI_SCALE_MAX).contains(&s.ui_scale));
                 prop_assert!((SPACING_MIN..=SPACING_MAX).contains(&s.code_text_spacing));
                 prop_assert!((SPACING_MIN..=SPACING_MAX).contains(&s.markdown_spacing));
+                let pdf = s.pdf().into_owned();
+                prop_assert!((SIZE_MIN..=SIZE_MAX).contains(&pdf.body_size));
+                prop_assert!((SIZE_MIN..=SIZE_MAX).contains(&pdf.code_size));
+                prop_assert!((SPACING_MIN..=SPACING_MAX).contains(&pdf.line_spacing));
+                if before.pdf.is_none() && s.pdf.is_some() {
+                    prop_assert!(
+                        now.len() == 1 && Tab::Pdf.rows().contains(&row),
+                        "a table kept on {:?}, with {:?} changed", row, now
+                    );
+                }
                 match result {
                     OverlayResult::Open => prop_assert!(now.is_empty()),
                     OverlayResult::Apply(action) => {

@@ -47,7 +47,7 @@ use oryx::style::theme::{self, Rgba, Theme};
 use oryx::ui::busy::{self, Busy};
 use oryx::ui::compose;
 use oryx::ui::confirm;
-use oryx::ui::export::{ExportDialog, ExportProgress};
+use oryx::ui::export::ExportProgress;
 use oryx::ui::goto::{self, GotoState};
 use oryx::ui::help;
 use oryx::ui::history::{self, History};
@@ -2442,7 +2442,6 @@ impl App {
         match cmd {
             Command::OpenFile => self.open_dialog(),
             Command::Export => self.export_now(),
-            Command::ExportSettings => self.toggle_export_settings(),
             Command::Reload => self.reload(),
             Command::Refetch => self.refetch(),
             Command::Sidebar => self.toggle_sidebar(),
@@ -7936,6 +7935,9 @@ impl App {
                     code_text_spacing: self.config.code_text_spacing,
                     text_width: self.config.text_width,
                     front_matter: self.config.front_matter,
+                    theme: self.config.theme.clone(),
+                    pdf: self.config.export.clone(),
+                    theme_dirs: theme_dirs(),
                     fits,
                 },
             )));
@@ -8777,63 +8779,16 @@ impl App {
         self.reload_now();
     }
 
-    /// Starts an export with the saved settings, or the ones seeded from
-    /// the appearance settings when nothing was ever exported. Does
+    /// Starts an export with the PDF's settings: the rows of the PDF
+    /// tab of the settings dialog, or the ones seeded from the
+    /// appearance settings while none of them was ever changed. Does
     /// nothing without a document, since there would be nothing to write.
     fn export_now(&mut self) {
         if self.path.is_none() {
             return;
         }
-        let settings = self.export_settings();
+        let settings = self.config.export_settings();
         self.start_export(settings);
-    }
-
-    /// The saved export settings, or the ones seeded from the appearance
-    /// settings the first time anything is exported. Justification
-    /// follows the viewer's preference for the open document's kind, so
-    /// the page exports the way it reads.
-    fn export_settings(&self) -> ExportSettings {
-        let mut settings = self
-            .config
-            .export
-            .clone()
-            .unwrap_or_else(|| ExportSettings::seeded_from(&self.config));
-        settings.justify = justify_pref(&self.config, &self.document);
-        settings
-    }
-
-    /// Opens the export settings dialog on a working copy of them.
-    fn toggle_export_settings(&mut self) {
-        if self.path.is_none() {
-            return;
-        }
-        if self.overlay.is_some() {
-            self.overlay = None;
-            return;
-        }
-        let mut themes: Vec<(String, Option<(Rgba, Rgba)>)> = Vec::new();
-        for dir in theme_dirs() {
-            for entry in theme::scan(&dir) {
-                if themes.iter().any(|(name, _)| *name == entry.name) {
-                    continue;
-                }
-                let preview = theme::preview(&entry.path);
-                themes.push((entry.name, preview));
-            }
-        }
-        // The same shelves the browser shows: light first, dark after.
-        themes.sort_by(|a, b| (theme::dark_rank(&a.1), &a.0).cmp(&(theme::dark_rank(&b.1), &b.0)));
-        let settings = self.export_settings();
-        let dialog = ExportDialog::new(
-            settings,
-            self.fonts.families(),
-            themes,
-            self.document.justifiable(),
-            // A book is prose with no front matter.
-            self.document.justifiable() && self.document.book_id.is_none(),
-        );
-        self.overlay = Some(Box::new(dialog));
-        self.request_redraw();
     }
 
     /// Asks where the file goes, then starts the pass that writes it.
@@ -9486,13 +9441,12 @@ impl App {
                     self.set_live_theme(preview);
                 }
             }
-            OverlayResult::Apply(Action::Export(settings)) => {
-                // The dialog is the reader's statement of preference, so
-                // it persists whether or not the export then completes.
-                self.config.export = Some(*settings.clone());
-                config::save(&self.config);
-                self.overlay = None;
-                self.start_export(*settings);
+            OverlayResult::Apply(Action::SetExport(settings)) => {
+                // The next export reads the table (`export_now`), and
+                // so does a copy for its colors (`selection_html`). The
+                // window shows nothing of it.
+                self.config.export = Some(*settings);
+                self.view_dirty = true;
             }
             OverlayResult::Apply(Action::PreviewTheme(theme)) => {
                 self.set_live_theme(*theme);
@@ -9685,7 +9639,7 @@ impl App {
     /// The selection as HTML in the export theme, its pictures from the
     /// image cache and its formulas painted by the layout.
     fn selection_html(&mut self, sel: &Selection) -> String {
-        let settings = self.export_settings();
+        let settings = self.config.export_settings();
         let (theme, _) = export::resolve_theme(&theme_dirs(), &settings.theme, &self.theme);
         let mut pictures = export::html::PagePictures {
             theme: &theme,

@@ -66,7 +66,7 @@ Math support covers TeX, LaTeX, AMS, KaTeX, and MediaWiki syntax, typeset with S
 
 Oryx includes 34 themes (12 exclusive to Oryx), each defining 51 color tokens so every Markdown and syntax element has distinct styling. Press `Ctrl+T` to browse themes with instant live preview using the arrow keys, `Enter` to apply, or `Escape` to cancel. A theme editor is also included to customize existing themes or create your own with live preview.
 
-`Ctrl+P` exports the current document using the same rendering engine that draws the screen, preserving exact layout, fonts, syntax highlighting, and math, while turning headings into PDF bookmarks. Oryx handles pagination cleanly: it avoids splitting text lines, images, or table rows across page breaks and prevents orphaned headings at the bottom of a page. Export theme, fonts, and page size are configured separately via `Ctrl+Shift+P` (including a `black-and-white` theme for monochrome output), so you can read in a dark theme and export to a light page without switching.
+`Ctrl+P` exports the current document using the same rendering engine that draws the screen, preserving exact layout, fonts, syntax highlighting, and math, while turning headings into PDF bookmarks. Oryx handles pagination cleanly: it avoids splitting text lines, images, or table rows across page breaks and prevents orphaned headings at the bottom of a page. Export theme, fonts, and page size are configured separately in the PDF tab of the settings (`Ctrl+,`), including a `black-and-white` theme for monochrome output, so you can read in a dark theme and export to a light page without switching.
 
 <p align="center"><img src="images/themes.png" alt="The Oryx theme browser open over a document" width="800"></p>
 
@@ -113,9 +113,8 @@ A few consistent rules apply across the app: `Escape` closes the active overlay 
 | `Ctrl+G` | Go to a line:column |
 | `Alt+Left` / `Alt+Right` | Back and forward |
 | `Ctrl+T` | Choose a theme |
-| `Ctrl+,` | Settings: fonts, sizes, line numbers, status bar, text width, line spacing, front matter, autosave, input method, copy on right click |
+| `Ctrl+,` | Settings: fonts, sizes, line numbers, status bar, text width, line spacing, front matter, autosave, input method, copy on right click, PDF settings |
 | `Ctrl+P` | Export to PDF |
-| `Ctrl+Shift+P` | PDF export settings |
 | `F1` | All shortcuts and the markdown syntax |
 
 On macOS, substitute `Cmd` for `Ctrl`, and use `Cmd+[` / `Cmd+]` to navigate back and forward.

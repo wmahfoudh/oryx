@@ -13,7 +13,6 @@ pub enum Command {
     Sidebar,
     HiddenFiles,
     Export,
-    ExportSettings,
     Help,
     Settings,
     ThemeBrowser,
@@ -78,14 +77,13 @@ pub enum Command {
 impl Command {
     /// Every variant. One test checks each entry has a row in the table,
     /// another that every command a row binds is listed here.
-    pub const ALL: [Command; 67] = [
+    pub const ALL: [Command; 66] = [
         Command::OpenFile,
         Command::Reload,
         Command::Refetch,
         Command::Sidebar,
         Command::HiddenFiles,
         Command::Export,
-        Command::ExportSettings,
         Command::Help,
         Command::Settings,
         Command::ThemeBrowser,
@@ -631,7 +629,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
     },
     Shortcut {
         keys: "Ctrl+,",
-        action: "Settings: fonts, sizes, interface scale, line numbers, status bar, text width, line spacing, front matter, autosave, input method and copy on right click",
+        action: "Settings: fonts, sizes, interface scale, line numbers, status bar, text width, line spacing, front matter, autosave, input method, copy on right click and the PDF's settings",
         section: "View",
         bindings: &[
             (Binding::Ctrl(","), Command::Settings),
@@ -679,12 +677,6 @@ pub const SHORTCUTS: &[Shortcut] = &[
         action: "Export to PDF",
         section: "Export",
         bindings: &[(Binding::Ctrl("p"), Command::Export)],
-    },
-    Shortcut {
-        keys: "Ctrl+Shift+P",
-        action: "Choose export settings, then export",
-        section: "Export",
-        bindings: &[(Binding::CtrlShift("p"), Command::ExportSettings)],
     },
     Shortcut {
         keys: "F1",
@@ -1963,13 +1955,13 @@ mod tests {
         assert_eq!(command(&chr("0"), true, false), Some(Command::ZoomReset));
     }
 
+    /// `Ctrl+P` exports with or without Shift. The PDF's settings are a
+    /// tab of the settings dialog, and no row names `Ctrl+Shift+P`.
     #[test]
-    fn the_print_pair_exports() {
+    fn ctrl_p_exports_with_or_without_shift() {
         assert_eq!(command(&chr("p"), true, false), Some(Command::Export));
-        assert_eq!(
-            command(&chr("P"), true, true),
-            Some(Command::ExportSettings)
-        );
+        assert_eq!(command(&chr("P"), true, true), Some(Command::Export));
+        assert!(SHORTCUTS.iter().all(|row| row.keys != "Ctrl+Shift+P"));
     }
 
     #[test]
