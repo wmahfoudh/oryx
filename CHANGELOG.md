@@ -51,6 +51,7 @@
 - Oryx no longer crashes on a pattern where a group refers to itself, such as `(?:(\1|a)b){2}`. Before, it crashed as you typed the pattern.
 - A pattern such as `\bhttps?://\S+` is now found in an 8 MB file. Before, the search bar called it an invalid pattern there.
 - A flag set inside a group now ends with the group: `X(a(?i)b)c` no longer finds `XaBC`.
+- A search typed below a closed `<details>` section now starts from the match in the view. Before, it could select a match inside the closed section, and the page did not move.
 
 #### Justified text
 
