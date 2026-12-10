@@ -52,6 +52,7 @@
 - A pattern such as `\bhttps?://\S+` is now found in an 8 MB file. Before, the search bar called it an invalid pattern there.
 - A flag set inside a group now ends with the group: `X(a(?i)b)c` no longer finds `XaBC`.
 - A search typed below a closed `<details>` section now starts from the match in the view. Before, it could select a match inside the closed section, and the page did not move.
+- A search typed on a page whose footnotes are written under their paragraphs now starts from the match in the view. Before, it could jump to a footnote at the end of the page.
 
 #### Justified text
 
