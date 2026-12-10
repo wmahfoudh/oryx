@@ -768,6 +768,49 @@ fn incremental_pagination_matches_the_one_shot_pages() {
     }
 }
 
+/// A table under some paragraphs: a short row, a row whose cell wraps
+/// over three lines, and a last row of one line.
+fn table_under(above: usize) -> String {
+    let mut source = "Filler paragraph here.\n\n".repeat(above);
+    source.push_str("| Setting | What it does |\n|---|---|\n| first | short |\n");
+    source.push_str(
+        "| second | A cell written long enough that it wraps over several lines inside its \
+         column and makes the row band tall, with a few words more so that it takes three \
+         lines of the page at this size. |\n",
+    );
+    source.push_str("| last | x |\n");
+    source
+}
+
+/// A row kept whole above a last row of one line is in both paginators
+/// (Task 512): pages cut while the layout grows are the pages cut at
+/// once, with a break at each place of the table.
+#[test]
+fn incremental_pagination_matches_the_one_shot_pages_on_a_table_with_a_short_last_row() {
+    for above in 0..80 {
+        let doc = markdown::parse(table_under(above).as_str());
+        let (geometry, cfg) = geometry_and_cfg();
+        let mut fonts = FontStore::new();
+        let mut media = MediaCache::offline(PathBuf::from("tests/fixtures"));
+        let lay = layout(
+            &doc,
+            &Theme::default_dark(),
+            &mut fonts,
+            &mut media,
+            &cfg,
+            geometry.width,
+        );
+        let whole = paginate(&doc, &lay, &geometry);
+        for stride in [1usize, 7, 1000] {
+            let sliced = paginate_in_slices(&doc, stride);
+            assert_eq!(
+                sliced, whole,
+                "{above} paragraphs above the table, stride {stride}"
+            );
+        }
+    }
+}
+
 /// The pad of a quote's panel is in both paginators: pages cut while
 /// the layout grows are the pages cut at once, with a break at each
 /// place of a panel.

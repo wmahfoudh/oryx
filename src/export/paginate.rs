@@ -290,6 +290,20 @@ fn forced_break(
     j
 }
 
+/// The row band an item is in, when the band fits the content box:
+/// such a row travels whole. None for an item outside a table, and in
+/// a row taller than the box, whose lines flow. The band is read as
+/// `extended_bottom` reads it.
+fn whole_row(layout: &LayoutDoc, item: &Item, content: f32) -> Option<usize> {
+    let row = layout
+        .table_rows
+        .partition_point(|band| band.top <= item.top + SLACK)
+        .checked_sub(1)?;
+    let band = &layout.table_rows[row];
+    let fits = band.bottom - band.top <= DocY::from(content) + SLACK;
+    (fits && item.top >= band.top - SLACK && item.top < band.bottom).then_some(row)
+}
+
 /// Whether a break before item `k` is one of the ones that read badly.
 /// The page currently starts at item `i`.
 fn rejected(
@@ -297,9 +311,18 @@ fn rejected(
     layout: &LayoutDoc,
     items: &[Item],
     spans: &HashMap<usize, (usize, usize)>,
+    content: f32,
     i: usize,
     k: usize,
 ) -> bool {
+    // A row that fits a page is not cut. The fit never ends a page
+    // inside one, since each line of the row reaches the band's bottom
+    // (`extended_bottom`). A break that the rule of the lone line moves
+    // back, a line at a time, can fall there.
+    let row = whole_row(layout, &items[k], content);
+    if row.is_some() && row == whole_row(layout, &items[k - 1], content) {
+        return true;
+    }
     let (Some(previous), Some(next)) = (items[k - 1].block(layout), items[k].block(layout)) else {
         return false;
     };
@@ -431,7 +454,7 @@ pub fn paginate(doc: &Document, layout: &LayoutDoc, geometry: &PageGeometry) -> 
         } else if j < items.len() {
             let mut candidate = j;
             loop {
-                if !rejected(doc, layout, &items, &spans, i, candidate) {
+                if !rejected(doc, layout, &items, &spans, content, i, candidate) {
                     j = candidate;
                     break;
                 }
@@ -682,7 +705,7 @@ impl Paginator {
             }
             let mut candidate = j;
             loop {
-                if !rejected(doc, layout, &self.items, &self.spans, i, candidate) {
+                if !rejected(doc, layout, &self.items, &self.spans, content, i, candidate) {
                     j = candidate;
                     break;
                 }
@@ -1598,6 +1621,60 @@ mod rules {
                 }
             }
         }
+    }
+
+    /// A row of several lines stays whole where the rule of the lone
+    /// line moves a break back. Above a last row of one line the break
+    /// went back one line, into the row, and the next page started at
+    /// the row's band with the row's last lines (Task 512). A front
+    /// matter's rows are rows of this kind. The sweep puts a break at
+    /// each place of the table: paragraphs above it, keys above the
+    /// long value in the front matter.
+    #[test]
+    fn a_row_above_a_last_row_of_one_line_stays_whole() {
+        let g = geometry();
+        let long = "A cell written long enough that it wraps over several lines inside its \
+                    column and makes the row band tall, with a few words more so that it \
+                    takes three lines of the page at this size.";
+        let mut cut = Vec::new();
+        let mut pages_seen = 0;
+        for above in 0..80 {
+            let mut table = "Filler paragraph here.\n\n".repeat(above);
+            table.push_str("| Setting | What it does |\n|---|---|\n| first | short |\n");
+            table.push_str(&format!("| second | {long} |\n| last | x |\n"));
+            let mut front = String::from("---\n");
+            for key in 0..above {
+                front.push_str(&format!("key{key}: value {key}\n"));
+            }
+            front.push_str(&format!("second: {long}\nlast: x\n---\n\nA paragraph.\n"));
+            for (name, src) in [("table", table), ("front matter", front)] {
+                let doc = markdown::parse(src.as_str());
+                let l = laid_out(&doc);
+                let pages = paginate(&doc, &l, &g);
+                pages_seen = pages_seen.max(pages.len());
+                for (n, row) in l.table_rows.iter().enumerate() {
+                    if row.bottom - row.top > DocY::from(g.content_height()) {
+                        continue;
+                    }
+                    let on = pages
+                        .iter()
+                        .filter(|page| {
+                            l.runs[page.runs.clone()]
+                                .iter()
+                                .any(|run| run.baseline > row.top && run.baseline < row.bottom)
+                        })
+                        .count();
+                    if on > 1 {
+                        cut.push((name, above, n));
+                    }
+                }
+            }
+        }
+        assert!(pages_seen > 1, "the sweep crosses a page");
+        assert!(
+            cut.is_empty(),
+            "rows on two pages (document, lines above, row): {cut:?}"
+        );
     }
 
     /// A row taller than the page cannot stay atomic, so it flows like
