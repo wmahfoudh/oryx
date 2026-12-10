@@ -1307,10 +1307,13 @@ impl View {
     /// the exact row once the layout holds it, and until then the seat
     /// of its line, made once (`caret_due`). True once the view is
     /// settled, the reader moved it, or nothing more can come. In
-    /// typewriter mode the row comes to the middle of the view.
+    /// typewriter mode the row comes to the middle of the view, unless
+    /// the search bar is open: the keys are then the bar's, the edit
+    /// is a replace, and the search has shown the next match. The
+    /// smallest move keeps that match in the view when both fit.
     pub(super) fn settle_caret(&mut self, page: &mut Page) -> bool {
         let view_h = page.view_h;
-        let centers = page.centers();
+        let centers = page.centers() && !page.searching;
         let (Some(caret), Some(lay)) = (page.caret, page.lay) else {
             return page.caret.is_none();
         };
@@ -2247,6 +2250,9 @@ mod tests {
         searching: bool,
         matches: Vec<Selection>,
         current: usize,
+        /// The place a replace left the search to go on from: a frame
+        /// takes it (`App::sync_search`).
+        seek: Option<usize>,
         /// What the picture of the wait showed in the last frame: its
         /// row, the count of rows and the pieces of a very long line.
         /// `App::preview` keeps the picture; the bench builds it when
@@ -2321,6 +2327,7 @@ mod tests {
                 searching: false,
                 matches: Vec::new(),
                 current: 0,
+                seek: None,
                 shown: None,
                 wanted: None,
                 page_wanted: None,
@@ -2467,6 +2474,19 @@ mod tests {
             }
             self.slide();
             let before = self.view.scroll_y;
+            // `App::sync_search` for the place a replace left: the
+            // first match at that place or after it is the current
+            // one, shown in the view before the caret is paid the
+            // view it is owed.
+            if let (Some(offset), Some(lay)) = (self.seek, self.lay.as_ref()) {
+                self.seek = None;
+                self.current =
+                    search::first_from_offset(lay, &self.doc, &self.matches, offset).unwrap_or(0);
+                if let Some((top, line_h)) = self.match_top() {
+                    let (view, page) = self.page();
+                    view.show_match(&page, top, line_h, false);
+                }
+            }
             {
                 let (view, page) = self.page();
                 view.settle_landing(&page);
@@ -2849,6 +2869,37 @@ mod tests {
             }
             self.current = search::step(self.current, self.matches.len(), true);
             self.scroll_match_into_view();
+        }
+
+        /// Enter in the replace row: `App::replace_current`. The
+        /// current match is replaced by the path of `App::apply_edit`
+        /// that drops the layout, the caret is seated after it and owed
+        /// its view, and the search is left the place to go on from.
+        fn replace(&mut self, query: &str, with: &str) -> bool {
+            let Some(found) = self.matches.get(self.current) else {
+                return false;
+            };
+            let (from, to) = found.ordered();
+            let (Some(start), Some(end)) = (
+                caret::model_offset(&self.doc, &from),
+                caret::model_offset(&self.doc, &to),
+            ) else {
+                return false;
+            };
+            let edit_view = {
+                let (view, page) = self.page();
+                view.edit_view(&page, start)
+            };
+            self.text.replace_range(start..end, with);
+            self.doc = edit::rendered_document(FileKind::Text, &self.text);
+            self.lay = None;
+            self.view.keep_edit_view(edit_view);
+            let after = start + with.len();
+            self.caret = Some(Caret::at(after));
+            self.view.owe_caret();
+            self.matches = search::matches(&self.doc, query);
+            self.seek = Some(after);
+            true
         }
 
         /// The line the current match is on, counted from one.
@@ -6173,6 +6224,58 @@ mod tests {
         // Back up to the first line: the view ends at the top again.
         bench.key_then_rest(Motion::DocStart);
         assert_eq!(bench.view.scroll_y, 0.0);
+    }
+
+    /// A replace with the search bar open moves the view as with the
+    /// mode off: the search shows the next match, and the view the
+    /// replace owes the caret is the smallest move, which keeps both
+    /// in the view when they fit. Each word is four rows above the next
+    /// one, between half a view and a view. A reload with the bar open
+    /// follows the same rule. In a file measured whole the next match
+    /// is in the view. At a slow pace the bench has no rule for a match
+    /// whose rows are not placed yet (`App::settle_search_anchor`), and
+    /// the two modes are compared alone.
+    #[test]
+    fn a_replace_in_typewriter_mode_moves_the_view_as_with_the_mode_off() {
+        let text: String = (1..=300)
+            .map(|n| {
+                if n >= 60 && n % 4 == 0 {
+                    format!("line {n} zebra\n")
+                } else {
+                    format!("line {n}\n")
+                }
+            })
+            .collect();
+        for pace in [usize::MAX, 40] {
+            let mut ends = Vec::new();
+            for typewriter in [false, true] {
+                let mut bench = Bench::new(text.clone(), true, pace);
+                bench.typewriter = typewriter;
+                bench.settle(REST);
+                bench.query("zebra");
+                bench.settle(REST);
+                let mut scrolls = Vec::new();
+                for step in 0..3 {
+                    assert!(bench.replace("zebra", "ok"), "a match to replace");
+                    bench.settle(REST);
+                    let (top, line_h) = bench.match_top().expect("a next match");
+                    let scroll = bench.view.scroll_y;
+                    let shown = top >= scroll
+                        && top + DocY::from(line_h) <= scroll + DocY::from(bench.view_h);
+                    assert!(
+                        shown || pace != usize::MAX,
+                        "pace {pace}, mode {typewriter}, replace {step}: \
+                         the next match at {top} is out of the view at {scroll}"
+                    );
+                    scrolls.push(scroll);
+                }
+                bench.reload(bench.text.clone());
+                bench.settle(REST);
+                scrolls.push(bench.view.scroll_y);
+                ends.push(scrolls);
+            }
+            assert_eq!(ends[0], ends[1], "pace {pace}: the mode off, then on");
+        }
     }
 
     /// With the mode off the same keys make the smallest move: the row
