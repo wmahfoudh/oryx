@@ -204,8 +204,6 @@ With `Markdown spacing` and `Plain text spacing`, in the Text tab of the setting
 
 The PDF has a separate setting, `Line spacing`, in the PDF tab of the settings.
 
-The PDF is unaffected.
-
 ### Writing
 
 The usual keys work: typing, selecting, `Ctrl+X` and `Ctrl+V`, `Ctrl+Z` to undo, `Ctrl+Shift+Z` or `Ctrl+Y` to redo. Typing stays instant in a file of several megabytes.
