@@ -10,6 +10,7 @@ use cosmic_text::{Align, Attrs, Buffer, Family, Metrics, Shaping, Style, Weight}
 use crate::style::fonts::line_width;
 
 use super::metrics;
+use crate::doc::frontmatter::{web_address, FrontMatter, Piece as FrontPiece, Row as FrontRow};
 use crate::doc::images::MediaCache;
 use crate::doc::model::{
     space_separator, AlertKind, Block, BlockKind, CodeBody, ColumnAlign, Document, Marker, Span,
@@ -60,6 +61,9 @@ pub struct ViewConfig {
     /// layout keeps them for what reads it afterwards
     /// (`LayoutDoc::measures`).
     pub measures: metrics::Measures,
+    /// How the front matter of a markdown file is shown. The layout
+    /// keeps it for what reads a run of the block afterwards.
+    pub front_matter: FrontMatterLook,
 }
 
 impl Default for ViewConfig {
@@ -77,6 +81,7 @@ impl Default for ViewConfig {
             gutter: 0.0,
             column: None,
             measures: metrics::Measures::STANDARD,
+            front_matter: FrontMatterLook::Table,
         }
     }
 }
@@ -102,6 +107,66 @@ impl DirectionMode {
             DirectionMode::Rtl => DirectionMode::Ltr,
             DirectionMode::Ltr => DirectionMode::Auto,
         }
+    }
+}
+
+/// How a page shows the front matter of a markdown file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FrontMatterLook {
+    /// A table of the keys and their values.
+    #[default]
+    Table,
+    /// The lines of the file.
+    Text,
+    /// Nothing, for the block that is the first of the file.
+    Hidden,
+}
+
+impl FrontMatterLook {
+    pub const ALL: [FrontMatterLook; 3] = [
+        FrontMatterLook::Table,
+        FrontMatterLook::Text,
+        FrontMatterLook::Hidden,
+    ];
+
+    /// The word of the settings file and of the dialogs.
+    pub fn name(self) -> &'static str {
+        match self {
+            FrontMatterLook::Table => "table",
+            FrontMatterLook::Text => "text",
+            FrontMatterLook::Hidden => "hidden",
+        }
+    }
+
+    /// The look a word names.
+    pub fn named(word: &str) -> Option<FrontMatterLook> {
+        FrontMatterLook::ALL
+            .into_iter()
+            .find(|look| look.name() == word)
+    }
+
+    /// The look `by` places after this one, around at each end.
+    pub fn step(self, by: i32) -> FrontMatterLook {
+        let count = FrontMatterLook::ALL.len() as i32;
+        let at = FrontMatterLook::ALL
+            .iter()
+            .position(|look| *look == self)
+            .unwrap_or(0) as i32;
+        FrontMatterLook::ALL[(at + by).rem_euclid(count) as usize]
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for FrontMatterLook {
+    /// A word the settings file does not know, or a value that is no
+    /// word, reads as the table. An error here would give each other
+    /// setting of the file its default.
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = toml::Value::deserialize(deserializer)?;
+        Ok(value
+            .as_str()
+            .and_then(FrontMatterLook::named)
+            .unwrap_or_default())
     }
 }
 
@@ -177,11 +242,12 @@ fn model_span(doc: &Document, block: usize, span: usize) -> Option<&Span> {
     }
 }
 
-/// The display text a model reference slices: the span's text, or the
-/// code line's for code blocks.
+/// The display text a model reference slices: the span's text, the
+/// code line's for code blocks, or the line's for a front matter.
 fn model_text(doc: &Document, block: usize, span: usize) -> &str {
     match &doc.blocks[block].kind {
         BlockKind::CodeBlock { lines, .. } => lines.line(&doc.source, span),
+        BlockKind::Frontmatter(matter) => matter.line(&doc.source, span),
         _ => model_span(doc, block, span)
             .map(|s| s.text(&doc.source))
             .unwrap_or(""),
@@ -280,8 +346,12 @@ pub struct LayoutDoc {
     /// here. Inside a pass the engine reads the settings instead, since
     /// a scratch layout has the standard ones.
     measures: metrics::Measures,
+    /// How the layout shows a front matter, set by `layout_begin`: a
+    /// value of the table can be a link, a line of the text is none.
+    front_matter: FrontMatterLook,
     /// Synthesized display text with no model home: markers, alert
-    /// titles, frontmatter lines, expanded math, placeholder alts.
+    /// titles, the commas of a front matter's list, expanded math,
+    /// placeholder alts.
     /// Append-only; side references slice it.
     pub side: String,
     /// Every placed block's recorded position, whether or not its
@@ -986,6 +1056,14 @@ impl LayoutDoc {
                 .find(|(block, _)| *block == run.block)
                 .map(|(_, target)| target.as_str());
         }
+        if let BlockKind::Frontmatter(matter) = &doc.blocks.get(run.block)?.kind {
+            let TextRef::Model { start, .. } = run.text else {
+                return None;
+            };
+            return (self.front_matter != FrontMatterLook::Text)
+                .then(|| matter.link_at(&doc.source, run.span, start as usize))
+                .flatten();
+        }
         model_span(doc, run.block, run.span)?.link.as_deref()
     }
 
@@ -1676,6 +1754,9 @@ pub struct LayoutPass {
     /// Model blocks considered so far; above the order's length when
     /// folded blocks were skipped.
     covered: usize,
+    /// The front matter that is the first block of the file is not
+    /// shown: the look of the settings the pass started with.
+    hides_front: bool,
     notes_start: usize,
     has_notes: bool,
     cursor: DocY,
@@ -2456,8 +2537,9 @@ pub fn layout_begin(
     // selection and copy keep their mapping. Blocks folded inside a
     // closed details group never enter the order; a toggle restarts the
     // pass, so visibility is fixed for its lifetime.
+    let hides_front = cfg.front_matter == FrontMatterLook::Hidden;
     let (body_order, mut note_order): (Vec<usize>, Vec<usize>) = (0..doc.blocks.len())
-        .filter(|&i| doc.block_visible(i))
+        .filter(|&i| doc.block_visible(i) && !(hides_front && leading_front(&doc.blocks[i])))
         .partition(|&i| !matches!(doc.blocks[i].kind, BlockKind::FootnoteDef { .. }));
     note_order.sort_by_key(|&i| footnote_number(&doc.blocks[i]));
     let notes_start = body_order.len();
@@ -2468,6 +2550,7 @@ pub fn layout_begin(
         order,
         position: 0,
         covered: doc.blocks.len(),
+        hides_front,
         notes_start,
         has_notes,
         cursor: 0.0,
@@ -2499,7 +2582,15 @@ pub fn layout_begin(
     out.code_family = family.to_string();
     out.code_size = size * cfg.zoom;
     out.measures = cfg.measures;
+    out.front_matter = cfg.front_matter;
     (out, pass)
+}
+
+/// Whether a block is the front matter that opens its file, the one
+/// the "hidden" look takes out of the page. A block between two fences
+/// further down stays, so that no text of a page goes out of view.
+fn leading_front(block: &Block) -> bool {
+    matches!(&block.kind, BlockKind::Frontmatter(matter) if matter.leading)
 }
 
 /// Extends a pass over a document that grew by appending blocks, the
@@ -2516,8 +2607,9 @@ pub fn layout_extend(doc: &Document, pass: &mut LayoutPass) -> bool {
     if doc.blocks.len() <= covered {
         return true;
     }
+    let hides_front = pass.hides_front;
     let (body, mut notes): (Vec<usize>, Vec<usize>) = (covered..doc.blocks.len())
-        .filter(|&i| doc.block_visible(i))
+        .filter(|&i| doc.block_visible(i) && !(hides_front && leading_front(&doc.blocks[i])))
         .partition(|&i| !matches!(doc.blocks[i].kind, BlockKind::FootnoteDef { .. }));
     notes.sort_by_key(|&i| footnote_number(&doc.blocks[i]));
     // A pass that placed its last block in a quote closed the panel
@@ -2952,7 +3044,7 @@ fn block_metrics(block: &Block, cfg: &ViewConfig, plain: bool) -> Option<(Option
         | BlockKind::Table { .. }
         | BlockKind::Image { .. }
         | BlockKind::MathBlock { .. }
-        | BlockKind::Frontmatter { .. }
+        | BlockKind::Frontmatter(_)
         | BlockKind::ChapterBreak { .. }
         | BlockKind::PageBreak => cfg.body_size * cfg.zoom,
         BlockKind::FootnoteDef { .. } => 0.85 * cfg.body_size * cfg.zoom,
@@ -3405,12 +3497,12 @@ pub(crate) fn shape_kind(
             avail,
             scratch,
         ),
-        BlockKind::Frontmatter { entries } => layout_frontmatter(
+        BlockKind::Frontmatter(matter) => layout_frontmatter(
             fonts,
             theme,
             cfg,
             source,
-            entries,
+            matter,
             block_index,
             x_base,
             0.0,
@@ -6204,14 +6296,23 @@ pub(crate) fn alert_color(theme: &Theme, kind: AlertKind) -> Rgba {
     }
 }
 
-/// Frontmatter panel: dim key-value lines on `frontmatter_bg`.
+/// The key column of a front matter's table: 40% of the panel at most.
+const FRONT_KEY_SHARE: f32 = 0.4;
+/// The space between the two columns of the table, in ems of its text.
+const FRONT_GAP_EM: f32 = 1.5;
+/// How far a nested key is set in from the key it is under, in ems.
+const FRONT_INDENT_EM: f32 = 1.25;
+
+/// The front matter's panel on `frontmatter_bg`: a table of the keys
+/// and their values, or the lines of the file when the look is the
+/// text or when the block is not a list of keys.
 #[allow(clippy::too_many_arguments)]
 fn layout_frontmatter(
     fonts: &mut FontStore,
     theme: &Theme,
     cfg: &ViewConfig,
     source: &str,
-    entries: &[(String, String)],
+    matter: &FrontMatter,
     block_index: usize,
     x0: f32,
     y0: DocY,
@@ -6220,41 +6321,41 @@ fn layout_frontmatter(
 ) -> DocY {
     let pad = 12.0 * cfg.zoom;
     let radius = metrics::CORNER_RADIUS * cfg.zoom;
-    let mut spans = Vec::new();
-    for (index, (key, value)) in entries.iter().enumerate() {
-        if index > 0 {
-            spans.push(Span::plain("\n"));
-        }
-        spans.push(Span::plain(format!("{key}: {value}")));
-    }
-    let base = BlockStyle {
-        size: 0.85 * cfg.body_size * cfg.zoom,
-        color: theme.blocks.frontmatter_fg,
-        bold: false,
-        block_index,
-        justify: false,
-        align: None,
-    };
-    let runs_mark = out.runs.len();
     let rects_mark = out.rects.len();
-    let text_h = shape_block(
-        fonts,
-        theme,
-        cfg,
-        source,
-        &spans,
-        false,
-        &base,
-        x0 + pad,
-        y0 + DocY::from(pad),
-        avail - 2.0 * pad,
-        out,
-    );
-    // Selection addresses frontmatter by entry; the synthesized list
-    // interleaves newline spans, so the entry is half the span index.
-    for run in &mut out.runs[runs_mark..] {
-        run.span /= 2;
-    }
+    // The hidden look takes the first block of a file out of the page;
+    // a block further down is shown as the table.
+    let rows = match cfg.front_matter {
+        FrontMatterLook::Text => None,
+        FrontMatterLook::Table | FrontMatterLook::Hidden => matter.rows(),
+    };
+    let (x, y, width) = (x0 + pad, y0 + DocY::from(pad), avail - 2.0 * pad);
+    let text_h = match rows {
+        Some(rows) => front_table(
+            fonts,
+            theme,
+            cfg,
+            source,
+            matter,
+            rows,
+            block_index,
+            x,
+            y,
+            width,
+            out,
+        ),
+        None => front_lines(
+            fonts,
+            theme,
+            cfg,
+            source,
+            matter,
+            block_index,
+            x,
+            y,
+            width,
+            out,
+        ),
+    };
     let box_h = text_h + DocY::from(2.0 * pad);
     out.rects.splice(
         rects_mark..rects_mark,
@@ -6267,6 +6368,226 @@ fn layout_frontmatter(
         ],
     );
     box_h
+}
+
+/// The style of a front matter's text, in `color`.
+fn front_style(cfg: &ViewConfig, color: Rgba, block_index: usize) -> BlockStyle {
+    BlockStyle {
+        size: 0.85 * cfg.body_size * cfg.zoom,
+        color,
+        bold: false,
+        block_index,
+        justify: false,
+        align: None,
+    }
+}
+
+/// The lines of a front matter as the file has them, in the faint
+/// color. A run is a slice of its line.
+#[allow(clippy::too_many_arguments)]
+fn front_lines(
+    fonts: &mut FontStore,
+    theme: &Theme,
+    cfg: &ViewConfig,
+    source: &str,
+    matter: &FrontMatter,
+    block_index: usize,
+    x: f32,
+    y: DocY,
+    width: f32,
+    out: &mut LayoutDoc,
+) -> DocY {
+    let mut spans = Vec::new();
+    for index in 0..matter.len() {
+        if index > 0 {
+            spans.push(Span::plain("\n"));
+        }
+        spans.push(Span::plain(matter.line(source, index)));
+    }
+    let base = front_style(cfg, theme.blocks.frontmatter_fg, block_index);
+    let mark = out.runs.len();
+    let height = shape_block(
+        fonts, theme, cfg, source, &spans, true, &base, x, y, width, out,
+    );
+    // The spans are a line then a break, in turn: a run's line is half
+    // the number of its span.
+    for run in &mut out.runs[mark..] {
+        run.span /= 2;
+    }
+    height
+}
+
+/// A front matter as a table: a row per key, the key in the faint
+/// color at the left, its value in the text color at the right, a
+/// nested key set in under its key. Returns the height.
+#[allow(clippy::too_many_arguments)]
+fn front_table(
+    fonts: &mut FontStore,
+    theme: &Theme,
+    cfg: &ViewConfig,
+    source: &str,
+    matter: &FrontMatter,
+    rows: &[FrontRow],
+    block_index: usize,
+    x: f32,
+    y: DocY,
+    width: f32,
+    out: &mut LayoutDoc,
+) -> DocY {
+    // The keys are at the left whatever direction the file forces, as
+    // the columns of a table keep their order.
+    let cell_cfg = ViewConfig {
+        direction: DirectionMode::Auto,
+        ..cfg.clone()
+    };
+    let cfg = &cell_cfg;
+    let key_style = front_style(cfg, theme.blocks.frontmatter_fg, block_index);
+    let value_style = front_style(cfg, theme.text.body, block_index);
+    let size = key_style.size;
+    let step = FRONT_INDENT_EM * size;
+    let inset = |row: &FrontRow| f32::from(row.depth) * step;
+    let mut widest = 0.0f32;
+    for row in rows {
+        let mut alone = LayoutDoc::default();
+        front_cell(
+            fonts,
+            theme,
+            cfg,
+            source,
+            matter,
+            std::slice::from_ref(&row.key),
+            false,
+            false,
+            &key_style,
+            0.0,
+            0.0,
+            100_000.0,
+            &mut alone,
+        );
+        widest = widest.max(cell_right_edge(&alone) + inset(row));
+    }
+    // One pixel of slack, as a table's column has: a key shaped alone
+    // and a key shaped in its column can differ by a font's fallback.
+    let key_w = (widest.ceil() + 1.0).min(FRONT_KEY_SHARE * width);
+    let value_x = key_w + FRONT_GAP_EM * size;
+    let value_w = (width - value_x).max(20.0);
+    let between = DocY::from(cfg.measures.small_gap(size));
+    let line = DocY::from(cfg.measures.row(size));
+    let mut top = y;
+    for (index, row) in rows.iter().enumerate() {
+        if index > 0 {
+            top += between;
+        }
+        let key_h = front_cell(
+            fonts,
+            theme,
+            cfg,
+            source,
+            matter,
+            std::slice::from_ref(&row.key),
+            false,
+            false,
+            &key_style,
+            x + inset(row),
+            top,
+            (key_w - inset(row)).max(20.0),
+            out,
+        );
+        let value_h = front_cell(
+            fonts,
+            theme,
+            cfg,
+            source,
+            matter,
+            &row.value,
+            row.stacked(),
+            !row.stacked(),
+            &value_style,
+            x + value_x,
+            top,
+            value_w,
+            out,
+        );
+        let height = key_h.max(value_h).max(line);
+        // A page break of the export does not cut a row that fits a
+        // page, as it does not cut a table's.
+        out.table_rows.push(TableRow {
+            block: block_index,
+            top,
+            bottom: top + height,
+        });
+        top += height;
+    }
+    top - y
+}
+
+/// Shapes pieces of a front matter's lines as one cell at (`x`, `y`):
+/// one under the other when `stacked`, else on one line with a comma
+/// between two of them. A run of a piece is a slice of its line in the
+/// file, addressed as the lines of the block are, so a place in the
+/// table is a place in the file. A comma is the layout's own text.
+/// With `links`, a piece that is a web address is in the link's color
+/// (`LayoutDoc::run_link` answers it). Returns the height.
+#[allow(clippy::too_many_arguments)]
+fn front_cell(
+    fonts: &mut FontStore,
+    theme: &Theme,
+    cfg: &ViewConfig,
+    source: &str,
+    matter: &FrontMatter,
+    pieces: &[FrontPiece],
+    stacked: bool,
+    links: bool,
+    base: &BlockStyle,
+    x: f32,
+    y: DocY,
+    width: f32,
+    out: &mut LayoutDoc,
+) -> DocY {
+    if pieces.is_empty() {
+        return 0.0;
+    }
+    let mut spans: Vec<Span> = Vec::new();
+    // The piece each span shows, none for a break or a comma.
+    let mut shown: Vec<Option<&FrontPiece>> = Vec::new();
+    for (index, piece) in pieces.iter().enumerate() {
+        if index > 0 {
+            spans.push(Span::plain(if stacked { "\n" } else { ", " }));
+            shown.push(None);
+        }
+        let text = matter.text(source, piece);
+        let mut span = Span::plain(text);
+        if links && web_address(text) {
+            span.link = Some(text.to_string());
+        }
+        spans.push(span);
+        shown.push(Some(piece));
+    }
+    let mark = out.runs.len();
+    let height = shape_block(
+        fonts, theme, cfg, source, &spans, true, base, x, y, width, out,
+    );
+    for index in mark..out.runs.len() {
+        let span = out.runs[index].span;
+        let TextRef::Model { start, len } = out.runs[index].text else {
+            continue;
+        };
+        match shown.get(span).copied().flatten() {
+            Some(piece) => {
+                out.runs[index].text = TextRef::Model {
+                    start: start + piece.range.start,
+                    len,
+                };
+                out.runs[index].span = piece.line as usize;
+            }
+            None => {
+                let comma = &spans[span].text(source)[start as usize..(start + len) as usize];
+                out.runs[index].text = out.side_ref(comma);
+                out.runs[index].span = usize::MAX;
+            }
+        }
+    }
+    height
 }
 
 /// Block math: the literal centered in a flush panel on the code

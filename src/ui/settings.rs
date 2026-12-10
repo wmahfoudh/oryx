@@ -6,6 +6,7 @@
 use winit::keyboard::{Key, NamedKey};
 
 use crate::edit::autosave;
+use crate::layout::FrontMatterLook;
 use crate::paint::painter::Painter;
 use crate::style::fonts::BODY_FAMILY;
 use crate::style::theme::Theme;
@@ -65,6 +66,7 @@ enum Row {
     MarkdownSpacing,
     CodeTextSpacing,
     TextWidth,
+    FrontMatter,
     SaveOnFocusLoss,
     SaveAfterPause,
 }
@@ -98,6 +100,7 @@ impl Tab {
                 Row::CodeTextSpacing,
                 Row::TextWidth,
                 Row::LineNumbers,
+                Row::FrontMatter,
             ],
         }
     }
@@ -118,6 +121,7 @@ impl Row {
             Row::MarkdownSpacing => "Markdown spacing",
             Row::CodeTextSpacing => "Plain text spacing",
             Row::TextWidth => "Text width",
+            Row::FrontMatter => "Front matter",
             Row::SaveOnFocusLoss => "Save on focus loss",
             Row::SaveAfterPause => "Save after a pause",
         }
@@ -138,6 +142,7 @@ impl Row {
             Row::InputMethod => "to type Chinese, Japanese or Korean",
             Row::CopyOnRightClick => "a right click on the page copies the selection",
             Row::TextWidth => "characters per line, in markdown and text files",
+            Row::FrontMatter => "the keys at the top of a markdown page",
             Row::SaveOnFocusLoss => "saves the file when you switch to another window",
             Row::SaveAfterPause => "saves the file once you stop typing",
         }
@@ -338,6 +343,7 @@ pub struct Settings {
     markdown_spacing: u32,
     code_text_spacing: u32,
     text_width: Option<u32>,
+    front_matter: FrontMatterLook,
     /// The whole characters a row of the text column holds at the
     /// page's width (`Overlay::column_fits`).
     fits: f32,
@@ -365,6 +371,7 @@ pub struct Values {
     pub markdown_spacing: u32,
     pub code_text_spacing: u32,
     pub text_width: Option<u32>,
+    pub front_matter: FrontMatterLook,
     /// The whole characters a row of the text column holds at the
     /// page's width.
     pub fits: f32,
@@ -387,6 +394,7 @@ impl Settings {
             markdown_spacing,
             code_text_spacing,
             text_width,
+            front_matter,
             fits,
         } = values;
         Settings {
@@ -405,6 +413,7 @@ impl Settings {
             markdown_spacing,
             code_text_spacing,
             text_width,
+            front_matter,
             fits,
             tab: TABS[0],
             row: 0,
@@ -474,6 +483,7 @@ impl Settings {
             Row::MarkdownSpacing => Shown::Stepped(format!("{}%", self.markdown_spacing)),
             Row::CodeTextSpacing => Shown::Stepped(format!("{}%", self.code_text_spacing)),
             Row::TextWidth => Shown::Stepped(width_label(self.text_width)),
+            Row::FrontMatter => Shown::Stepped(self.front_matter.name().to_string()),
             Row::SaveOnFocusLoss => on_off(self.save_on_focus_loss),
             Row::SaveAfterPause => Shown::Stepped(autosave::pause_label(self.save_after_pause)),
         }
@@ -554,6 +564,7 @@ impl Settings {
             | Row::MarkdownSpacing
             | Row::CodeTextSpacing
             | Row::TextWidth
+            | Row::FrontMatter
             | Row::SaveAfterPause => return None,
         };
         Some(OverlayResult::Apply(action))
@@ -580,6 +591,11 @@ impl Settings {
             Some(Row::TextWidth) => {
                 self.text_width = step_width(self.text_width, self.fits, delta as i32);
                 return OverlayResult::Apply(Action::SetTextWidth(self.text_width));
+            }
+            // The three looks, around at each end.
+            Some(Row::FrontMatter) => {
+                self.front_matter = self.front_matter.step(delta as i32);
+                return OverlayResult::Apply(Action::SetFrontMatter(self.front_matter));
             }
             // The pause row steps through `autosave::PAUSES`.
             Some(Row::SaveAfterPause) => {
@@ -1009,6 +1025,7 @@ mod tests {
             markdown_spacing: 100,
             code_text_spacing: 100,
             text_width: None,
+            front_matter: FrontMatterLook::Table,
             // A page 1920 wide in the code face at 20: 1612.8 px of
             // text, 11.99 px a character.
             fits: 134.0,
@@ -1075,6 +1092,7 @@ mod tests {
             markdown_spacing: s.markdown_spacing,
             code_text_spacing: s.code_text_spacing,
             text_width: s.text_width,
+            front_matter: s.front_matter,
             fits: s.fits,
         }
     }
@@ -1112,6 +1130,7 @@ mod tests {
                 before.code_text_spacing != now.code_text_spacing,
             ),
             (Row::TextWidth, before.text_width != now.text_width),
+            (Row::FrontMatter, before.front_matter != now.front_matter),
         ];
         pairs
             .into_iter()
@@ -1157,6 +1176,7 @@ mod tests {
                 *percent == s.code_text_spacing
             }
             (Row::TextWidth, Action::SetTextWidth(chars)) => *chars == s.text_width,
+            (Row::FrontMatter, Action::SetFrontMatter(look)) => *look == s.front_matter,
             _ => false,
         }
     }
@@ -1197,6 +1217,7 @@ mod tests {
                         "Plain text spacing",
                         "Text width",
                         "Line numbers",
+                        "Front matter",
                     ]
                 ),
             ]
@@ -1294,7 +1315,8 @@ mod tests {
     /// "Copy on right click" (`492-right.sh`), and `Tab` then four
     /// times for "Markdown spacing", five times for "Plain text
     /// spacing" (`497-spacing.sh`), six times for "Text width"
-    /// (`487-width.sh`).
+    /// (`487-width.sh`), eight times for "Front matter"
+    /// (`506-front.sh`).
     #[test]
     fn the_rows_are_where_the_recipes_count_them() {
         let general = Tab::General.rows();
@@ -1305,6 +1327,34 @@ mod tests {
         assert_eq!(Tab::Text.rows().get(4), Some(&Row::MarkdownSpacing));
         assert_eq!(Tab::Text.rows().get(5), Some(&Row::CodeTextSpacing));
         assert_eq!(Tab::Text.rows().get(6), Some(&Row::TextWidth));
+        assert_eq!(Tab::Text.rows().get(8), Some(&Row::FrontMatter));
+    }
+
+    /// The row "Front matter" has three looks, and either arrow goes
+    /// around them.
+    #[test]
+    fn the_front_matter_row_goes_around_its_three_looks() {
+        let mut s = settings();
+        select(&mut s, Row::FrontMatter);
+        assert!(matches!(s.shown(Row::FrontMatter), Shown::Stepped(text) if text == "table"));
+        let mut seen = Vec::new();
+        for key in [
+            NamedKey::ArrowRight,
+            NamedKey::ArrowRight,
+            NamedKey::ArrowRight,
+            NamedKey::ArrowLeft,
+        ] {
+            let OverlayResult::Apply(Action::SetFrontMatter(look)) = press(&mut s, key) else {
+                panic!("the row applies its look");
+            };
+            seen.push(look.name());
+        }
+        assert_eq!(seen, ["text", "hidden", "table", "hidden"]);
+        assert!(matches!(s.shown(Row::FrontMatter), Shown::Stepped(text) if text == "hidden"));
+        assert_eq!(
+            Row::FrontMatter.applies_to(),
+            "the keys at the top of a markdown page"
+        );
     }
 
     #[test]

@@ -18,7 +18,7 @@ use crate::export::paginate::{Page, Paginator};
 use crate::export::pdf::Builder;
 use crate::layout::pool::{Job, ShapeCtx, TextJob, Work};
 use crate::layout::{
-    layout_begin, layout_more, metrics, LayoutDoc, LayoutPass, StepKey, ViewConfig,
+    layout_begin, layout_more, metrics, FrontMatterLook, LayoutDoc, LayoutPass, StepKey, ViewConfig,
 };
 
 /// How much layout runs before pagination and emission get their turn
@@ -119,6 +119,11 @@ pub struct ExportSettings {
     /// Justify prose in the exported pages, markdown and books; the
     /// pass clears it for code and text files.
     pub justify: bool,
+    /// How the exported pages show the front matter of a markdown
+    /// file; the table with no key. The row "Front matter" of the
+    /// settings dialog is for the screen, and the export does not read
+    /// it.
+    pub front_matter: FrontMatterLook,
 }
 
 impl ExportSettings {
@@ -137,6 +142,7 @@ impl ExportSettings {
             orientation: Orientation::Portrait,
             page_numbers: true,
             justify: true,
+            front_matter: FrontMatterLook::Table,
         }
     }
 }
@@ -296,6 +302,8 @@ impl ExportPass {
                 column: None,
                 // Its spacing is its own row's, whatever the screen's.
                 measures: metrics::Measures::spaced(settings.line_spacing),
+                // And so is its look of a front matter.
+                front_matter: settings.front_matter,
             },
             geometry,
             target,
@@ -645,6 +653,28 @@ mod tests {
         };
         assert_eq!(ExportSettings::seeded_from(&config).line_spacing, 100);
         assert_eq!(ExportSettings::default().line_spacing, 100);
+    }
+
+    /// The export's look of a front matter is its own row's: the pass
+    /// lays out with it, and a first export shows the table whatever
+    /// the row of the settings dialog says.
+    #[test]
+    fn the_pass_shows_the_front_matter_as_its_settings_say() {
+        for look in FrontMatterLook::ALL {
+            let settings = ExportSettings {
+                front_matter: look,
+                ..ExportSettings::default()
+            };
+            assert_eq!(pass_of(&settings).cfg.front_matter, look);
+        }
+        let config = Config {
+            front_matter: FrontMatterLook::Hidden,
+            ..Config::default()
+        };
+        assert_eq!(
+            ExportSettings::seeded_from(&config).front_matter,
+            FrontMatterLook::Table
+        );
     }
 
     #[test]

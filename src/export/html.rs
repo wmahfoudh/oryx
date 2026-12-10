@@ -363,17 +363,44 @@ impl Writer<'_> {
                     }
                 }
             }
-            BlockKind::Frontmatter { entries } => {
+            BlockKind::Frontmatter(matter) => {
+                let source = &*self.doc.source;
+                let Some(table) = matter.rows() else {
+                    // A block that is not a list of keys: its lines.
+                    let lines: Vec<String> = (0..matter.len())
+                        .filter(|&line| cut.keeps(line))
+                        .map(|line| escape(matter.line(source, line)))
+                        .collect();
+                    if lines.is_empty() {
+                        return;
+                    }
+                    self.enter(block);
+                    let _ = write!(self.out, "<pre>{}</pre>", lines.join("\n"));
+                    return;
+                };
                 let mut rows = String::new();
-                for (i, (key, value)) in entries.iter().enumerate() {
-                    if !cut.keeps(i) {
+                for row in table {
+                    // A row is copied when the selection reaches one of
+                    // its lines.
+                    let last = row.value.last().map_or(row.key.line, |piece| piece.line);
+                    if !(row.key.line..=last).any(|line| cut.keeps(line as usize)) {
                         continue;
                     }
+                    let value: Vec<String> = row
+                        .value
+                        .iter()
+                        .map(|piece| escape(matter.text(source, piece)))
+                        .collect();
+                    let value = value.join(if row.stacked() { "<br>" } else { ", " });
+                    // A nested key is set in under its key.
+                    let inset = match row.depth {
+                        0 => String::new(),
+                        depth => format!(" 2px {}px", 8 + 16 * u32::from(depth)),
+                    };
                     let _ = write!(
                         rows,
-                        "<tr><td style=\"padding:2px 8px\"><strong>{}</strong></td><td style=\"padding:2px 8px\">{}</td></tr>",
-                        escape(key),
-                        escape(value)
+                        "<tr><td style=\"padding:2px 8px{inset}\"><strong>{}</strong></td><td style=\"padding:2px 8px\">{value}</td></tr>",
+                        escape(matter.text(source, &row.key)),
                     );
                 }
                 if rows.is_empty() {

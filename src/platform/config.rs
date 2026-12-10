@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::export::ExportSettings;
+use crate::layout::FrontMatterLook;
 use crate::platform::{folders, save};
 use crate::style::fonts::{BODY_FAMILY, CODE_FAMILY};
 use crate::ui::settings::{
@@ -99,6 +100,10 @@ pub struct Config {
     /// of the standard space; 100 by default. The same values as
     /// `code_text_spacing`.
     pub markdown_spacing: u32,
+    /// How a page shows the front matter of a markdown file: `table`
+    /// by default, `text` or `hidden`. A word the file does not know
+    /// reads as `table`.
+    pub front_matter: FrontMatterLook,
     /// Where the welcome page's tips stand in their rotation: the index
     /// of the next tip to show. Advances each time the page shows one,
     /// at a launch with no file or on the link under the tip.
@@ -173,6 +178,7 @@ impl Default for Config {
             text_width: None,
             code_text_spacing: SPACING_STANDARD,
             markdown_spacing: SPACING_STANDARD,
+            front_matter: FrontMatterLook::Table,
             tip: 0,
             export: None,
             window: None,
@@ -833,6 +839,7 @@ mod tests {
             text_width: Some(70),
             code_text_spacing: 130,
             markdown_spacing: 70,
+            front_matter: FrontMatterLook::Text,
             tip: 7,
             export: None,
             window: None,
@@ -922,6 +929,7 @@ mod tests {
                 orientation: Orientation::Landscape,
                 page_numbers: false,
                 justify: true,
+                front_matter: FrontMatterLook::Hidden,
             }),
             window: Some(WindowState {
                 width: 1280,
@@ -1398,6 +1406,55 @@ mod tests {
                 "markdown_spacing = {written}"
             );
         }
+    }
+
+    /// The front matter is a table with no key. A word the file does
+    /// not know, or a value that is no word, reads as the table and
+    /// leaves the other settings as the file has them.
+    #[test]
+    fn a_front_matter_the_file_does_not_know_reads_as_the_table() {
+        assert_eq!(Config::default().front_matter, FrontMatterLook::Table);
+        for (written, read) in [
+            ("\"table\"", FrontMatterLook::Table),
+            ("\"text\"", FrontMatterLook::Text),
+            ("\"hidden\"", FrontMatterLook::Hidden),
+            ("\"tabel\"", FrontMatterLook::Table),
+            ("\"Hidden\"", FrontMatterLook::Table),
+            ("3", FrontMatterLook::Table),
+            ("true", FrontMatterLook::Table),
+            ("[1, 2]", FrontMatterLook::Table),
+        ] {
+            let path = temp_path("odd-front-matter.toml");
+            std::fs::write(
+                &path,
+                format!(
+                    "front_matter = {written}\nmarkdown_spacing = 70\n\n\
+                     [export]\nbody_size = 11.0\nfront_matter = {written}\n"
+                ),
+            )
+            .unwrap();
+            let loaded = load_from(&path);
+            std::fs::remove_file(&path).unwrap();
+            assert_eq!(loaded.front_matter, read, "front_matter = {written}");
+            assert_eq!(loaded.markdown_spacing, 70, "front_matter = {written}");
+            let export = loaded.export.expect("the table is read");
+            assert_eq!(export.front_matter, read, "the export's = {written}");
+            assert_eq!(export.body_size, 11.0, "the export's = {written}");
+        }
+        // An export table written before the row shows the table.
+        let path = temp_path("export-no-front-matter.toml");
+        std::fs::write(
+            &path,
+            "front_matter = \"hidden\"\n\n[export]\nbody_size = 11.0\n",
+        )
+        .unwrap();
+        let loaded = load_from(&path);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(loaded.front_matter, FrontMatterLook::Hidden);
+        assert_eq!(
+            loaded.export.expect("the table is read").front_matter,
+            FrontMatterLook::Table
+        );
     }
 
     /// An export table written before the row reads the standard, and

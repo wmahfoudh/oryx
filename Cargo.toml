@@ -61,6 +61,9 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 # tests do not use.
 lopdf = { version = "0.44", default-features = false, features = ["rayon"] }
 proptest = { version = "1.12", default-features = false, features = ["std"] }
+# The reference the reader of a front matter is compared with. Without
+# its default feature, which brings an encoding library.
+yaml-rust2 = { version = "0.13", default-features = false }
 
 [build-dependencies]
 ico = "0.5.0"

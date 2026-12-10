@@ -612,7 +612,7 @@ pub const TIPS: &[Tip] = &[
     Tip {
         kind: TipKind::Tip,
         area: Area::Looks,
-        text: r#"`Ctrl+,` opens the settings: the body font and the code font, their sizes, the interface scale, the line numbers, the status bar, the text width, the line spacing, autosave, the input method and copy on right click."#,
+        text: r#"`Ctrl+,` opens the settings: the body font and the code font, their sizes, the interface scale, the line numbers, the status bar, the text width, the line spacing, the front matter, autosave, the input method and copy on right click."#,
     },
     Tip {
         kind: TipKind::Tip,

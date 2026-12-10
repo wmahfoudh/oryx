@@ -631,7 +631,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
     },
     Shortcut {
         keys: "Ctrl+,",
-        action: "Settings: fonts, sizes, interface scale, line numbers, status bar, text width, line spacing, autosave, input method and copy on right click",
+        action: "Settings: fonts, sizes, interface scale, line numbers, status bar, text width, line spacing, front matter, autosave, input method and copy on right click",
         section: "View",
         bindings: &[
             (Binding::Ctrl(","), Command::Settings),

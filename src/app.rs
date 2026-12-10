@@ -296,6 +296,7 @@ pub fn run(
         code_size: config.code_size,
         justify: justify_pref(&config, &document),
         measures: line_measures(&config, spaced_as(&document, refused_at_start)),
+        front_matter: config.front_matter,
         ..ViewConfig::default()
     };
     let theme_choice = theme_name.as_deref().unwrap_or(&config.theme);
@@ -887,6 +888,7 @@ fn same_layout(a: &ViewConfig, b: &ViewConfig) -> bool {
         && a.direction == b.direction
         && a.justify == b.justify
         && a.measures == b.measures
+        && a.front_matter == b.front_matter
 }
 
 /// A page set aside, behind the editor or the help page, keeps its
@@ -7958,6 +7960,7 @@ impl App {
                     markdown_spacing: self.config.markdown_spacing,
                     code_text_spacing: self.config.code_text_spacing,
                     text_width: self.config.text_width,
+                    front_matter: self.config.front_matter,
                     fits,
                 },
             )));
@@ -8851,6 +8854,8 @@ impl App {
             self.fonts.families(),
             themes,
             self.document.justifiable(),
+            // A book is prose with no front matter.
+            self.document.justifiable() && self.document.book_id.is_none(),
         );
         self.overlay = Some(Box::new(dialog));
         self.request_redraw();
@@ -9580,6 +9585,18 @@ impl App {
                 // (`sync_measures`).
                 self.config.markdown_spacing = percent;
                 self.view_dirty = true;
+            }
+            OverlayResult::Apply(Action::SetFrontMatter(look)) => {
+                self.config.front_matter = look;
+                self.view_dirty = true;
+                if look != self.cfg.front_matter {
+                    // The panel changes height or leaves the page.
+                    let (view, page) = self.page();
+                    view.keep_across_front_matter(&page);
+                    self.cfg.front_matter = look;
+                    self.layout = None;
+                    self.band = None;
+                }
             }
             OverlayResult::Apply(Action::SetCodeTextSpacing(percent)) => {
                 // The next frame gives a file of lines its rows

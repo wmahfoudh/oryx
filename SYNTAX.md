@@ -347,7 +347,7 @@ All four GitHub notations typeset through the same TeX engine in STIX Two Math. 
 
 ## Frontmatter
 
-A YAML block between `---` lines at the very top of a file renders as a metadata panel above the document. This file opens with one.
+A YAML block between `---` lines at the very top of a file is shown as a table of its keys and values, in a panel above the document. This file opens with one.
 
 ```markdown
 ---

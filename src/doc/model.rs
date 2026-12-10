@@ -4,6 +4,7 @@ use std::num::NonZeroU32;
 use std::ops::Range;
 use std::sync::Arc;
 
+use crate::doc::frontmatter::FrontMatter;
 use crate::style::highlight::SyntaxRole;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -339,9 +340,9 @@ pub enum BlockKind {
     MathBlock {
         tex: String,
     },
-    Frontmatter {
-        entries: Vec<(String, String)>,
-    },
+    /// The front matter of a markdown file. A place in it is a line of
+    /// the block and a byte in that line, whatever the page shows.
+    Frontmatter(FrontMatter),
     /// The visible toggle row of a `<details>` region.
     Summary {
         spans: Vec<Span>,

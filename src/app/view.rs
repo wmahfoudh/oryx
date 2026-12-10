@@ -1637,6 +1637,31 @@ impl View {
         self.keep_view_with(page, page.row_h());
     }
 
+    /// What the view keeps across a new look of the front matter, the
+    /// panel that opens a page: the panel gets taller or shorter, or
+    /// leaves the page. A view whose top is in that panel, or above
+    /// the first block of the page, goes to the top of the page, where
+    /// the panel is or comes back. Any other view keeps the block at
+    /// its top.
+    pub(super) fn keep_across_front_matter(&mut self, page: &Page) {
+        let Some(lay) = page.lay else {
+            return;
+        };
+        let opens_with_panel = page.doc.blocks.first().is_some_and(
+            |block| matches!(&block.kind, BlockKind::Frontmatter(matter) if matter.leading),
+        );
+        let panel = opens_with_panel.then(|| lay.block_span(0)).flatten();
+        let at_head = match panel {
+            Some(panel) => self.scroll_y < panel.end,
+            None => lay.block_at(self.scroll_y).is_none(),
+        };
+        if at_head {
+            self.scroll_to(page, 0.0);
+        } else {
+            self.keep_view(page);
+        }
+    }
+
     /// Whether an edit still owes the view to its caret (`caret_snap`).
     pub(super) fn snap_owed(&self, page: &Page) -> bool {
         self.caret_snap && page.editing
@@ -3494,6 +3519,110 @@ mod tests {
         fn end_scroll(&self) -> DocY {
             let height = self.lay.as_ref().expect("a layout").height;
             (height - DocY::from(self.view_h)).max(0.0)
+        }
+    }
+
+    impl Bench {
+        /// A markdown page that opens with a front matter, read in
+        /// place of the file as the help page is.
+        fn page_with_front_matter(&mut self) {
+            self.help();
+            let paragraphs: String = (1..=60)
+                .map(|n| format!("Paragraph {n} of the page.\n\n"))
+                .collect();
+            self.text = format!(
+                "---\ntitle: A page\ntags: [a, b]\nauthor:\n  name: W\n  site: https://example.org\n---\n\n{paragraphs}"
+            );
+            self.doc = oryx::doc::markdown::parse(self.text.clone());
+        }
+
+        /// The row "Front matter" of the settings: the arm of
+        /// `Action::SetFrontMatter` in `App::apply_overlay`.
+        fn front_matter(&mut self, look: oryx::layout::FrontMatterLook) {
+            if look == self.cfg.front_matter {
+                return;
+            }
+            let (view, page) = self.page();
+            view.keep_across_front_matter(&page);
+            self.cfg.front_matter = look;
+            self.lay = None;
+        }
+    }
+
+    /// A new look of the front matter makes the panel taller, shorter
+    /// or takes it out of the page: the block at the top of the view
+    /// stays there.
+    #[test]
+    fn a_look_of_the_front_matter_keeps_the_top_block_of_a_page() {
+        use oryx::layout::FrontMatterLook;
+        for pace in [3, usize::MAX] {
+            let mut bench = Bench::new(numbered(LINES), false, pace);
+            bench.page_with_front_matter();
+            bench.settle(REST);
+            bench.wheel(8.0);
+            bench.frame();
+            let top = |bench: &Bench| {
+                let lay = bench.lay.as_ref().expect("a layout");
+                scroll::top_offset(lay, &bench.doc, bench.view.scroll_y)
+            };
+            let before = top(&bench);
+            assert!(before > 0, "the wheel went down the page");
+            let mut scrolls = vec![bench.view.scroll_y];
+            for look in [
+                FrontMatterLook::Text,
+                FrontMatterLook::Hidden,
+                FrontMatterLook::Table,
+            ] {
+                bench.front_matter(look);
+                bench.frame();
+                bench.settle(REST);
+                let what = format!("pace {pace}, {look:?}");
+                assert_eq!(top(&bench), before, "{what}");
+                assert!(!bench.view.waits(), "{what}: nothing waits");
+                scrolls.push(bench.view.scroll_y);
+            }
+            assert!(
+                scrolls[2] < scrolls[1] && scrolls[2] < scrolls[3],
+                "pace {pace}: with the panel out the page is shorter above the view: {scrolls:?}"
+            );
+            assert_eq!(scrolls[3], scrolls[0], "pace {pace}: back at the table");
+        }
+    }
+
+    /// At the top of the page the view stays at the top across a look,
+    /// so the panel that comes back is in the view. A view that starts
+    /// inside the panel lands at the top when the panel leaves.
+    #[test]
+    fn a_look_of_the_front_matter_at_the_top_of_the_page_stays_at_the_top() {
+        use oryx::layout::FrontMatterLook;
+        for pace in [3, usize::MAX] {
+            let mut bench = Bench::new(numbered(LINES), false, pace);
+            bench.page_with_front_matter();
+            bench.settle(REST);
+            for look in [
+                FrontMatterLook::Hidden,
+                FrontMatterLook::Table,
+                FrontMatterLook::Text,
+            ] {
+                bench.front_matter(look);
+                bench.frame();
+                bench.settle(REST);
+                assert_eq!(bench.view.scroll_y, 0.0, "pace {pace}, {look:?}");
+                assert!(!bench.view.waits(), "pace {pace}, {look:?}: nothing waits");
+            }
+            // A few pixels down, still inside the panel.
+            bench.front_matter(FrontMatterLook::Table);
+            bench.frame();
+            bench.settle(REST);
+            let (view, page) = bench.page();
+            view.scroll_to(&page, 20.0);
+            bench.frame();
+            assert_eq!(bench.view.scroll_y, 20.0, "pace {pace}");
+            bench.front_matter(FrontMatterLook::Hidden);
+            bench.frame();
+            bench.settle(REST);
+            assert_eq!(bench.view.scroll_y, 0.0, "pace {pace}: the panel left");
+            assert!(!bench.view.waits(), "pace {pace}: nothing waits");
         }
     }
 

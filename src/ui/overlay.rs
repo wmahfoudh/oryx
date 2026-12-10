@@ -55,6 +55,9 @@ pub enum Action {
     /// of the help page, with the gaps between their blocks, a percent
     /// of the standard space, and persist the choice.
     SetMarkdownSpacing(u32),
+    /// Set how a page shows the front matter of a markdown file, and
+    /// persist the choice.
+    SetFrontMatter(crate::layout::FrontMatterLook),
     /// Set the space between the lines of code files, of text files
     /// and of the markdown editor, a percent of the standard space,
     /// and persist the choice.

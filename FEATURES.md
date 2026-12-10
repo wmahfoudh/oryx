@@ -19,7 +19,7 @@ Oryx reads CommonMark and the GitHub Flavored Markdown extensions: tables, task 
 
 Lists nest as deep as needed, and a wrapped line lines up with the text above it, not with the bullet. You can align individual columns of a table, and the alignment is not lost when you copy the table. Every other row is shaded, and long cells wrap. A link to another file opens that file in Oryx.
 
-The five GitHub alerts (note, tip, important, warning, caution) each have their own color and title. A YAML front matter block at the top of a file is shown as a small panel above the document.
+The five GitHub alerts (note, tip, important, warning, caution) each have their own color and title. A YAML front matter block at the top of a file is shown as a table of its keys and values, in a small panel above the document. A value that is a web address is a link. In the settings (`Ctrl+,`), `Front matter` shows the block as text instead, or hides it.
 
 Footnote markers are raised in the text and numbered in the order they are used. Two markers next to each other are separated by a comma. A click on a marker goes to its note at the end of the document, and a click on the note's number comes back. `Alt+Left` also comes back to where you were reading.
 
@@ -291,7 +291,7 @@ The 12 original themes are `oryx-light` and its dark version `oryx-dark`, `oryx-
 
 ## PDF export
 
-`Ctrl+Shift+P` opens the export settings: theme, body font and size, code font and size, line spacing, page size, orientation and page numbers. The page sizes are A4, Letter, Legal and three book sizes. For a markdown file or a book, a setting turns justification on or off. The export settings are separate from the settings you read with, and Oryx remembers them. This way you can read in a dark theme at 22 points and export in a light theme at 11 points without switching each time.
+`Ctrl+Shift+P` opens the export settings: theme, body font and size, code font and size, line spacing, page size, orientation and page numbers. The page sizes are A4, Letter, Legal and three book sizes. For a markdown file or a book, a setting turns justification on or off. For a markdown file, `Front matter` shows the front matter as a table, as text, or hides it in the PDF. The export settings are separate from the settings you read with, and Oryx remembers them. This way you can read in a dark theme at 22 points and export in a light theme at 11 points without switching each time.
 
 <p align="center"><img src="images/features-export.png" alt="The PDF export settings in Oryx" width="800"></p>
 

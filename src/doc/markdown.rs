@@ -10,6 +10,7 @@ use pulldown_cmark::{
     Alignment, BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd,
 };
 
+use crate::doc::frontmatter::FrontMatter;
 use crate::doc::model::{
     seal_blocks, AlertKind, Block, BlockKind, CodeBody, ColumnAlign, DetailsGroup, Document,
     Marker, Span, SpanImage, SpanScript,
@@ -169,7 +170,9 @@ struct Builder {
     /// definition, whichever came first.
     footnote_numbers: HashMap<String, u32>,
     in_metadata: bool,
-    metadata: Vec<(String, String)>,
+    /// The lines of the metadata block being read, as a range of the
+    /// source: its text events, from the first to the last.
+    metadata: Option<Range<usize>>,
     html_block: bool,
     /// Unterminated tag carried between HTML events; pulldown delivers
     /// block HTML line by line, and attributes may wrap.
@@ -599,7 +602,7 @@ impl Builder {
             footnote: None,
             footnote_numbers: HashMap::new(),
             in_metadata: false,
-            metadata: Vec::new(),
+            metadata: None,
             html_block: false,
             html_tail: String::new(),
             html_gap: false,
@@ -911,8 +914,10 @@ impl Builder {
             TagEnd::FootnoteDefinition => self.footnote = None,
             TagEnd::MetadataBlock(_) => {
                 self.in_metadata = false;
-                let entries = std::mem::take(&mut self.metadata);
-                self.emit(BlockKind::Frontmatter { entries });
+                let lines = self.metadata.take().unwrap_or(0..0);
+                let leading = self.blocks.is_empty();
+                let matter = FrontMatter::read(&self.source, lines, leading);
+                self.emit(BlockKind::Frontmatter(matter));
             }
             TagEnd::HtmlBlock => {
                 self.html_block = false;
@@ -996,12 +1001,11 @@ impl Builder {
             return;
         }
         if self.in_metadata {
-            for line in text.lines() {
-                if let Some((key, value)) = line.split_once(':') {
-                    self.metadata
-                        .push((key.trim().to_string(), value.trim().to_string()));
-                }
-            }
+            let (start, end) = self.current;
+            self.metadata = Some(match self.metadata.take() {
+                Some(lines) => lines.start.min(start)..lines.end.max(end),
+                None => start..end,
+            });
             return;
         }
         let text = if std::mem::take(&mut self.html_gap) {
@@ -4229,12 +4233,42 @@ mod tests {
     #[test]
     fn frontmatter_entries() {
         let d = parse("---\ntitle: Test\ntags: a b\n---\n\n# Hi");
-        let BlockKind::Frontmatter { entries } = &d.blocks[0].kind else {
+        let BlockKind::Frontmatter(matter) = &d.blocks[0].kind else {
             panic!("expected frontmatter, got {:?}", d.blocks)
         };
-        assert_eq!(entries[0], ("title".into(), "Test".into()));
-        assert_eq!(entries[1], ("tags".into(), "a b".into()));
+        assert!(matter.leading);
+        assert_eq!(matter.len(), 2);
+        assert_eq!(matter.line(&d.source, 0), "title: Test");
+        assert_eq!(matter.line(&d.source, 1), "tags: a b");
+        let rows = matter.rows().expect("a list of keys");
+        assert_eq!(matter.text(&d.source, &rows[0].key), "title");
+        assert_eq!(matter.text(&d.source, &rows[1].value[0]), "a b");
         assert!(matches!(d.blocks[1].kind, BlockKind::Heading { .. }));
+    }
+
+    /// The lines of a front matter are those of the file: a list on
+    /// several lines and a nested key are kept, and a line with no
+    /// colon too.
+    #[test]
+    fn a_frontmatter_keeps_each_of_its_lines() {
+        let d = parse(
+            "---\ntags:\n  - a\n  - b\nauthor:\n  name: W\n---\n\ntext\n\n---\nlater: 1\n---\n",
+        );
+        let BlockKind::Frontmatter(matter) = &d.blocks[0].kind else {
+            panic!("expected frontmatter, got {:?}", d.blocks)
+        };
+        let lines: Vec<&str> = (0..matter.len())
+            .map(|i| matter.line(&d.source, i))
+            .collect();
+        assert_eq!(lines, ["tags:", "  - a", "  - b", "author:", "  name: W"]);
+        assert_eq!(matter.rows().map(<[_]>::len), Some(3));
+        // A block between two fences further down is read as one too,
+        // and it is not the first of the file.
+        let BlockKind::Frontmatter(later) = &d.blocks[2].kind else {
+            panic!("expected a second block, got {:?}", d.blocks[2])
+        };
+        assert!(!later.leading);
+        assert_eq!(later.line(&d.source, 0), "later: 1");
     }
 
     #[test]

@@ -716,6 +716,16 @@ mod tests {
                 measures: metrics::Measures::spaced(200),
                 ..ViewConfig::default()
             },
+            // The front matter that opens `tour.md`, out of the page
+            // and as its lines: the part has the page's look.
+            ViewConfig {
+                front_matter: crate::layout::FrontMatterLook::Hidden,
+                ..ViewConfig::default()
+            },
+            ViewConfig {
+                front_matter: crate::layout::FrontMatterLook::Text,
+                ..ViewConfig::default()
+            },
         ];
         for file in ["tests/fixtures/tour.md", "tests/fixtures/sample-github.md"] {
             let text = std::fs::read_to_string(root.join(file)).unwrap();

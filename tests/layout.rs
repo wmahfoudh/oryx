@@ -8,8 +8,8 @@ use oryx::doc::model::{BlockKind, Document, Marker, SpanScript};
 use oryx::doc::stream::{self, Swap};
 use oryx::layout::{
     code_lines_in, layout, layout_begin, layout_extend, layout_more, layout_step, metrics,
-    recolor_batch, recolor_code_lines, window_to, DecoRect, DirectionMode, DocY, LayoutDoc,
-    MathGlyph, ShapePool, TextRef, TextRun, ViewConfig,
+    recolor_batch, recolor_code_lines, window_to, DecoRect, DirectionMode, DocY, FrontMatterLook,
+    LayoutDoc, MathGlyph, ShapePool, TextRef, TextRun, ViewConfig,
 };
 use oryx::style::fonts::{FontStore, ARABIC_FAMILY, BODY_FAMILY, CODE_FAMILY, HEBREW_FAMILY};
 use oryx::style::highlight::{self, Arrival};
@@ -2736,10 +2736,299 @@ fn alert_titles_bold_and_colored_per_kind() {
     }
 }
 
+/// A page laid out with a look of its front matter.
+fn lay_front(source: &str, width: f32, look: FrontMatterLook) -> (Document, LayoutDoc) {
+    let doc = markdown::parse(source);
+    let mut media = MediaCache::offline(PathBuf::from("."));
+    let cfg = ViewConfig {
+        front_matter: look,
+        ..cfg()
+    };
+    let l = layout(
+        &doc,
+        &Theme::default_dark(),
+        &mut fonts(),
+        &mut media,
+        &cfg,
+        width,
+    );
+    (doc, l)
+}
+
+/// The runs of the first block, each with its text.
+fn front_runs<'a>(doc: &'a Document, l: &'a LayoutDoc) -> Vec<(&'a str, &'a TextRun)> {
+    l.runs
+        .iter()
+        .filter(|run| run.block == 0)
+        .map(|run| (l.run_text(doc, run), run))
+        .collect()
+}
+
+const FRONT: &str = "---\ntitle: Field notes\ntags: [reading, markdown]\nauthor:\n  name: W. M.\n  site: https://example.org/w\nsummary: |\n  First line.\n  Second line.\n---\n\n# Head\n\nBody\n";
+
+#[test]
+fn a_front_matter_is_a_table_of_its_keys_and_values() {
+    let theme = Theme::default_dark();
+    let (doc, l) = lay_front(FRONT, 800.0, FrontMatterLook::Table);
+    let runs = front_runs(&doc, &l);
+    let texts: Vec<&str> = runs.iter().map(|(text, _)| *text).collect();
+    assert_eq!(
+        texts,
+        [
+            "title",
+            "Field notes",
+            "tags",
+            "reading",
+            ", ",
+            "markdown",
+            "author",
+            "name",
+            "W. M.",
+            "site",
+            "https://example.org/w",
+            "summary",
+            "First line.",
+            "Second line.",
+        ]
+    );
+    let run = |text: &str| {
+        runs.iter()
+            .find(|(t, _)| *t == text)
+            .map(|(_, run)| *run)
+            .unwrap_or_else(|| panic!("no run {text:?}"))
+    };
+    // The keys in the faint color at the left, the values in the text
+    // color in one column.
+    for key in ["title", "tags", "author", "summary"] {
+        assert_eq!(run(key).color, theme.blocks.frontmatter_fg, "{key}");
+        assert_eq!(run(key).x, run("title").x, "{key}");
+    }
+    for value in [
+        "Field notes",
+        "reading",
+        "W. M.",
+        "First line.",
+        "Second line.",
+    ] {
+        assert_eq!(run(value).color, theme.text.body, "{value}");
+        assert_eq!(run(value).x, run("Field notes").x, "{value}");
+    }
+    // The key column is as wide as the widest key, "summary", set in
+    // by nothing; the values start past it.
+    assert!(run("Field notes").x > run("summary").x + run("summary").width);
+    assert!(
+        run("Field notes").x < 400.0,
+        "the key column is not half the page"
+    );
+    assert_eq!(run("title").y, run("Field notes").y);
+    assert!(run("tags").y > run("title").y);
+    // A list on one line.
+    assert_eq!(run("reading").y, run("markdown").y);
+    assert!(run(", ").x > run("reading").x && run("markdown").x > run(", ").x);
+    // Nested keys are set in under their key, a row each.
+    assert!(run("name").x > run("author").x);
+    assert_eq!(run("name").x, run("site").x);
+    assert!(run("name").y > run("author").y && run("site").y > run("name").y);
+    // A value on several lines, one under the other.
+    assert_eq!(run("summary").y, run("First line.").y);
+    assert!(run("Second line.").y > run("First line.").y);
+    // A value that is a web address is a link.
+    let site = run("https://example.org/w");
+    assert_eq!(site.color, theme.text.link);
+    assert_eq!(l.run_link(&doc, site), Some("https://example.org/w"));
+    assert_eq!(l.run_link(&doc, run("title")), None);
+    assert_eq!(l.run_link(&doc, run("Field notes")), None);
+    // A place in the table is a place in the file: a run is a slice
+    // of its line of the block.
+    assert_eq!(run("Field notes").span, 0);
+    assert_eq!(run("W. M.").span, 3);
+    assert_eq!(run("Second line.").span, 7);
+    assert_eq!(run("markdown").span, 1);
+    assert!(matches!(
+        run("markdown").text,
+        TextRef::Model { start: 16, len: 8 }
+    ));
+    assert_eq!(run(", ").span, usize::MAX, "a comma is no text of the file");
+    // A band per row, for the page breaks of the export.
+    assert_eq!(
+        l.table_rows.iter().filter(|band| band.block == 0).count(),
+        6
+    );
+    let panel = l
+        .rects
+        .iter()
+        .find(|r| r.color == theme.blocks.frontmatter_bg)
+        .expect("no frontmatter panel");
+    let last = run("Second line.");
+    assert!(panel.y + panel.height > last.y + DocY::from(last.size));
+    assert!(panel.y + panel.height <= find_text(&l, &doc, "Head").y);
+}
+
+#[test]
+fn the_text_look_shows_the_lines_of_the_file() {
+    let theme = Theme::default_dark();
+    let (doc, l) = lay_front(FRONT, 800.0, FrontMatterLook::Text);
+    let runs = front_runs(&doc, &l);
+    let texts: Vec<&str> = runs.iter().map(|(text, _)| text.trim_start()).collect();
+    assert_eq!(
+        texts,
+        [
+            "title: Field notes",
+            "tags: [reading, markdown]",
+            "author:",
+            "name: W. M.",
+            "site: https://example.org/w",
+            "summary: |",
+            "First line.",
+            "Second line.",
+        ]
+    );
+    for (line, (text, run)) in runs.iter().enumerate() {
+        assert_eq!(run.color, theme.blocks.frontmatter_fg, "{text}");
+        assert_eq!(run.span, line, "{text}");
+        assert_eq!(l.run_link(&doc, run), None, "{text}");
+    }
+    // The indentation of a nested key is shown.
+    let (author, name) = (&runs[2], &runs[3]);
+    assert!(
+        name.1.x > author.1.x || name.0.starts_with("  "),
+        "{:?} at {} under {:?} at {}",
+        name.0,
+        name.1.x,
+        author.0,
+        author.1.x
+    );
+}
+
+#[test]
+fn the_hidden_look_takes_the_first_front_matter_out_and_no_other() {
+    let source = "---\ntitle: A\n---\n\nBody\n\n---\nlater: 1\n---\n\nEnd\n";
+    let (doc, shown) = lay_front(source, 800.0, FrontMatterLook::Table);
+    let (_, hidden) = lay_front(source, 800.0, FrontMatterLook::Hidden);
+    assert!(shown.runs.iter().any(|run| run.block == 0));
+    assert!(!hidden.runs.iter().any(|run| run.block == 0));
+    assert!(hidden.block_span(0).is_none());
+    assert!(hidden.height < shown.height);
+    // A block between two fences further down stays, as a table.
+    let later: Vec<&str> = hidden
+        .runs
+        .iter()
+        .filter(|run| run.block == 2)
+        .map(|run| hidden.run_text(&doc, run))
+        .collect();
+    assert_eq!(later, ["later", "1"]);
+    // The page starts as a page with no front matter starts.
+    let (bare_doc, bare) = lay2("Body\n\n---\nlater: 1\n---\n\nEnd\n", 800.0);
+    assert_eq!(
+        find_text(&hidden, &doc, "Body").y,
+        find_text(&bare, &bare_doc, "Body").y
+    );
+    assert_eq!(hidden.height, bare.height);
+}
+
+#[test]
+fn a_front_matter_that_is_no_list_of_keys_shows_its_lines() {
+    let theme = Theme::default_dark();
+    let (doc, l) = lay_front(
+        "---\n- a\n- b\n---\n\nBody\n",
+        800.0,
+        FrontMatterLook::Table,
+    );
+    let runs = front_runs(&doc, &l);
+    let texts: Vec<&str> = runs.iter().map(|(text, _)| *text).collect();
+    assert_eq!(texts, ["- a", "- b"]);
+    assert!(runs
+        .iter()
+        .all(|(_, run)| run.color == theme.blocks.frontmatter_fg));
+}
+
+#[test]
+fn a_place_in_the_table_is_a_place_in_the_file() {
+    use oryx::ui::selection::{self, ModelPos, Selection};
+    let (doc, l) = lay_front(FRONT, 800.0, FrontMatterLook::Table);
+    let mut fonts = fonts();
+    let runs = front_runs(&doc, &l);
+    let run = |text: &str| {
+        runs.iter()
+            .find(|(t, _)| *t == text)
+            .map(|(_, r)| *r)
+            .unwrap()
+    };
+    let (key, value) = (run("title"), run("Field notes"));
+    let at = |byte: usize| ModelPos {
+        block: 0,
+        span: 0,
+        byte,
+    };
+    // A click in the value lands in the value's bytes of the line
+    // `title: Field notes`.
+    let click = selection::pos_at(
+        &l,
+        &doc,
+        &mut fonts,
+        value.x + value.width * 0.75,
+        value.y + 2.0,
+    )
+    .expect("a place");
+    assert_eq!((click.block, click.span), (0, 0));
+    assert!((13..18).contains(&click.byte), "{click:?}");
+    // A double click takes the word, and its box is a part of the run.
+    let word = selection::word_at(&doc, at(8)).expect("a word");
+    assert_eq!((word.start, word.end), (at(7), at(12)));
+    let boxes = selection::rects(&word, &l, &doc, &mut fonts);
+    assert_eq!(boxes.len(), 1, "{boxes:?}");
+    let (x, _, width, _) = boxes[0];
+    assert!((x - value.x).abs() < 1.0, "{x} at {}", value.x);
+    assert!(
+        width > 0.0 && width < value.width * 0.6,
+        "{width} of {}",
+        value.width
+    );
+    // A triple click takes the row's line.
+    let line = selection::paragraph_at(&doc, click).expect("a line");
+    assert_eq!((line.start, line.end), (at(0), at(18)));
+    // From inside the key to inside the value: a box on each, and the
+    // copy is the text of the file between the two ends.
+    let across = Selection {
+        start: at(2),
+        end: at(10),
+    };
+    assert_eq!(selection::plain_text(&across, &doc), "tle: Fie");
+    let boxes = selection::rects(&across, &l, &doc, &mut fonts);
+    assert_eq!(boxes.len(), 2, "{boxes:?}");
+    assert!(boxes[0].0 > key.x && boxes[0].0 + boxes[0].2 <= key.x + key.width + 1.0);
+    assert!((boxes[1].0 - value.x).abs() < 1.0);
+    // Over two rows the copy has the line break of the file.
+    let rows = Selection {
+        start: at(13),
+        end: ModelPos {
+            block: 0,
+            span: 1,
+            byte: 14,
+        },
+    };
+    assert_eq!(selection::plain_text(&rows, &doc), "notes\ntags: [reading");
+    // A match of the search is boxed on its own letters, at the end of
+    // the value here.
+    let found = oryx::ui::search::matches(&doc, "notes");
+    assert_eq!((found[0].start, found[0].end), (at(13), at(18)));
+    let boxes = selection::rects(&found[0], &l, &doc, &mut fonts);
+    assert_eq!(boxes.len(), 1, "{boxes:?}");
+    let (x, _, width, _) = boxes[0];
+    assert!(x > value.x + value.width * 0.4, "{x} in {}", value.x);
+    assert!(x + width <= value.x + value.width + 1.0);
+}
+
+/// The text look is the panel of before the table: faint lines above
+/// the page.
 #[test]
 fn frontmatter_panel_precedes_all_blocks() {
     let theme = Theme::default_dark();
-    let (doc, l) = lay2("---\ntitle: Oryx\ntags: docs\n---\n\n# Head\n\nBody", 800.0);
+    let (doc, l) = lay_front(
+        "---\ntitle: Oryx\ntags: docs\n---\n\n# Head\n\nBody",
+        800.0,
+        FrontMatterLook::Text,
+    );
     let panel = l
         .rects
         .iter()

@@ -3,6 +3,7 @@ pub mod count;
 pub mod epub;
 pub mod fb2;
 pub mod fetch;
+pub mod frontmatter;
 pub mod html;
 pub mod images;
 pub mod kindle;

@@ -472,6 +472,22 @@ fn frontmatter_becomes_a_small_table() {
     assert_eq!(html.texts("p"), ["Body."]);
 }
 
+/// The table of the copy has the rows of the page's table: a list on
+/// one line, a nested key under its key, a value kept as written.
+#[test]
+fn a_frontmatter_with_a_list_and_nested_keys_is_copied_whole() {
+    let html = html_of_markdown(
+        "---\ntags:\n  - a\n  - b\nauthor:\n  name: Me\nodd: {x: 1}\n---\n\nBody.\n",
+    );
+    assert_eq!(
+        html.texts("td"),
+        ["tags", "a, b", "author", "", "name", "Me", "odd", "{x: 1}"]
+    );
+    // A block that is no list of keys is copied as its lines.
+    let html = html_of_markdown("---\n- a\n- b\n---\n\nBody.\n");
+    assert_eq!(html.texts("pre"), ["- a\n- b"]);
+}
+
 struct OnePixel;
 
 impl Pictures for OnePixel {

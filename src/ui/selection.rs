@@ -115,14 +115,16 @@ pub(crate) fn block_pieces(doc: &Document, index: usize) -> Vec<Piece<'_>> {
                 text: crate::layout::math_display(tex).into(),
             });
         }
-        BlockKind::Frontmatter { entries } => {
-            for (i, (key, value)) in entries.iter().enumerate() {
+        // The lines of the file, whatever the page shows of them: the
+        // table's runs are slices of these lines.
+        BlockKind::Frontmatter(matter) => {
+            for i in 0..matter.len() {
                 if i > 0 {
                     out.push(Piece::Sep("\n"));
                 }
                 out.push(Piece::Addr {
                     span: i,
-                    text: format!("{key}: {value}").into(),
+                    text: matter.line(source, i).into(),
                 });
             }
         }
@@ -671,6 +673,17 @@ pub fn paragraph_at(doc: &Document, pos: ModelPos) -> Option<Selection> {
                 end: ModelPos { byte: len, ..pos },
             })
         }
+        // A line of the front matter: a row of its table.
+        BlockKind::Frontmatter(matter) => {
+            if pos.span >= matter.len() {
+                return None;
+            }
+            let len = matter.line(&doc.source, pos.span).len();
+            Some(Selection {
+                start: ModelPos { byte: 0, ..pos },
+                end: ModelPos { byte: len, ..pos },
+            })
+        }
         BlockKind::Table { .. } => {
             let window = piece_window(doc, pos.block, pos.span);
             let (first, _) = *window.first()?;
@@ -1147,10 +1160,13 @@ fn breaks_only(doc: &Document, sel: &Selection) -> Option<usize> {
                 .all(|i| lines.line(source, i).is_empty())
                 .then_some(b.span - a.span)
         }
-        BlockKind::Frontmatter { entries } => {
-            let (key, value) = entries.get(a.span)?;
-            let whole = a.byte == format!("{key}: {value}").len();
-            (whole && b.span == a.span + 1 && b.span < entries.len()).then_some(1)
+        BlockKind::Frontmatter(matter) => {
+            if b.span >= matter.len() || a.byte != matter.line(source, a.span).len() {
+                return None;
+            }
+            (a.span + 1..b.span)
+                .all(|i| matter.line(source, i).is_empty())
+                .then_some(b.span - a.span)
         }
         BlockKind::Table { header, rows, .. } => {
             // The spans of every cell chain header first; a break stands

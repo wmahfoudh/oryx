@@ -138,7 +138,7 @@ impl Overlay for ExportProgress {
 
 /// One row of the export dialog: the settings, then the row that starts
 /// the export. The justify row exists only when the document is prose,
-/// markdown or a book.
+/// markdown or a book, and the front matter row when it is markdown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Row {
     Theme,
@@ -150,6 +150,7 @@ pub enum Row {
     Page,
     Orientation,
     PageNumbers,
+    FrontMatter,
     Justify,
     Export,
 }
@@ -179,6 +180,7 @@ impl Row {
             Row::Page => "Page",
             Row::Orientation => "Orientation",
             Row::PageNumbers => "Page numbers",
+            Row::FrontMatter => "Front matter",
             Row::Justify => "Justify",
             Row::Export => "Export",
         }
@@ -200,8 +202,9 @@ pub struct ExportDialog {
     settings: ExportSettings,
     themes: Vec<(String, Option<(Rgba, Rgba)>)>,
     families: Vec<String>,
-    /// The rows this dialog shows: the base table, with the justify row
-    /// inserted before Export when the document is prose.
+    /// The rows this dialog shows: the base table, with the front
+    /// matter row then the justify row before Export, on the documents
+    /// that have them.
     rows: Vec<Row>,
     row: usize,
     pick: Option<Pick>,
@@ -219,8 +222,12 @@ impl ExportDialog {
         families: Vec<String>,
         themes: Vec<(String, Option<(Rgba, Rgba)>)>,
         prose: bool,
+        markdown: bool,
     ) -> ExportDialog {
         let mut rows: Vec<Row> = ROWS.to_vec();
+        if markdown {
+            rows.insert(rows.len() - 1, Row::FrontMatter);
+        }
         if prose {
             rows.insert(rows.len() - 1, Row::Justify);
         }
@@ -250,7 +257,7 @@ impl ExportDialog {
     }
 
     /// Left and Right: sizes step by one, the line spacing by ten
-    /// percent, the page size cycles.
+    /// percent, the page size and the look of the front matter cycle.
     pub fn step(&mut self, delta: i32) {
         match self.current() {
             Row::BodySize => {
@@ -270,6 +277,7 @@ impl ExportDialog {
                 }
             }
             Row::PageNumbers => self.settings.page_numbers = !self.settings.page_numbers,
+            Row::FrontMatter => self.settings.front_matter = self.settings.front_matter.step(delta),
             Row::Justify => self.settings.justify = !self.settings.justify,
             _ => {}
         }
@@ -357,6 +365,7 @@ impl ExportDialog {
                     "off".to_string()
                 }
             }
+            Row::FrontMatter => self.settings.front_matter.name().to_string(),
             Row::Justify => {
                 if self.settings.justify {
                     "on".to_string()
@@ -608,7 +617,7 @@ mod tests {
 
     #[test]
     fn each_row_starts_with_a_capital_letter_and_has_no_other() {
-        for row in ROWS.into_iter().chain([Row::Justify]) {
+        for row in ROWS.into_iter().chain([Row::FrontMatter, Row::Justify]) {
             let label = row.label();
             let mut letters = label.chars();
             assert!(letters.next().is_some_and(char::is_uppercase), "{label}");
@@ -632,6 +641,7 @@ mod tests {
             vec!["DejaVu Sans".to_string(), "Courier Prime".to_string()],
             vec![("oryx-light".to_string(), None), ("nord".to_string(), None)],
             false,
+            false,
         )
     }
 
@@ -640,6 +650,7 @@ mod tests {
             settings(),
             vec!["DejaVu Sans".to_string(), "Courier Prime".to_string()],
             vec![("oryx-light".to_string(), None), ("nord".to_string(), None)],
+            true,
             true,
         )
     }
@@ -683,6 +694,35 @@ mod tests {
         assert!(!d.settings().justify);
         d.right();
         assert!(d.settings().justify, "left and right flip it too");
+    }
+
+    /// The row "Front matter" is for a markdown file, before
+    /// "Justify", and either arrow goes around its three looks.
+    #[test]
+    fn the_front_matter_row_is_for_a_markdown_file_and_goes_around_its_looks() {
+        use crate::layout::FrontMatterLook;
+        assert!(!dialog().rows.contains(&Row::FrontMatter));
+        let book = ExportDialog::new(settings(), Vec::new(), Vec::new(), true, false);
+        assert!(!book.rows.contains(&Row::FrontMatter));
+        assert!(book.rows.contains(&Row::Justify));
+        let mut d = prose_dialog();
+        let at = |d: &ExportDialog, row| d.rows.iter().position(|r| *r == row).unwrap();
+        assert_eq!(at(&d, Row::FrontMatter) + 1, at(&d, Row::Justify));
+        assert_eq!(at(&d, Row::Justify) + 1, at(&d, Row::Export));
+        assert_eq!(at(&d, Row::PageNumbers) + 1, at(&d, Row::FrontMatter));
+        d.select(Row::FrontMatter);
+        assert_eq!(
+            d.value(Row::FrontMatter),
+            "table",
+            "the table at a first export"
+        );
+        let mut seen = Vec::new();
+        for step in [1, 1, 1, -1] {
+            d.step(step);
+            seen.push(d.value(Row::FrontMatter));
+        }
+        assert_eq!(seen, ["text", "hidden", "table", "hidden"]);
+        assert_eq!(d.settings().front_matter, FrontMatterLook::Hidden);
     }
 
     fn press(dialog: &mut ExportDialog, key: NamedKey) -> OverlayResult {
