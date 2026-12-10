@@ -17,7 +17,7 @@ use oryx::edit::{
     splice::{self, Ledger, Placed, Replay},
     undo::{Kind, Undo},
 };
-use oryx::export::{self, ExportPass, ExportSettings};
+use oryx::export::{self, ExportPass};
 use oryx::input::{
     self,
     keymap::{self, Command, KeyOwner},
@@ -396,7 +396,6 @@ pub fn run(
         occurrences_at: None,
         goto: None,
         path_ask: None,
-        pending_export: None,
         pending_goto: launch_target,
         search_canvas: None,
         last_query: String::new(),
@@ -1892,8 +1891,6 @@ struct App {
     /// appear asks for the path in the window instead. Never beside the
     /// search bar or the go to line field, which take the same corner.
     path_ask: Option<PathState>,
-    /// The export whose target the path field asks for, until it answers.
-    pending_export: Option<ExportSettings>,
     /// A line asked for while the file's text was still arriving, from
     /// the command line or the field: the jump waits for the whole
     /// source, since a line is counted from the top of it.
@@ -6004,7 +6001,6 @@ impl App {
 
     fn close_path_ask(&mut self) {
         if self.path_ask.take().is_some() {
-            self.pending_export = None;
             self.search_mouse = false;
             self.request_redraw();
         }
@@ -6167,11 +6163,8 @@ impl App {
                     }
                 }
                 Ask::Export => {
-                    let settings = self.pending_export.take();
                     self.close_path_ask();
-                    if let Some(settings) = settings {
-                        self.export_to(settings, path);
-                    }
+                    self.export_to(path);
                 }
             },
         }
@@ -8787,12 +8780,11 @@ impl App {
         if self.path.is_none() {
             return;
         }
-        let settings = self.config.export_settings();
-        self.start_export(settings);
+        self.start_export();
     }
 
     /// Asks where the file goes, then starts the pass that writes it.
-    fn start_export(&mut self, settings: ExportSettings) {
+    fn start_export(&mut self) {
         let stem = self
             .path
             .as_ref()
@@ -8815,16 +8807,19 @@ impl App {
             Answer::Path(target) => target,
             Answer::Cancel => return,
             Answer::NoDialog(why) => {
-                self.pending_export = Some(settings);
                 self.open_path_ask(Ask::Export, Some(folder), Some(&name), &why);
                 return;
             }
         };
-        self.export_to(settings, target);
+        self.export_to(target);
     }
 
     /// The pass that writes the PDF at `target`, its progress shown.
-    fn export_to(&mut self, settings: ExportSettings, target: PathBuf) {
+    /// The PDF's settings are read here, when the pass is built: a row
+    /// of the PDF tab changed while the path field waited for a name
+    /// is in the PDF.
+    fn export_to(&mut self, target: PathBuf) {
+        let settings = self.config.export_settings();
         // The export steps against the document it is built for; a
         // prefix would write a truncated file.
         self.finish_parse();
