@@ -80,7 +80,9 @@ use winit::window::{CursorIcon, Window, WindowId};
 
 mod view;
 
-use view::{click_on_picture, waiting_place, wanted_scroll, Page, Place, PressReads, View, Wanted};
+use view::{
+    click_on_picture, waiting_place, wanted_scroll, By, Page, Place, PressReads, View, Wanted,
+};
 // The tests of the plain parts of the view are in this file.
 #[cfg(test)]
 use view::{
@@ -561,6 +563,15 @@ fn hidden_notice(shown: bool) -> &'static str {
         "Showing hidden files"
     } else {
         "Hidden files out of the way"
+    }
+}
+
+/// The corner notice after `F9`, naming the new state.
+fn typewriter_notice(on: bool) -> &'static str {
+    if on {
+        "Typewriter mode on"
+    } else {
+        "Typewriter mode off"
     }
 }
 
@@ -2420,8 +2431,17 @@ impl App {
                 searching: self.search.is_some(),
                 gesture,
                 on_dialog: self.overlay_mouse,
+                typewriter: self.config.typewriter_mode,
             },
         )
+    }
+
+    /// The height the scroll is held against in a view `view_h` tall
+    /// (`Page::limit`): the page's, and in typewriter mode the empty
+    /// space under it. The caller has read the view's height: a read
+    /// of it asks the display.
+    fn scroll_limit(&mut self, view_h: f32) -> DocY {
+        self.page_at(view_h).1.limit()
     }
 
     fn scroll_by(&mut self, delta: f32) {
@@ -2476,6 +2496,12 @@ impl App {
             }
             Command::Justify => self.toggle_justify(),
             Command::Direction => self.cycle_direction(),
+            Command::Typewriter => {
+                let on = !self.config.typewriter_mode;
+                self.set_typewriter(on);
+                config::save(&self.config);
+                self.show_notice(typewriter_notice(on));
+            }
             Command::SelectAll => self.select_all(),
             Command::CopyText => {
                 self.copy_selection(false);
@@ -3257,7 +3283,7 @@ impl App {
         let stepped = caret.step(motion, lay, &self.document, &mut self.fonts, page);
         self.caret = Some(stepped);
         self.wake_caret();
-        self.show_caret();
+        self.show_caret(By::Key);
         self.request_redraw();
     }
 
@@ -3267,10 +3293,31 @@ impl App {
     /// its line is seated like a jump, and the frame that lays its rows
     /// out finishes on the caret's own row (`caret_snap`). A snap that
     /// an edit still owes the frame stays owed (`snap_still_owed`).
-    fn show_caret(&mut self) {
+    /// `by` says what moved the caret: in typewriter mode a key puts
+    /// its row at the middle of the window, and the mouse moves no
+    /// view.
+    fn show_caret(&mut self, by: By) {
         let (view, mut page) = self.page();
-        view.show_caret(&mut page);
+        view.show_caret(&mut page, by);
         self.after_scroll();
+    }
+
+    /// `F9` and the row "Typewriter mode" of the settings: the mode on
+    /// or off. When it comes on in the editor, the caret's row goes to
+    /// the middle of the window at once, as at a key. When it goes
+    /// off, the frame holds the view inside the page again
+    /// (`View::clamp`), and nothing else moves.
+    fn set_typewriter(&mut self, on: bool) {
+        self.config.typewriter_mode = on;
+        if self.mode == edit::Mode::Edit {
+            // The row can move in the frame that follows: the caret
+            // is lit there, as after a caret key.
+            self.wake_caret();
+            if on {
+                self.show_caret(By::Key);
+            }
+        }
+        self.request_redraw();
     }
 
     /// Bare keys the caret owns while editing. Chords fall through and
@@ -5256,7 +5303,7 @@ impl App {
         // A step over a closing mark changes no text: the caret moves,
         // and the file is as clean, the undo history as long, as before.
         if edit.replace.is_empty() && edit.text.is_empty() {
-            self.place_caret_at(edit.caret);
+            self.place_caret_at(edit.caret, By::Key);
             return;
         }
         self.type_edit_at(edit.replace, &edit.text, Kind::Structural, edit.caret);
@@ -5557,10 +5604,11 @@ impl App {
     }
 
     /// Seats the caret at an offset, blink restarted, view snapped.
-    fn place_caret_at(&mut self, offset: usize) {
+    /// `by` says what put it there (`show_caret`).
+    fn place_caret_at(&mut self, offset: usize, by: By) {
         self.caret = Some(Caret::at(offset));
         self.wake_caret();
-        self.show_caret();
+        self.show_caret(by);
         self.request_redraw();
     }
 
@@ -5591,8 +5639,8 @@ impl App {
             self.sel_anchor = None;
             self.band = None;
             match motion {
-                Motion::Left => self.place_caret_at(range.start),
-                Motion::Right => self.place_caret_at(range.end),
+                Motion::Left => self.place_caret_at(range.start, By::Key),
+                Motion::Right => self.place_caret_at(range.end, By::Key),
                 _ => self.step_caret(motion),
             }
         } else {
@@ -5600,11 +5648,13 @@ impl App {
         }
     }
 
-    /// After a mouse selection, the caret takes the active end.
+    /// After a mouse selection, the caret takes the active end. The
+    /// mouse moves no view in typewriter mode: the view makes the
+    /// smallest move that shows the caret, as with the mode off.
     fn caret_to_selection_edge(&mut self) {
         if let Some(sel) = self.selection {
             if let Some(off) = caret::model_offset(&self.document, &sel.end) {
-                self.place_caret_at(off);
+                self.place_caret_at(off, By::Mouse);
             }
         }
     }
@@ -6315,7 +6365,8 @@ impl App {
                 return;
             }
         }
-        self.seat_editor_on(Place::centered(offset, self.viewport_h(), self.row_h()));
+        let place = self.page().1.jump_place(offset);
+        self.seat_editor_on(place);
         self.request_redraw();
     }
 
@@ -6932,8 +6983,8 @@ impl App {
     /// ends.
     fn thumb(&mut self) -> Option<(f32, f32)> {
         let vh = self.viewport_h();
-        let (y, height) =
-            scrollbar::thumb(self.doc_height(), vh, self.view.scroll_y, vh, self.scale)?;
+        let limit = self.scroll_limit(vh);
+        let (y, height) = scrollbar::thumb(limit, vh, self.view.scroll_y, vh, self.scale)?;
         match self.measured_share() {
             Some(share) => Some((share * (vh - height).max(0.0), height)),
             None => Some((y, height)),
@@ -6989,8 +7040,8 @@ impl App {
             self.request_redraw();
             return;
         }
-        let target =
-            scrollbar::scroll_for_thumb(cursor_y - grab, thumb_h, vh, self.doc_height(), vh);
+        let limit = self.scroll_limit(vh);
+        let target = scrollbar::scroll_for_thumb(cursor_y - grab, thumb_h, vh, limit, vh);
         let (view, page) = self.page();
         view.jump_to(&page, target);
         self.after_scroll();
@@ -7922,6 +7973,7 @@ impl App {
                     status_bar: self.config.status_bar,
                     input_method: self.config.input_method,
                     copy_on_right_click: self.config.copy_on_right_click,
+                    typewriter_mode: self.config.typewriter_mode,
                     save_on_focus_loss: self.config.save_on_focus_loss,
                     save_after_pause: self.config.save_after_pause,
                     markdown_spacing: self.config.markdown_spacing,
@@ -9499,6 +9551,10 @@ impl App {
                 self.config.copy_on_right_click = on;
                 self.view_dirty = true;
             }
+            OverlayResult::Apply(Action::SetTypewriterMode(on)) => {
+                self.set_typewriter(on);
+                self.view_dirty = true;
+            }
             OverlayResult::Apply(Action::SetTextWidth(chars)) => {
                 // The next frame gives the column its cap (`sync_column`).
                 self.config.text_width = chars;
@@ -10436,6 +10492,9 @@ impl App {
         self.page_shown = page_pictured;
         let preview = lines_picture.or(page_picture);
         let thumb = self.thumb();
+        // The empty space typewriter mode shows under the end of the
+        // page: the band reaches that far down.
+        let tail = self.page_at(view_px as f32).1.tail();
         let lay = self.layout.as_ref().expect("layout exists");
         let numbers = self.numbers_color();
         // The rows an edit or a recolor changed are painted into the
@@ -10532,6 +10591,7 @@ impl App {
                     frame_y,
                     avail_px,
                     view_px,
+                    tail,
                 ));
                 self.pending_band_for = None;
             } else {

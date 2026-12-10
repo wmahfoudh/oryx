@@ -801,6 +801,29 @@ pub fn seated(row_y: DocY, below: DocY) -> DocY {
     row_y - below
 }
 
+/// How far under the top of a view the caret's row is in typewriter
+/// mode: half of what the view has beside one row, on a whole pixel.
+/// A frame is painted at the floor of the scroll, so a row seated
+/// there is on the same pixel row of the view whatever the fraction of
+/// its height. Zero in a view shorter than a row.
+pub fn middle(view_h: f32, row_h: f32) -> DocY {
+    (bottom_row(view_h, row_h) / 2.0).floor()
+}
+
+/// The empty space typewriter mode lets a view show under the end of
+/// the page: what the view has under a row at its middle. A row that
+/// ends where the page ends can then be seated at the middle.
+pub fn tail(view_h: f32, row_h: f32) -> DocY {
+    bottom_row(view_h, row_h) - middle(view_h, row_h)
+}
+
+/// The scroll that puts the caret's row at the middle of the view
+/// (`middle`): typewriter mode's answer where `snap` makes the
+/// smallest move.
+pub fn centered(view_h: f32, caret: CaretBox) -> DocY {
+    seated(caret.y, middle(view_h, caret.h))
+}
+
 /// The line holding an offset. A wrap boundary belongs to the later
 /// line; a line's own end position belongs to it.
 fn locate(lines: &[Line], offset: usize) -> Option<usize> {

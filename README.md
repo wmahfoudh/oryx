@@ -113,7 +113,7 @@ A few consistent rules apply across the app: `Escape` closes the active overlay 
 | `Ctrl+G` | Go to a line:column |
 | `Alt+Left` / `Alt+Right` | Back and forward |
 | `Ctrl+T` | Choose a theme |
-| `Ctrl+,` | Settings: fonts, sizes, line numbers, status bar, text width, line spacing, front matter, autosave, input method, copy on right click, PDF settings |
+| `Ctrl+,` | Settings: fonts, sizes, line numbers, status bar, text width, line spacing, front matter, autosave, input method, copy on right click, typewriter mode, PDF settings |
 | `Ctrl+P` | Export to PDF |
 | `F1` | All shortcuts and the markdown syntax |
 

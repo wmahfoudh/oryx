@@ -22,7 +22,8 @@ pub fn welcome(tip: usize) -> String {
          `{}` opens the settings: fonts, sizes and the interface scale, \
          if the page looks too small or too large on this screen, and the \
          line numbers, the status bar, the text width, the line \
-         spacing, autosave, the input method and copy on right click.\n\n\
+         spacing, autosave, the input method, copy on right click and \
+         typewriter mode.\n\n\
          `{}` lists the shortcuts, the markdown syntax and the math commands.\n\n\
          {}\n\
          You can also drag and drop a file here.\n\n\
@@ -586,6 +587,11 @@ pub const TIPS: &[Tip] = &[
     },
     Tip {
         kind: TipKind::Tip,
+        area: Area::Editing,
+        text: r#"`F9` turns on typewriter mode. In the editor, the line you write stays in the middle of the window while the text scrolls. Press `F9` again to turn it off."#,
+    },
+    Tip {
+        kind: TipKind::Tip,
         area: Area::Looks,
         text: r#"`Ctrl+T` opens the theme browser. Move through it with the arrows and the document takes each theme as you go. `Enter` keeps the one you are on, `Escape` brings back the one you had."#,
     },
@@ -612,7 +618,7 @@ pub const TIPS: &[Tip] = &[
     Tip {
         kind: TipKind::Tip,
         area: Area::Looks,
-        text: r#"`Ctrl+,` opens the settings: the body font and the code font, their sizes, the interface scale, the line numbers, the status bar, the text width, the line spacing, the front matter, autosave, the input method, copy on right click and the PDF's settings."#,
+        text: r#"`Ctrl+,` opens the settings: the body font and the code font, their sizes, the interface scale, the line numbers, the status bar, the text width, the line spacing, the front matter, autosave, the input method, copy on right click, typewriter mode and the PDF's settings."#,
     },
     Tip {
         kind: TipKind::Tip,

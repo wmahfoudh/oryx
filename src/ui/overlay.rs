@@ -66,6 +66,8 @@ pub enum Action {
     /// Copy the selection at a right click on the page, or stop doing
     /// so, and persist the choice.
     SetCopyOnRightClick(bool),
+    /// Switch typewriter mode on or off, and persist the choice.
+    SetTypewriterMode(bool),
 }
 
 /// What the app should do after an overlay handled an event.

@@ -46,12 +46,67 @@ pub(super) struct Page<'a> {
     pub(super) gesture: bool,
     /// The gesture is the mouse on a dialog.
     pub(super) on_dialog: bool,
+    /// The setting "Typewriter mode" is on.
+    pub(super) typewriter: bool,
+}
+
+/// What moved the caret, for the view that follows it (`View::show_caret`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum By {
+    /// A key that moves the caret.
+    Key,
+    /// A selection made with the mouse, whose end the caret takes.
+    Mouse,
 }
 
 impl Page<'_> {
     /// The height the pass has placed.
     pub(super) fn height(&self) -> DocY {
         self.lay.map(|l| l.height).unwrap_or(0.0)
+    }
+
+    /// Whether typewriter mode rules the view: the setting is on and
+    /// the editor is open. A key that types or moves the caret then
+    /// puts the caret's row at the middle of the view
+    /// (`caret::middle`), and the mouse moves no view.
+    pub(super) fn centers(&self) -> bool {
+        self.typewriter && self.editing
+    }
+
+    /// The empty space the view can show under the end of the page: in
+    /// typewriter mode, what lets the last row reach the middle
+    /// (`caret::tail`). Zero in any other case, and while the layout
+    /// still owes places: the placed height is then not the page's
+    /// end, and a view past it would show a hole in the file.
+    pub(super) fn tail(&self) -> DocY {
+        if self.centers() && self.whole() {
+            caret::tail(self.view_h, self.row_h())
+        } else {
+            0.0
+        }
+    }
+
+    /// The height the scroll is held against (`scroll::clamp`,
+    /// `scroll::reached`): what the pass has placed, and the tail
+    /// under it.
+    pub(super) fn limit(&self) -> DocY {
+        self.height() + self.tail()
+    }
+
+    /// Where a jump to a line seats its line: the middle of the view
+    /// (`Place::centered`). In typewriter mode it is the mode's own
+    /// middle, a whole pixel row (`caret::middle`): the jump put the
+    /// caret on the line, and the next key then moves nothing.
+    pub(super) fn jump_place(&self, offset: usize) -> Place {
+        if self.centers() {
+            Place {
+                offset,
+                below: caret::middle(self.view_h, self.row_h()),
+                line: false,
+            }
+        } else {
+            Place::centered(offset, self.view_h, self.row_h())
+        }
     }
 
     /// Whether a look of the front matter can change the page: one of
@@ -856,6 +911,16 @@ pub(super) fn snap_still_owed(owed: bool, settled: bool) -> bool {
     owed || !settled
 }
 
+/// Whether the view can show the caret's row at the middle, for the
+/// scroll `target` that puts it there (`caret::centered`). While a
+/// pass runs, the scroll is held inside what is placed: a row near the
+/// end of the placed part is shown as near the middle as that allows,
+/// and the middle stays owed to it until the pass has placed enough
+/// under it, or has ended (`caret_snap`).
+fn middle_reached(page: &Page, target: DocY) -> bool {
+    !page.pending() || scroll::reached(target, page.limit(), page.view_h)
+}
+
 /// The view as the seat of a far caret's line left it. While the view
 /// stays there, the caret's own row is still owed. A view that moved
 /// since, by the wheel or the scrollbar, owes the caret nothing.
@@ -962,7 +1027,7 @@ impl View {
     /// Scrolls to `y`, clamped to the page. A scroll that moved is
     /// marked for `App` (`moved`).
     pub(super) fn scroll_to(&mut self, page: &Page, y: DocY) {
-        let clamped = scroll::clamp(y, page.height(), page.view_h);
+        let clamped = scroll::clamp(y, page.limit(), page.view_h);
         if clamped != self.scroll_y {
             self.scroll_y = clamped;
             self.moved = true;
@@ -1027,7 +1092,7 @@ impl View {
         // A row the block table knows may still lie below the height the
         // pass has placed; scrolling now would stop short, so the target
         // is held until the document is tall enough to show it.
-        let (height, vh) = (page.height(), page.view_h);
+        let (height, vh) = (page.limit(), page.view_h);
         let target = page.row_landing_under(place.offset, place.below, self.click_depth(place));
         match target {
             Some(y) if scroll::reached(y, height, vh) || !page.pending() => {
@@ -1131,8 +1196,14 @@ impl View {
     /// its line is seated like a jump, and the frame that lays its rows
     /// out finishes on the caret's own row (`caret_snap`). A snap that
     /// an edit still owes the frame stays owed (`snap_still_owed`).
-    pub(super) fn show_caret(&mut self, page: &mut Page) {
+    ///
+    /// In typewriter mode a key puts the caret's row at the middle of
+    /// the view, and seats a far line there (`Page::centers`). A caret
+    /// that takes the end of a selection made with the mouse
+    /// (`By::Mouse`) keeps the smallest move: the mouse moves no view.
+    pub(super) fn show_caret(&mut self, page: &mut Page, by: By) {
         let view_h = page.view_h;
+        let centers = page.centers() && by == By::Key;
         // The caret moved on, so a seat still owed to the place it left
         // would move the view after this one.
         let owed = self.caret_snap;
@@ -1154,11 +1225,15 @@ impl View {
         let found = caret.geometry(lay, page.doc, page.fonts);
         let settled = match caret_row(found, lay.height, page.pending()) {
             CaretRow::Placed(b) => {
-                let target = caret::snap(self.scroll_y, view_h, b);
+                let target = if centers {
+                    caret::centered(view_h, b)
+                } else {
+                    caret::snap(self.scroll_y, view_h, b)
+                };
                 if target != self.scroll_y {
                     self.scroll_to(page, target);
                 }
-                true
+                !centers || middle_reached(page, target)
             }
             // The kept view brings the caret back where it stood: no
             // seat is made beside it.
@@ -1167,7 +1242,7 @@ impl View {
             // a row kept at its height was the place the caret left.
             CaretRow::Guess | CaretRow::Unknown => {
                 self.kept_view = None;
-                self.seat_caret_line(page)
+                self.seat_caret_line(page, centers)
             }
         };
         self.caret_snap = snap_still_owed(owed, settled);
@@ -1180,8 +1255,10 @@ impl View {
     /// for: the line stands in the view and no pass runs, or the layout
     /// has no answer and no pass that could bring one. While the pass
     /// runs, the row of the caret is still owed, and `caret_seat` keeps
-    /// the view that the seat left.
-    fn seat_caret_line(&mut self, page: &mut Page) -> bool {
+    /// the view that the seat left. With `centers`, typewriter mode's
+    /// rule, a line beyond the view comes to the middle, not to an
+    /// edge.
+    fn seat_caret_line(&mut self, page: &mut Page, centers: bool) -> bool {
         let view_h = page.view_h;
         let Some(caret) = page.caret else {
             return true;
@@ -1203,7 +1280,11 @@ impl View {
                 // it has not placed: the seat waits for them in
                 // `pending_row`, as a jump does. A seat that was spent
                 // is kept, so that no frame makes it again.
-                let below = caret_line_edge(y, row_h, self.scroll_y, view_h);
+                let below = if centers {
+                    caret::middle(view_h, row_h)
+                } else {
+                    caret_line_edge(y, row_h, self.scroll_y, view_h)
+                };
                 self.seat_editor_on(
                     page,
                     Place {
@@ -1225,9 +1306,11 @@ impl View {
     /// The frame's part of bringing the view to the caret (`caret_snap`):
     /// the exact row once the layout holds it, and until then the seat
     /// of its line, made once (`caret_due`). True once the view is
-    /// settled, the reader moved it, or nothing more can come.
+    /// settled, the reader moved it, or nothing more can come. In
+    /// typewriter mode the row comes to the middle of the view.
     pub(super) fn settle_caret(&mut self, page: &mut Page) -> bool {
         let view_h = page.view_h;
+        let centers = page.centers();
         let (Some(caret), Some(lay)) = (page.caret, page.lay) else {
             return page.caret.is_none();
         };
@@ -1274,12 +1357,16 @@ impl View {
         );
         match (due, found) {
             (CaretDue::Snap, Some(b)) => {
-                let target = caret::snap(self.scroll_y, view_h, b);
-                self.scroll_y = scroll::clamp(target, height, view_h);
+                let target = if centers {
+                    caret::centered(view_h, b)
+                } else {
+                    caret::snap(self.scroll_y, view_h, b)
+                };
+                self.scroll_y = scroll::clamp(target, page.limit(), view_h);
                 self.caret_seat = None;
-                true
+                !centers || middle_reached(page, target)
             }
-            (CaretDue::Seat, _) => self.seat_caret_line(page),
+            (CaretDue::Seat, _) => self.seat_caret_line(page, centers),
             (CaretDue::Wait, _) => false,
             _ => {
                 self.caret_seat = None;
@@ -1561,7 +1648,7 @@ impl View {
         let view_h = page.view_h;
         let target = top - DocY::from((view_h - line_h) / 2.0);
         let waits = self.waiting() > 0 || self.steps_held != 0;
-        if asked && waits && !scroll::reached(target, page.height(), view_h) {
+        if asked && waits && !scroll::reached(target, page.limit(), view_h) {
             return false;
         }
         if top < self.scroll_y || top + DocY::from(line_h) > self.scroll_y + DocY::from(view_h) {
@@ -1824,7 +1911,7 @@ impl View {
             self.kept_view.is_none() || !self.landing_waits(),
             "a kept view beside a landing"
         );
-        let height = page.height();
+        let height = page.limit();
         let vh = page.view_h;
         if let Some(kept) = self.kept_view {
             let target = match kept {
@@ -1926,7 +2013,7 @@ impl View {
             // to the end that waits is held from where the clamp
             // leaves the view.
             let end_waits = self.end_waits();
-            self.scroll_y = scroll::clamp(self.scroll_y, lay.height, page.view_h);
+            self.scroll_y = scroll::clamp(self.scroll_y, page.limit(), page.view_h);
             if end_waits {
                 self.hold_end();
             }
@@ -2119,7 +2206,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::{
-        click_on_picture, row_y, tail_start, wanted_scroll, Kept, LinePlace, Page, Place,
+        click_on_picture, row_y, tail_start, wanted_scroll, By, Kept, LinePlace, Page, Place,
         PressReads, View, Wanted, WantedPlace,
     };
 
@@ -2174,6 +2261,8 @@ mod tests {
         /// The measures the settings ask for (`App::wanted_measures`):
         /// a frame gives them to the layout (`sync_measures`).
         asked: metrics::Measures,
+        /// The setting "Typewriter mode".
+        typewriter: bool,
     }
 
     /// What a test compares of the view between two frames.
@@ -2236,6 +2325,7 @@ mod tests {
                 wanted: None,
                 page_wanted: None,
                 asked: ViewConfig::default().measures,
+                typewriter: false,
             }
         }
 
@@ -2260,6 +2350,7 @@ mod tests {
                     searching: self.searching,
                     gesture: false,
                     on_dialog: false,
+                    typewriter: self.typewriter,
                 },
             )
         }
@@ -2544,8 +2635,8 @@ mod tests {
             if self.editing {
                 self.caret = Some(Caret::at(offset));
             }
-            let place = Place::centered(offset, self.view_h, self.row_h());
             let (view, mut page) = self.page();
+            let place = page.jump_place(offset);
             view.seat_editor_on(&mut page, place);
         }
 
@@ -2557,7 +2648,7 @@ mod tests {
             };
             self.caret = Some(caret.step(motion, lay, &self.doc, &mut self.fonts, step));
             let (view, mut page) = self.page();
-            view.show_caret(&mut page);
+            view.show_caret(&mut page, By::Key);
             true
         }
 
@@ -5690,11 +5781,42 @@ mod tests {
             ))
         }
 
+        /// Typewriter mode: the caret's row is at the middle of the
+        /// view, or the view is at the top of the file with the row
+        /// above the middle.
+        fn caret_row_centered(&mut self) -> Result<(), String> {
+            let scroll = self.view.scroll_y;
+            let lay = self.lay.as_ref().expect("a layout");
+            let found = self
+                .caret
+                .and_then(|caret| caret.geometry(lay, &self.doc, &mut self.fonts));
+            let middle = found.map(|b| caret::middle(self.view_h, b.h));
+            let centered = found.zip(middle).is_some_and(|(b, middle)| {
+                let below = b.y - scroll;
+                below == middle || (scroll == 0.0 && below < middle)
+            });
+            if centered {
+                return Ok(());
+            }
+            Err(format!(
+                "the caret's row {:?} is not at the middle {middle:?} of the view at {scroll}",
+                found.map(|b| (b.y, b.h))
+            ))
+        }
+
         /// The scroll is within the page and the caret is in the text,
-        /// on a character.
-        fn bounds(&self) -> Result<(), String> {
+        /// on a character. In typewriter mode, in the editor, the page
+        /// has an empty space under its end once the measure has
+        /// ended, and none before.
+        fn bounds(&mut self) -> Result<(), String> {
             let height = self.lay.as_ref().map_or(0.0, |lay| lay.height);
-            let most = (height - DocY::from(self.view_h)).max(0.0);
+            let whole = self.lay.is_some() && !self.pass_active();
+            let tail = if self.typewriter && self.editing && whole {
+                caret::tail(self.view_h, self.row_h())
+            } else {
+                0.0
+            };
+            let most = (height + tail - DocY::from(self.view_h)).max(0.0);
             let scroll = self.view.scroll_y;
             if !(0.0..=most).contains(&scroll) {
                 return Err(format!("the scroll {scroll} is out of 0..={most}"));
@@ -5742,8 +5864,22 @@ mod tests {
     /// Runs a sequence of actions, a frame after each, then the measure
     /// to its end, and checks the properties of the waiting view.
     fn check(acts: &[Act], editing: bool, pace: usize) -> Result<Ended, String> {
+        check_in(acts, editing, pace, false)
+    }
+
+    /// As `check`, with the setting "Typewriter mode" on or off.
+    fn check_in(
+        acts: &[Act],
+        editing: bool,
+        pace: usize,
+        typewriter: bool,
+    ) -> Result<Ended, String> {
         let mut bench = Bench::new(numbered(LINES), editing, pace);
+        bench.typewriter = typewriter;
         bench.frame();
+        // In typewriter mode the last action was a key that typed or
+        // moved the caret: its row is owed the middle of the view.
+        let mut centered = false;
         // The scroll the reader's hand left, when the hand was the last
         // to act: whatever waited before it, the view ends there.
         let mut hand = None;
@@ -5773,6 +5909,11 @@ mod tests {
                 Act::Frames(_) => {}
                 _ if act.is_hand(editing) => hand = Some(bench.view.scroll_y),
                 _ => hand = None,
+            }
+            match act {
+                Act::Frames(_) => {}
+                Act::Key(_) | Act::Letter | Act::End | Act::Home => centered = put && typewriter,
+                _ => centered = false,
             }
         }
         bench.settle(REST);
@@ -5818,6 +5959,11 @@ mod tests {
         if let (Some(whole), None) = (caret_shown, gap) {
             bench
                 .caret_row_shown(whole)
+                .map_err(|what| format!("at rest {what}"))?;
+        }
+        if centered && gap.is_none() {
+            bench
+                .caret_row_centered()
                 .map_err(|what| format!("at rest {what}"))?;
         }
         // In the editor the view follows the caret from where it was,
@@ -5964,6 +6110,481 @@ mod tests {
         }
     }
 
+    /// A text file of `lines` lines in the editor, typewriter mode on,
+    /// measured `pace` lines a frame, with its first frame made.
+    fn typewriter(lines: usize, pace: usize) -> Bench {
+        let mut bench = Bench::new(numbered(lines), true, pace);
+        bench.typewriter = true;
+        bench.frame();
+        bench
+    }
+
+    impl Bench {
+        /// The caret's row: how far under the top of the view it is,
+        /// and where the middle of the view is for a row of its height.
+        fn caret_below(&mut self) -> (DocY, DocY) {
+            let lay = self.lay.as_ref().expect("a layout");
+            let b = self
+                .caret
+                .and_then(|caret| caret.geometry(lay, &self.doc, &mut self.fonts))
+                .expect("the layout holds the caret's row");
+            (b.y - self.view.scroll_y, caret::middle(self.view_h, b.h))
+        }
+
+        /// The last scroll of the page with no empty space under it.
+        fn page_end(&self) -> DocY {
+            let height = self.lay.as_ref().map_or(0.0, |lay| lay.height);
+            (height - DocY::from(self.view_h)).max(0.0)
+        }
+
+        /// A key, then the frames that bring the view to rest.
+        fn key_then_rest(&mut self, motion: Motion) {
+            assert!(self.key(motion), "the key moves the caret");
+            self.settle(REST);
+        }
+    }
+
+    /// Typewriter mode: a key that moves the caret puts the caret's row
+    /// at the middle of the view. The text starts at the top of the
+    /// view, so the view stays there until the row reaches the middle.
+    #[test]
+    fn a_caret_key_puts_the_caret_s_row_at_the_middle() {
+        let mut bench = typewriter(400, usize::MAX);
+        let (mut at_top, mut at_middle) = (0, 0);
+        for step in 0..40 {
+            bench.key_then_rest(Motion::Down);
+            let (below, middle) = bench.caret_below();
+            if bench.view.scroll_y == 0.0 {
+                assert!(
+                    below <= middle,
+                    "step {step}: a row at {below} over a middle at {middle}"
+                );
+                at_top += 1;
+            } else {
+                assert_eq!(below, middle, "step {step}: the row is at the middle");
+                assert_eq!(below.fract(), 0.0, "step {step}: on a whole pixel row");
+                at_middle += 1;
+            }
+        }
+        assert!(
+            at_top >= 1 && at_middle > 20,
+            "{at_top} keys at the top, {at_middle} under it"
+        );
+        // Back up to the first line: the view ends at the top again.
+        bench.key_then_rest(Motion::DocStart);
+        assert_eq!(bench.view.scroll_y, 0.0);
+    }
+
+    /// With the mode off the same keys make the smallest move: the row
+    /// walks down the view and stops at its bottom edge.
+    #[test]
+    fn with_typewriter_mode_off_a_caret_key_makes_the_smallest_move() {
+        let mut bench = typewriter(400, usize::MAX);
+        bench.typewriter = false;
+        let mut last = 0.0;
+        for _ in 0..40 {
+            bench.key_then_rest(Motion::Down);
+            let (below, middle) = bench.caret_below();
+            assert!(below >= last, "the row goes down the view");
+            last = below;
+            assert!(bench.view.scroll_y == 0.0 || below > middle);
+        }
+        let row_h = bench.row_h();
+        assert_eq!(
+            last,
+            caret::bottom_row(bench.view_h, row_h),
+            "at the bottom edge"
+        );
+        assert!(bench.view.scroll_y <= bench.page_end());
+    }
+
+    /// A letter and a line break, typed where the layout is dropped
+    /// and laid out again: the row of the caret ends at the middle,
+    /// whether the file is laid out in one frame or over many.
+    #[test]
+    fn a_letter_puts_the_caret_s_row_at_the_middle() {
+        for pace in [usize::MAX, 7] {
+            let mut bench = typewriter(400, pace);
+            bench.settle(REST);
+            bench.go_to(200);
+            bench.settle(REST);
+            for (step, ch) in ['x', 'y', '\n', 'z', '\n', '\n', 'w']
+                .into_iter()
+                .enumerate()
+            {
+                assert!(bench.typed(ch));
+                bench.settle(REST);
+                let (below, middle) = bench.caret_below();
+                assert_eq!(below, middle, "pace {pace}, key {step}");
+            }
+        }
+    }
+
+    /// A go to line in the editor puts the caret on its line and seats
+    /// the line at the mode's middle: the next key moves no view. With
+    /// the mode off the jump is the one of before (`Place::centered`).
+    #[test]
+    fn a_jump_to_a_line_seats_it_at_the_middle_of_typewriter_mode() {
+        for pace in [usize::MAX, 7] {
+            let mut bench = typewriter(400, pace);
+            bench.settle(REST);
+            for line in [200, 399, 3] {
+                bench.go_to(line);
+                bench.settle(REST);
+                let (below, middle) = bench.caret_below();
+                let top = bench.view.scroll_y == 0.0 && below < middle;
+                assert!(
+                    below == middle || top,
+                    "pace {pace}, line {line}: {below}, {middle}"
+                );
+                let scroll = bench.view.scroll_y;
+                bench.key_then_rest(Motion::Home);
+                assert_eq!(bench.view.scroll_y, scroll, "pace {pace}, line {line}");
+            }
+        }
+        let mut bench = typewriter(400, usize::MAX);
+        bench.typewriter = false;
+        bench.settle(REST);
+        bench.go_to(200);
+        bench.settle(REST);
+        let row_h = bench.row_h();
+        let (below, _) = bench.caret_below();
+        assert_eq!(below, Place::centered(0, bench.view_h, row_h).below);
+    }
+
+    /// The empty space under the last line: the last row of the file
+    /// reaches the middle, and so does the row after a final line
+    /// break, which is inside the page's height. Letters typed there
+    /// stay at the middle.
+    #[test]
+    fn the_last_row_of_a_file_reaches_the_middle() {
+        for pace in [usize::MAX, 7] {
+            let mut bench = typewriter(400, pace);
+            bench.settle(REST);
+            bench.key_then_rest(Motion::DocEnd);
+            let (below, middle) = bench.caret_below();
+            assert_eq!(below, middle, "pace {pace}: the last line");
+            assert!(
+                bench.view.scroll_y > bench.page_end(),
+                "the view is past the page's end"
+            );
+            // The row after the final line break.
+            assert!(bench.text.ends_with('\n'));
+            bench.caret = Some(Caret::at(bench.text.len()));
+            bench.key_then_rest(Motion::Right);
+            assert_eq!(
+                bench.caret.map(|caret| caret.offset),
+                Some(bench.text.len())
+            );
+            let lay = bench.lay.as_ref().expect("a layout");
+            let b = bench
+                .caret
+                .and_then(|caret| caret.geometry(lay, &bench.doc, &mut bench.fonts))
+                .expect("the row after the last line break");
+            assert!(
+                b.y + DocY::from(b.h) <= lay.height,
+                "the row {} to {} is inside a page {} tall",
+                b.y,
+                b.y + DocY::from(b.h),
+                lay.height
+            );
+            let (below, middle) = bench.caret_below();
+            assert_eq!(
+                below, middle,
+                "pace {pace}: the row after the last line break"
+            );
+            for (step, ch) in ['a', '\n', 'b', '\n'].into_iter().enumerate() {
+                assert!(bench.typed(ch));
+                bench.settle(REST);
+                let (below, middle) = bench.caret_below();
+                assert_eq!(below, middle, "pace {pace}, key {step} at the end");
+            }
+        }
+    }
+
+    /// The wheel scrolls freely, down to the empty space under the last
+    /// line and no further, and the view stays where it leaves it. The
+    /// next key brings the caret's row back to the middle.
+    #[test]
+    fn the_wheel_is_free_in_typewriter_mode_and_the_next_key_brings_the_row_back() {
+        let mut bench = typewriter(400, usize::MAX);
+        bench.settle(REST);
+        bench.go_to(200);
+        bench.settle(REST);
+        bench.key_then_rest(Motion::Right);
+        let centered = bench.view.scroll_y;
+        bench.wheel(2.0);
+        let left = bench.view.scroll_y;
+        assert!(left > centered, "the wheel moved the view");
+        bench.settle(REST);
+        assert_eq!(
+            bench.view.scroll_y, left,
+            "the view stays where the wheel left it"
+        );
+        bench.key_then_rest(Motion::Right);
+        let (below, middle) = bench.caret_below();
+        assert_eq!(below, middle, "the key brings the row back");
+        // To the end of the file and past it.
+        bench.wheel(10_000.0);
+        bench.settle(REST);
+        let row_h = bench.row_h();
+        let most = bench.page_end() + caret::tail(bench.view_h, row_h);
+        assert_eq!(
+            bench.view.scroll_y, most,
+            "the wheel stops at the end of the empty space"
+        );
+        assert!(most > bench.page_end());
+        // While reading, the same wheel stops at the page's end.
+        bench.leave();
+        bench.frame();
+        assert_eq!(
+            bench.view.scroll_y,
+            bench.page_end(),
+            "reading has no empty space"
+        );
+        bench.wheel(10_000.0);
+        bench.settle(REST);
+        assert_eq!(bench.view.scroll_y, bench.page_end());
+    }
+
+    /// A click places the caret and moves no view, and the next key
+    /// brings the row to the middle.
+    #[test]
+    fn a_click_moves_no_view_in_typewriter_mode() {
+        let mut bench = typewriter(400, usize::MAX);
+        bench.settle(REST);
+        bench.go_to(200);
+        bench.settle(REST);
+        bench.key_then_rest(Motion::Right);
+        let scroll = bench.view.scroll_y;
+        assert!(bench.click(60.0, 150.0), "the click places the caret");
+        bench.settle(REST);
+        assert_eq!(
+            bench.view.scroll_y, scroll,
+            "the view stays where the click found it"
+        );
+        let (below, middle) = bench.caret_below();
+        assert!(below > middle, "the caret is under the middle, at {below}");
+        bench.key_then_rest(Motion::Right);
+        let (below, middle) = bench.caret_below();
+        assert_eq!(below, middle);
+        assert!(bench.view.scroll_y > scroll);
+    }
+
+    /// A caret that takes the end of a selection made with the mouse
+    /// (`By::Mouse`) makes the smallest move, as with the mode off: a
+    /// row in view moves nothing, and a row an edge cuts comes whole.
+    #[test]
+    fn a_caret_placed_by_the_mouse_makes_the_smallest_move_in_typewriter_mode() {
+        let mut bench = typewriter(400, usize::MAX);
+        bench.settle(REST);
+        bench.go_to(200);
+        bench.settle(REST);
+        bench.key_then_rest(Motion::Right);
+        let scroll = bench.view.scroll_y;
+        // Two rows under the caret's, inside the view.
+        let two_down = bench.caret.expect("a caret");
+        let lay = bench.lay.as_ref().expect("a layout");
+        let step = bench.view_h;
+        let mut placed = two_down;
+        for _ in 0..2 {
+            placed = placed.step(Motion::Down, lay, &bench.doc, &mut bench.fonts, step);
+        }
+        bench.caret = Some(placed);
+        let (view, mut page) = bench.page();
+        view.show_caret(&mut page, By::Mouse);
+        bench.settle(REST);
+        assert_eq!(bench.view.scroll_y, scroll, "a caret in view moves nothing");
+        let (below, middle) = bench.caret_below();
+        assert!(below > middle);
+    }
+
+    /// In a line that wraps, the row kept at the middle is the caret's
+    /// own, not the first row of its line.
+    #[test]
+    fn the_row_at_the_middle_is_the_caret_s_own_in_a_wrapped_line() {
+        let mut bench = typewriter(400, usize::MAX);
+        bench.settle(REST);
+        // Line 196 wraps (`numbered`): go to the line above it, then
+        // down through its rows.
+        bench.go_to(195);
+        bench.settle(REST);
+        let mut lower_rows = 0;
+        for step in 0..6 {
+            bench.key_then_rest(Motion::Down);
+            let (below, middle) = bench.caret_below();
+            assert_eq!(below, middle, "step {step}");
+            let offset = bench.caret.expect("a caret").offset;
+            let start = bench.text[..offset].rfind('\n').map_or(0, |at| at + 1);
+            let lay = bench.lay.as_ref().expect("a layout");
+            let first = row_y(lay, &bench.doc, start).expect("the line's first row");
+            let own = row_y(lay, &bench.doc, offset).expect("the caret's row");
+            if own > first {
+                lower_rows += 1;
+            }
+        }
+        assert!(
+            lower_rows > 0,
+            "the caret went through a lower row of a wrapped line"
+        );
+    }
+
+    /// A jump of the caret far across a file that is still measured:
+    /// the line is seated at the middle when the measure reaches it,
+    /// and the view ends where it ends in the file measured whole.
+    /// While the measure runs the view has no empty space under what
+    /// is placed.
+    #[test]
+    fn a_far_caret_ends_at_the_middle_in_a_file_still_measured() {
+        let seats = std::cell::Cell::new(0);
+        let ends = |pace: usize, motion: Motion| {
+            let mut bench = typewriter(400, pace);
+            assert!(bench.key(motion));
+            // A line the placed part does not reach is seated at the
+            // middle, where it was seated at an edge.
+            if let Some(seat) = bench.view.pending_row {
+                let row_h = bench.row_h();
+                assert_eq!(
+                    seat.below,
+                    caret::middle(bench.view_h, row_h),
+                    "pace {pace}"
+                );
+                seats.set(seats.get() + 1);
+            }
+            let mut frames = 0;
+            while bench.pass_active() {
+                bench.frame();
+                let placed = bench.page_end();
+                assert!(
+                    !bench.pass_active() || bench.view.scroll_y <= placed,
+                    "pace {pace}: the scroll {} is past the placed part, {placed}",
+                    bench.view.scroll_y
+                );
+                frames += 1;
+                assert!(frames < 100_000);
+            }
+            bench.settle(REST);
+            let (below, middle) = bench.caret_below();
+            assert_eq!(below, middle, "pace {pace}, {motion:?}");
+            assert!(!bench.view.waits() && !bench.view.caret_snap);
+            bench.view.scroll_y
+        };
+        // The end of the file names its place whatever is measured.
+        let whole = ends(usize::MAX, Motion::DocEnd);
+        for pace in [3, 31] {
+            assert_eq!(ends(pace, Motion::DocEnd), whole, "pace {pace}");
+        }
+        // A page down lands on the line the placed part shows a page
+        // under the caret, another line at each pace: its row is at
+        // the middle too.
+        for pace in [usize::MAX, 3, 31] {
+            ends(pace, Motion::PageDown);
+        }
+        assert!(
+            seats.get() >= 2,
+            "the end of the file waited for the measure"
+        );
+    }
+
+    /// The mode switched off, or the editor left, at the end of a
+    /// file: the frame holds the view inside the page again, and the
+    /// caret's row is still whole in the view.
+    #[test]
+    fn the_view_is_held_inside_the_page_when_typewriter_mode_ends() {
+        for leave in [false, true] {
+            let mut bench = typewriter(400, usize::MAX);
+            bench.settle(REST);
+            bench.key_then_rest(Motion::DocEnd);
+            assert!(bench.view.scroll_y > bench.page_end());
+            let caret = bench.caret.expect("a caret");
+            if leave {
+                bench.leave();
+            } else {
+                bench.typewriter = false;
+            }
+            bench.frame();
+            assert_eq!(bench.view.scroll_y, bench.page_end(), "leave {leave}");
+            let lay = bench.lay.as_ref().expect("a layout");
+            let b = caret
+                .geometry(lay, &bench.doc, &mut bench.fonts)
+                .expect("the caret's row");
+            let scroll = bench.view.scroll_y;
+            assert!(
+                b.y >= scroll && b.y + DocY::from(b.h) <= scroll + DocY::from(bench.view_h),
+                "leave {leave}: the row is whole in the view"
+            );
+        }
+    }
+
+    /// A zoom step keeps the caret's row at the height it had, and the
+    /// next key puts it at the middle of the new rows.
+    #[test]
+    fn a_zoom_step_keeps_the_row_and_the_next_key_centers_it() {
+        let mut bench = typewriter(400, usize::MAX);
+        bench.settle(REST);
+        bench.go_to(200);
+        bench.settle(REST);
+        bench.key_then_rest(Motion::Right);
+        let (before, _) = bench.caret_below();
+        bench.zoom(1.25);
+        bench.settle(REST);
+        let (below, middle) = bench.caret_below();
+        assert!(
+            (below - before).abs() < 1.0,
+            "the row stays, {before} then {below}"
+        );
+        bench.key_then_rest(Motion::Right);
+        let (below, now) = bench.caret_below();
+        assert_eq!(below, now);
+        assert!(now <= middle);
+    }
+
+    /// The middle is a whole pixel row, the row has its whole height
+    /// under it and the tail is what is left of the view. A row seated
+    /// at the middle is painted on that pixel row whatever the
+    /// fraction of its place: the frame takes the floor of the scroll.
+    #[test]
+    fn the_middle_is_one_pixel_row_at_each_height() {
+        for size in [15.0f32, 17.0, 22.0] {
+            for tenth in 5u16..=30 {
+                for percent in (40u32..=200).step_by(10) {
+                    let zoomed = size * f32::from(tenth) / 10.0;
+                    let row_h = metrics::Measures::spaced(percent).row(zoomed);
+                    for pixels in (20u16..=1400).step_by(7) {
+                        for scale in [1.0f32, 1.05, 1.25] {
+                            let view_h = (f32::from(pixels) * scale).floor();
+                            let middle = caret::middle(view_h, row_h);
+                            let tail = caret::tail(view_h, row_h);
+                            let said = format!("a row of {row_h} in a view of {view_h}");
+                            assert_eq!(middle.fract(), 0.0, "{said}");
+                            assert!(middle >= 0.0 && tail >= 0.0, "{said}");
+                            assert!(tail - middle < 2.0, "{said}");
+                            if view_h >= row_h {
+                                assert_eq!(
+                                    middle + tail,
+                                    caret::bottom_row(view_h, row_h),
+                                    "{said}"
+                                );
+                            } else {
+                                assert_eq!((middle, tail), (0.0, 0.0), "{said}");
+                            }
+                            for rows in [3.0, 317.0, 6_900_000.0] {
+                                let y: DocY = 44.0 + rows * DocY::from(row_h);
+                                let b = caret::CaretBox {
+                                    x: 0.0,
+                                    y,
+                                    h: row_h,
+                                };
+                                let frame = scroll::frame_offset(caret::centered(view_h, b));
+                                assert_eq!((y - frame).floor(), middle, "{said}, a row at {y}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// The rules of the waiting view against a file measured a few
     /// lines a frame: random actions of the reader, in the editor and
     /// while reading, then the measure to its end.
@@ -5984,11 +6605,12 @@ mod tests {
             acts in acts(),
             editing in any::<bool>(),
             pace in prop::sample::select(vec![3usize, 9, 31, 400]),
+            typewriter in any::<bool>(),
         )| {
-            let ended = check(&acts, editing, pace);
+            let ended = check_in(&acts, editing, pace, typewriter);
             prop_assert!(
                 ended.is_ok(),
-                "{}\nediting {editing}, pace {pace}, acts {acts:?}",
+                "{}\nediting {editing}, pace {pace}, typewriter {typewriter}, acts {acts:?}",
                 ended.unwrap_err()
             );
             // The wait changes nothing: actions that name their place
@@ -6001,13 +6623,14 @@ mod tests {
             let last = acts.iter().rev().find(|act| !matches!(act, Act::Frames(_)));
             let decides = !editing && matches!(last, Some(Act::GoTo(_) | Act::End | Act::Home));
             if !known && (decides || acts.iter().all(|act| act.names_its_place())) {
-                let whole = check(&acts, editing, usize::MAX);
+                let whole = check_in(&acts, editing, usize::MAX, typewriter);
                 prop_assert_eq!(
                     &ended,
                     &whole,
-                    "the measure changed where the view ends\nediting {}, pace {}, acts {:?}",
+                    "the measure changed where the view ends\nediting {}, pace {}, typewriter {}, acts {:?}",
                     editing,
                     pace,
+                    typewriter,
                     acts
                 );
             }

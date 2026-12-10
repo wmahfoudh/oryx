@@ -81,6 +81,10 @@ pub struct Config {
     /// `Ctrl+C` does; off by default. An on/off row in the settings
     /// dialog.
     pub copy_on_right_click: bool,
+    /// Typewriter mode: whether the editor keeps the row of the caret
+    /// at the middle of the window while the text scrolls; off by
+    /// default. An on/off row in the settings dialog, and `F9`.
+    pub typewriter_mode: bool,
     /// The most characters a line shows in a text file and in the
     /// editor of a markdown file: the text column is capped at that
     /// width and centered. None, the default, is the page's width, and
@@ -176,6 +180,7 @@ impl Default for Config {
             save_after_pause: 0,
             input_method: false,
             copy_on_right_click: false,
+            typewriter_mode: false,
             text_width: None,
             code_text_spacing: SPACING_STANDARD,
             markdown_spacing: SPACING_STANDARD,
@@ -848,6 +853,7 @@ mod tests {
             save_after_pause: 5,
             input_method: true,
             copy_on_right_click: true,
+            typewriter_mode: true,
             text_width: Some(70),
             code_text_spacing: 130,
             markdown_spacing: 70,
@@ -1252,6 +1258,23 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         assert!(text.contains("copy_on_right_click = true"), "{text}");
         assert!(on_disk.copy_on_right_click, "the choice is kept");
+        assert_eq!(on_disk.theme, "nord");
+    }
+
+    #[test]
+    fn typewriter_mode_starts_off_and_a_save_keeps_it_on() {
+        assert!(!Config::default().typewriter_mode);
+        let path = temp_path("no-typewriter-key.toml");
+        std::fs::write(&path, "theme = \"nord\"\n").unwrap();
+        let (mut config, seen) = load_with_baseline(&path);
+        assert!(!config.typewriter_mode, "an older config reads off");
+        config.typewriter_mode = true;
+        let _ = save_changes(&path, &config, &seen);
+        let text = std::fs::read_to_string(&path).unwrap();
+        let on_disk = load_from(&path);
+        std::fs::remove_file(&path).unwrap();
+        assert!(text.contains("typewriter_mode = true"), "{text}");
+        assert!(on_disk.typewriter_mode, "the choice is kept");
         assert_eq!(on_disk.theme, "nord");
     }
 

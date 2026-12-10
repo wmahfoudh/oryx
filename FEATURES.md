@@ -204,6 +204,14 @@ With `Markdown spacing` and `Plain text spacing`, in the Text tab of the setting
 
 The PDF has a separate setting, `Line spacing`, in the PDF tab of the settings.
 
+### Typewriter mode
+
+`F9` turns typewriter mode on and off. So does the row `Typewriter mode`, in the General tab of the settings (`Ctrl+,`). It is off by default.
+
+In typewriter mode, the line you write in the editor stays in the middle of the window, and the text scrolls. At the end of a file, the last line is in the middle too, with an empty space under it.
+
+You can still click, select with the mouse and scroll with the wheel: the page stays where you leave it, and the next key brings the line back to the middle.
+
 ### Writing
 
 The usual keys work: typing, selecting, `Ctrl+X` and `Ctrl+V`, `Ctrl+Z` to undo, `Ctrl+Shift+Z` or `Ctrl+Y` to redo. Typing stays instant in a file of several megabytes.

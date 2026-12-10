@@ -7232,6 +7232,7 @@ impl<'a> Restart<'a> {
             self.scroll_y,
             900,
             self.vh as u32,
+            0.0,
         )
     }
 }

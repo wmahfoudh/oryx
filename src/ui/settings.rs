@@ -71,6 +71,7 @@ enum Row {
     StatusBar,
     InputMethod,
     CopyOnRightClick,
+    TypewriterMode,
     MarkdownSpacing,
     CodeTextSpacing,
     TextWidth,
@@ -108,6 +109,7 @@ impl Tab {
                 Row::StatusBar,
                 Row::InputMethod,
                 Row::CopyOnRightClick,
+                Row::TypewriterMode,
                 Row::SaveOnFocusLoss,
                 Row::SaveAfterPause,
             ],
@@ -154,6 +156,7 @@ impl Row {
             Row::StatusBar => "Status bar",
             Row::InputMethod => "Input method",
             Row::CopyOnRightClick => "Copy on right click",
+            Row::TypewriterMode => "Typewriter mode",
             Row::MarkdownSpacing => "Markdown spacing",
             Row::CodeTextSpacing => "Plain text spacing",
             Row::TextWidth => "Text width",
@@ -188,6 +191,7 @@ impl Row {
             Row::StatusBar => "the path, the caret and the count, at the bottom",
             Row::InputMethod => "to type Chinese, Japanese or Korean",
             Row::CopyOnRightClick => "a right click on the page copies the selection",
+            Row::TypewriterMode => "in the editor, the line you write stays in the middle",
             Row::TextWidth => "characters per line, in markdown and text files",
             Row::FrontMatter => "the keys at the top of a markdown page",
             Row::SaveOnFocusLoss => "saves the file when you switch to another window",
@@ -416,6 +420,7 @@ pub struct Settings {
     status_bar: bool,
     input_method: bool,
     copy_on_right_click: bool,
+    typewriter_mode: bool,
     save_on_focus_loss: bool,
     save_after_pause: u32,
     markdown_spacing: u32,
@@ -455,6 +460,7 @@ pub struct Values {
     pub status_bar: bool,
     pub input_method: bool,
     pub copy_on_right_click: bool,
+    pub typewriter_mode: bool,
     pub save_on_focus_loss: bool,
     pub save_after_pause: u32,
     pub markdown_spacing: u32,
@@ -486,6 +492,7 @@ impl Settings {
             status_bar,
             input_method,
             copy_on_right_click,
+            typewriter_mode,
             save_on_focus_loss,
             save_after_pause,
             markdown_spacing,
@@ -508,6 +515,7 @@ impl Settings {
             status_bar,
             input_method,
             copy_on_right_click,
+            typewriter_mode,
             save_on_focus_loss,
             save_after_pause,
             markdown_spacing,
@@ -640,6 +648,7 @@ impl Settings {
             Row::StatusBar => on_off(self.status_bar),
             Row::InputMethod => on_off(self.input_method),
             Row::CopyOnRightClick => on_off(self.copy_on_right_click),
+            Row::TypewriterMode => on_off(self.typewriter_mode),
             Row::MarkdownSpacing => Shown::Stepped(format!("{}%", self.markdown_spacing)),
             Row::CodeTextSpacing => Shown::Stepped(format!("{}%", self.code_text_spacing)),
             Row::TextWidth => Shown::Stepped(width_label(self.text_width)),
@@ -735,6 +744,10 @@ impl Settings {
             Row::CopyOnRightClick => {
                 self.copy_on_right_click = !self.copy_on_right_click;
                 Action::SetCopyOnRightClick(self.copy_on_right_click)
+            }
+            Row::TypewriterMode => {
+                self.typewriter_mode = !self.typewriter_mode;
+                Action::SetTypewriterMode(self.typewriter_mode)
             }
             Row::SaveOnFocusLoss => {
                 self.save_on_focus_loss = !self.save_on_focus_loss;
@@ -1283,6 +1296,7 @@ mod tests {
             status_bar: false,
             input_method: false,
             copy_on_right_click: false,
+            typewriter_mode: false,
             save_on_focus_loss: false,
             save_after_pause: 0,
             markdown_spacing: 100,
@@ -1418,6 +1432,7 @@ mod tests {
             status_bar: s.status_bar,
             input_method: s.input_method,
             copy_on_right_click: s.copy_on_right_click,
+            typewriter_mode: s.typewriter_mode,
             save_on_focus_loss: s.save_on_focus_loss,
             save_after_pause: s.save_after_pause,
             markdown_spacing: s.markdown_spacing,
@@ -1449,6 +1464,10 @@ mod tests {
             (
                 Row::CopyOnRightClick,
                 before.copy_on_right_click != now.copy_on_right_click,
+            ),
+            (
+                Row::TypewriterMode,
+                before.typewriter_mode != now.typewriter_mode,
             ),
             (
                 Row::SaveOnFocusLoss,
@@ -1518,6 +1537,7 @@ mod tests {
             (Row::CopyOnRightClick, Action::SetCopyOnRightClick(on)) => {
                 *on == s.copy_on_right_click
             }
+            (Row::TypewriterMode, Action::SetTypewriterMode(on)) => *on == s.typewriter_mode,
             (Row::SaveOnFocusLoss, Action::SetSaveOnFocusLoss(on)) => *on == s.save_on_focus_loss,
             (Row::SaveAfterPause, Action::SetSaveAfterPause(seconds)) => {
                 *seconds == s.save_after_pause
@@ -1560,6 +1580,7 @@ mod tests {
                         "Status bar",
                         "Input method",
                         "Copy on right click",
+                        "Typewriter mode",
                         "Save on focus loss",
                         "Save after a pause",
                     ]
@@ -1708,6 +1729,7 @@ mod tests {
         let general = Tab::General.rows();
         assert_eq!(general.get(2), Some(&Row::InputMethod));
         assert_eq!(general.get(3), Some(&Row::CopyOnRightClick));
+        assert_eq!(general.get(4), Some(&Row::TypewriterMode));
         assert_eq!(TABS[1], Tab::Text);
         assert_eq!(Tab::Text.rows().first(), Some(&Row::BodyFont));
         assert_eq!(Tab::Text.rows().get(4), Some(&Row::MarkdownSpacing));
@@ -2385,6 +2407,7 @@ mod tests {
             Row::StatusBar,
             Row::InputMethod,
             Row::CopyOnRightClick,
+            Row::TypewriterMode,
             Row::SaveOnFocusLoss,
         ] {
             let mut s = settings();
@@ -2407,6 +2430,7 @@ mod tests {
                     | Action::SetStatusBar(on)
                     | Action::SetInputMethod(on)
                     | Action::SetCopyOnRightClick(on)
+                    | Action::SetTypewriterMode(on)
                     | Action::SetSaveOnFocusLoss(on) => on,
                     _ => panic!("{row:?} gives an on or an off"),
                 });

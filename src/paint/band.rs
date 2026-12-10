@@ -576,6 +576,7 @@ mod tests {
             scroll,
             width,
             viewport,
+            0.0,
         );
         assert_eq!(
             direct,
@@ -731,7 +732,7 @@ mod tests {
                         );
                         let cache = BandCache::repaint(
                             &lay, doc, &theme, &mut fonts, &mut media, &extra, numbers, scroll,
-                            width, viewport,
+                            width, viewport, 0.0,
                         );
                         let view = cache.view(scroll, viewport);
                         let w = width as usize;
@@ -753,6 +754,94 @@ mod tests {
             "a frame painted directly differs from the band's slice:\n{}",
             apart.join("\n")
         );
+    }
+
+    /// Typewriter mode lets the view show an empty space under the end
+    /// of the page, the tail. A band painted with that tail holds the
+    /// view, and its slice is the frame painted directly: the rows of
+    /// the page, then the page's color down to the view's bottom.
+    #[test]
+    fn a_band_under_the_end_of_the_page_equals_a_frame_painted_directly() {
+        use crate::paint::scroll::BandCache;
+        let theme = Theme::default_dark();
+        let mut fonts = FontStore::new();
+        let mut media = MediaCache::offline(PathBuf::from("."));
+        let gray = Rgba {
+            r: 128,
+            g: 128,
+            b: 128,
+            a: 255,
+        };
+        let (width, viewport) = (420u32, 180u32);
+        let w = width as usize;
+        // A file taller than the band, and one shorter than a view.
+        for lines in [400usize, 3] {
+            let code: String = (0..lines)
+                .map(|i| format!("let value_{i} = {i}; // gÿ Ålpha\n"))
+                .collect();
+            let doc = load::code_document(Some("rust"), &code);
+            let ground = paper(&doc, &theme);
+            let ground = crate::paint::pixel(ground.r, ground.g, ground.b);
+            for zoom in [1.0f32, 1.1, 1.25] {
+                let cfg = ViewConfig {
+                    zoom,
+                    ..ViewConfig::default()
+                };
+                let lay = layout(&doc, &theme, &mut fonts, &mut media, &cfg, width as f32);
+                let tail = DocY::from(viewport / 2);
+                let last = (lay.height + tail - DocY::from(viewport)).max(0.0);
+                for numbers in [None, Some(gray)] {
+                    for back in [0.0, 1.0, 17.5, 44.0, 89.0, 90.0, 200.0] {
+                        let scroll = (last - back).max(0.0).floor();
+                        let direct = band_numbered(
+                            &lay,
+                            &doc,
+                            &theme,
+                            &mut fonts,
+                            &mut media,
+                            &[],
+                            numbers,
+                            scroll,
+                            width,
+                            viewport,
+                        );
+                        let cache = BandCache::repaint(
+                            &lay,
+                            &doc,
+                            &theme,
+                            &mut fonts,
+                            &mut media,
+                            &[],
+                            numbers,
+                            scroll,
+                            width,
+                            viewport,
+                            tail,
+                        );
+                        assert!(
+                            !cache.needs_repaint(scroll, viewport as f32),
+                            "{lines} lines, zoom {zoom}, scroll {scroll}: the band holds the view"
+                        );
+                        let view = cache.view(scroll, viewport);
+                        let row = (0..viewport as usize)
+                            .find(|r| direct[r * w..(r + 1) * w] != view[r * w..(r + 1) * w]);
+                        assert_eq!(
+                            row, None,
+                            "{lines} lines, zoom {zoom}, scroll {scroll}: the first row that differs"
+                        );
+                        // Under the end of the page, the page's color.
+                        let end = (lay.height - scroll).ceil().max(0.0) as usize;
+                        let under = direct[end.min(viewport as usize) * w..]
+                            .iter()
+                            .all(|pixel| *pixel == ground);
+                        assert!(
+                            under,
+                            "{lines} lines, zoom {zoom}, scroll {scroll}: the rows under the page"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     /// The rule of `whole_box`, a line per place a box can have in a

@@ -604,7 +604,10 @@ pub struct BandCache {
 impl BandCache {
     /// Paints a band recentered on `scroll_y`: five viewport heights,
     /// clamped so it never starts above the document top. `numbers` is
-    /// the line numbers' color, None when they are off.
+    /// the line numbers' color, None when they are off. `tail` is the
+    /// empty space the view can show under the end of the page, zero
+    /// but in typewriter mode: the band reaches that far down, so that
+    /// it holds a view there.
     #[allow(clippy::too_many_arguments)]
     pub fn repaint(
         layout: &LayoutDoc,
@@ -617,10 +620,11 @@ impl BandCache {
         scroll_y: DocY,
         width: u32,
         viewport_h: u32,
+        tail: DocY,
     ) -> BandCache {
         let height = viewport_h * 5;
         let doc_height = layout.height;
-        let y_top = BandCache::top(scroll_y, viewport_h, doc_height);
+        let y_top = BandCache::top(scroll_y, viewport_h, doc_height + tail);
         let pixels = super::band_numbered(
             layout, doc, theme, fonts, media, extra, numbers, y_top, width, height,
         );
@@ -1621,6 +1625,7 @@ mod tests {
             scroll,
             width,
             viewport,
+            0.0,
         );
         let reach = cfg
             .measures
@@ -1642,6 +1647,7 @@ mod tests {
             scroll,
             width,
             viewport,
+            0.0,
         );
         let mut pairs = vec![(band.pixels.clone(), whole.pixels)];
         // The recolor: each line whose colors changed, its rows.
@@ -1667,6 +1673,7 @@ mod tests {
                     scroll,
                     width,
                     viewport,
+                    0.0,
                 );
                 pairs.push((band.pixels, whole.pixels));
             }
@@ -1923,6 +1930,7 @@ mod tests {
             0.0,
             420,
             100,
+            0.0,
         );
         assert!(!marked.patch(
             &lay,
@@ -1950,6 +1958,7 @@ mod tests {
             0.0,
             420,
             100,
+            0.0,
         );
         assert!(!plain.partial, "the pass has ended: the band has each row");
         assert!(plain.patch(
@@ -2153,6 +2162,7 @@ mod tests {
                 0.0,
                 600,
                 400,
+                0.0,
             );
             let whole = band.pixels.clone();
             assert!(
@@ -2244,6 +2254,7 @@ mod tests {
             0.0,
             420,
             100,
+            0.0,
         );
         let before = band.pixels.clone();
         let far = lay.code_rows(0, 300..301, 400).expect("a placed line");
