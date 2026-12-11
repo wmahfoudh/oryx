@@ -719,7 +719,8 @@ impl Kept {
     /// A zoom step made while the kept view still waits for the layout.
     /// A place holds, so several steps in a row return to the place of
     /// the first one. A distance a reload read a place for becomes
-    /// that place. A distance alone grows with the text.
+    /// that place: `View::zoom_step` has dropped before this a caret's
+    /// height that has no caret. A distance alone grows with the text.
     pub(super) fn zoomed(self, ratio: f32) -> Kept {
         match self {
             Kept::Distance(_, Some(stood)) => stood.kept(),
@@ -1773,6 +1774,22 @@ impl View {
         Some(stands)
     }
 
+    /// A caret's height beside a distance (`Stood::Caret`) is a place
+    /// only while the editor has its caret. The editor left while the
+    /// distance waits leaves no row to land that height: kept as
+    /// `Kept::Caret`, it would wait for the end of the pass and leave
+    /// the view where the pass began. The distance then waits alone,
+    /// and a step reads it as one with no place. This runs before each
+    /// use of the place: `keep_view_with`, and through it `zoom_step`,
+    /// which calls it before `Kept::zoomed`.
+    fn caret_place_needs_caret(&mut self, page: &Page) {
+        if let Some(Kept::Distance(y, Some(Stood::Caret(_)))) = self.kept_view {
+            if page.editor_caret().is_none() {
+                self.kept_view = Some(Kept::Distance(y, None));
+            }
+        }
+    }
+
     /// The place the view shows in the layout of the page, as a new
     /// layout of the same text keeps it (`Kept::of`), for a layout made
     /// with rows of `row_h`. None with no layout, and at the top of the
@@ -1796,10 +1813,11 @@ impl View {
     /// becomes that place: the new layout has other rows than the ones
     /// the distance is counted in.
     ///
-    /// Nothing changes with no layout in the page. That is the pass of
-    /// a file opened again, whose rows are those of the distance: a
+    /// With no layout in the page the distance stays. That is the pass
+    /// of a file opened again, whose rows are those of the distance: a
     /// second reload leaves the distance as it is.
     pub(super) fn keep_view_with(&mut self, page: &Page, row_h: f32) {
+        self.caret_place_needs_caret(page);
         if self.landing_waits() || self.end_waits() || page.lay.is_none() {
             return;
         }
@@ -4680,6 +4698,69 @@ mod tests {
             view.keep_view(&page);
         }
         assert_eq!(bench.view.kept_view, kept);
+    }
+
+    /// In the editor the place a reload reads is the caret's height.
+    /// The editor left while the distance waits takes the caret with
+    /// it: no row can land that height, and a zoom step or a new width
+    /// reads the distance alone. The view ends where it ends with the
+    /// place removed by hand, down the file.
+    #[test]
+    fn a_step_after_the_editor_is_left_reads_the_distance_alone() {
+        for step in [Act::Zoom(true), Act::Width(true)] {
+            let ends = |removed: bool| {
+                let mut bench = Bench::new(numbered(LINES), true, 3);
+                bench.settle(REST);
+                bench.go_to(200);
+                bench.settle(REST);
+                bench.reload(numbered(LINES));
+                bench.frame();
+                let kept = bench.view.kept_view;
+                let Some(Kept::Distance(y, Some(Stood::Caret(_)))) = kept else {
+                    panic!("{step:?}: a distance with the caret's height, {kept:?}");
+                };
+                if removed {
+                    bench.view.kept_view = Some(Kept::Distance(y, None));
+                }
+                bench.leave();
+                bench.act(step);
+                bench.frame();
+                let kept = bench.view.kept_view;
+                assert!(
+                    matches!(kept, Some(Kept::Distance(_, None))),
+                    "{step:?}, removed {removed}: a distance alone, {kept:?}"
+                );
+                bench.settle(REST);
+                assert!(!bench.view.waits(), "{step:?}: nothing waits");
+                (bench.view.scroll_y, bench.top_row())
+            };
+            let (alone, row) = ends(true);
+            assert!(row > 100, "{step:?}: the view is down the file, at {row}");
+            assert_eq!(ends(false), (alone, row), "{step:?}");
+        }
+    }
+
+    /// The same with no layout in the page: a second reload gives the
+    /// distance back with its place, then the editor is left and a
+    /// zoom step comes before the next frame. The step grows the
+    /// distance, as it does for one with no place.
+    #[test]
+    fn a_zoom_step_with_no_layout_after_the_editor_is_left_grows_the_distance() {
+        let mut bench = Bench::new(numbered(LINES), true, 3);
+        bench.settle(REST);
+        bench.go_to(200);
+        bench.settle(REST);
+        bench.reload(numbered(LINES));
+        bench.frame();
+        bench.reload(numbered(LINES));
+        let kept = bench.view.kept_view;
+        let Some(Kept::Distance(y, Some(Stood::Caret(_)))) = kept else {
+            panic!("a distance with the caret's height, {kept:?}");
+        };
+        assert!(bench.lay.is_none(), "no layout after the reload");
+        bench.leave();
+        bench.zoom(1.25);
+        assert_eq!(bench.view.kept_view, Some(Kept::Distance(y * 1.25, None)));
     }
 
     #[test]
