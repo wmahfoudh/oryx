@@ -288,7 +288,8 @@ pub(super) struct View {
     /// (`Reload::Scroll`), with that scroll and the caret's offset in
     /// the editor. It waits for the pass of the file opened again:
     /// `pass_starts` takes it, and keeps the place beside the distance
-    /// when the scroll and the caret are still those of the reload.
+    /// when the scroll is still the one of the reload, and the caret
+    /// too, or the editor was left since (`Stood::read`).
     pub(super) reload_stood: Option<(DocY, Option<usize>, Stood)>,
     /// Anchor target clicked before its heading was placed.
     pub(super) pending_anchor: Option<String>,
@@ -734,8 +735,10 @@ impl Kept {
     /// A zoom step made while the kept view still waits for the layout.
     /// A place holds, so several steps in a row return to the place of
     /// the first one. A distance a reload read a place for becomes
-    /// that place: `View::zoom_step` has dropped before this a caret's
-    /// height that has no caret. A distance alone grows with the text.
+    /// that place: `View::zoom_step` has turned before this a caret's
+    /// height that has no caret into the top of the view
+    /// (`caret_place_needs_caret`). A distance alone grows with the
+    /// text.
     pub(super) fn zoomed(self, ratio: f32) -> Kept {
         match self {
             Kept::Distance(_, Some(stood)) => stood.kept(),
@@ -2432,8 +2435,10 @@ mod tests {
         asked: metrics::Measures,
         /// The setting "Typewriter mode".
         typewriter: bool,
-        /// The offset the caret had when the editor was left, which
-        /// the editor opens on again (`App::edit_marks`).
+        /// The offset the editor opens on while its line is in view
+        /// (`App::edit_marks`): the caret's when the editor was left,
+        /// the line of a go to line made while reading, a caret's
+        /// place a step of the history showed while reading.
         remembered: Option<usize>,
     }
 
@@ -2821,6 +2826,10 @@ mod tests {
             self.view.drop_waits();
             if self.editing {
                 self.caret = Some(Caret::at(offset));
+            } else {
+                // The editor opened after the jump puts its caret on
+                // the line of the jump, while that line is in view.
+                self.remembered = Some(offset);
             }
             let (view, mut page) = self.page();
             let place = page.jump_place(offset);
@@ -3193,6 +3202,11 @@ mod tests {
                     // `restart_layout`.
                     self.lay = None;
                     self.pass = None;
+                }
+                // `step_mark`: a place taken in the editor is a
+                // caret's, and the editor opens on it.
+                if target.editing {
+                    self.remembered = Some(target.offset);
                 }
                 self.view.pending_offset = Some(
                     Place::returned(
@@ -6179,6 +6193,29 @@ mod tests {
         assert_eq!(whole.2, None);
     }
 
+    /// The case the deep run of `fuzz_view_wait` failed on with its act
+    /// of the editor (Task 522). In the editor, a step back asked
+    /// during the measure is held, the editor is left and opened
+    /// again, and the step is made once the measure has ended: it
+    /// brings back the view that was left, with the caret out of it,
+    /// since the reader had scrolled away from it. The editor opened
+    /// owes the caret nothing while a step waits.
+    #[test]
+    fn a_held_step_made_after_the_editor_is_opened_holds_the_rules_of_the_fuzzer() {
+        let acts = [
+            Act::Frames(1),
+            Act::Thumb(1),
+            Act::Frames(1),
+            Act::GoTo(2),
+            Act::Key(0),
+            Act::Edit,
+            Act::Back,
+            Act::Edit,
+        ];
+        let ended = check(&acts, true, 3).expect("the rules hold");
+        assert_eq!(ended.2, None, "no known fault is met");
+    }
+
     /// The editor left while a caret's height waits, by the fuzzer's
     /// own acts: the line the caret was on is in the view at rest, and
     /// no known fault is met.
@@ -6706,8 +6743,12 @@ mod tests {
                 // A click moves no view: a row the edge cuts stays cut.
                 Act::Click(..) if put => caret_shown = Some(false),
                 // The editor opens with its caret in the view, on a
-                // row that an edge can cut.
-                Act::Edit if bench.editing => caret_shown = Some(false),
+                // row that an edge can cut. A step of the history that
+                // waits is kept through it and made after it: the
+                // step then decides the view and the caret.
+                Act::Edit if bench.editing => {
+                    caret_shown = (bench.view.steps_held == 0).then_some(false);
+                }
                 _ if put => caret_shown = Some(true),
                 _ => {}
             }
