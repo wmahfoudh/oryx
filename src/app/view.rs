@@ -991,7 +991,9 @@ fn middle_reached(page: &Page, target: DocY) -> bool {
 
 /// The view as the seat of a far caret's line left it. While the view
 /// stays there, the caret's own row is still owed. A view that moved
-/// since, by the wheel or the scrollbar, owes the caret nothing.
+/// since, by the wheel or the scrollbar, owes the caret nothing. The
+/// seat is for one layout: a step that keeps the view across a new
+/// one ends it (`View::keep_view_with`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct CaretSeat {
     /// The offset of the caret when its line was seated.
@@ -1871,6 +1873,14 @@ impl View {
     /// With no layout in the page the distance stays. That is the pass
     /// of a file opened again, whose rows are those of the distance: a
     /// second reload leaves the distance as it is.
+    ///
+    /// The seat of the caret's line ends here (`CaretSeat`): its scroll
+    /// is counted in the rows of the layout that goes. The view is
+    /// still owed to the caret, as after an edit, and the frame seats
+    /// the line again in the new rows once the kept view is back.
+    /// Left set, the seat would read the scroll of the new layout as
+    /// the reader's hand, and what is owed would be dropped. A seat
+    /// the view has already left stays, and drops it as before.
     pub(super) fn keep_view_with(&mut self, page: &Page, row_h: f32) {
         self.caret_place_needs_caret(page);
         if self.landing_waits() || self.end_waits() || page.lay.is_none() {
@@ -1882,6 +1892,12 @@ impl View {
             None => self.place_shown(page, row_h),
         };
         self.kept_view = kept.and_then(|kept| kept.under_snap(self.snap_owed(page)));
+        if self
+            .caret_seat
+            .is_some_and(|seat| seat.scroll == self.scroll_y)
+        {
+            self.caret_seat = None;
+        }
     }
 
     /// As `keep_view_with`, with the rows of the page as it is.
@@ -6827,10 +6843,10 @@ mod tests {
 
     /// The case the deep run of `fuzz_view_wait` failed on (Task 511).
     /// A letter typed with the caret under the view seats the caret's
-    /// line at the bottom edge and owes the snap, and a new width in
-    /// the next frame drops the snap: the seat alone must leave the row
-    /// whole in the view. The rows are 26.4 px, a height with a
-    /// fraction.
+    /// line at the bottom edge and owes the snap, and a new width
+    /// comes in the next frame. The seat alone leaves the row whole in
+    /// the view: the rows are 26.4 px, a height with a fraction, and
+    /// the edge is counted as the snap counts it (`caret::bottom_row`).
     #[test]
     fn a_new_width_right_after_a_letter_typed_out_of_view_shows_the_caret_s_row() {
         let acts = [
@@ -6841,6 +6857,85 @@ mod tests {
             Act::Width(true),
         ];
         check(&acts, true, 400).expect("the caret's row is in the view at rest");
+    }
+
+    /// The case the deep run of `fuzz_view_wait` stopped on in Task 522,
+    /// in typewriter mode. A step of the spacing asked while the view
+    /// of a letter waits is made once that view has landed, beside the
+    /// seat of the caret's line. The row rested half a pixel off the
+    /// middle: the step's view took the scroll from the seat, and what
+    /// the letter owed was dropped (Task 523).
+    #[test]
+    fn a_step_of_the_spacing_made_after_a_letter_leaves_the_row_at_the_middle() {
+        let acts = [
+            Act::GoTo(61),
+            Act::Edit,
+            Act::Spacing(0),
+            Act::Frames(1),
+            Act::Letter,
+            Act::Spacing(1),
+            Act::Letter,
+        ];
+        check_in(&acts, false, 31, true).expect("the caret's row is at the middle at rest");
+    }
+
+    /// A step that keeps the view keeps what is owed to the caret
+    /// (Task 523). In typewriter mode: a click two rows under the
+    /// middle, a letter, the frames that seat the caret's line while
+    /// the file is measured, then a zoom step, a step of the spacing or
+    /// a new width. At rest the row is at the middle, as with no step.
+    #[test]
+    fn a_step_beside_the_seat_of_the_caret_s_line_keeps_the_view_owed_to_the_caret() {
+        #[derive(Debug, Clone, Copy)]
+        enum Step {
+            None,
+            Zoom,
+            Spacing,
+            Width,
+        }
+        let mut seated = 0;
+        for pace in [9, 31] {
+            for step in [Step::None, Step::Zoom, Step::Spacing, Step::Width] {
+                let what = format!("pace {pace}, {step:?}");
+                let mut bench = typewriter(LINES, pace);
+                bench.settle(REST);
+                bench.go_to(100);
+                bench.settle(REST);
+                bench.key_then_rest(Motion::Right);
+                assert!(
+                    bench.click(60.0, 150.0),
+                    "{what}: the click places the caret"
+                );
+                bench.settle(REST);
+                let (below, middle) = bench.caret_below();
+                assert!(below > middle, "{what}: the caret is under the middle");
+                assert!(bench.letter(), "{what}: the letter is typed");
+                bench.frame();
+                while bench.pass_active() && bench.view.caret_seat.is_none() {
+                    bench.frame();
+                }
+                // A measure that passes the view in one frame leaves
+                // the layout without the caret's row: its line is
+                // seated, and the row is owed until the measure ends.
+                if bench.view.caret_seat.is_some() {
+                    assert!(
+                        bench.pass_active() && bench.view.caret_snap,
+                        "{what}: the view is owed beside the seat"
+                    );
+                    seated += 1;
+                }
+                match step {
+                    Step::None => {}
+                    Step::Zoom => bench.zoom(1.25),
+                    Step::Spacing => bench.spacing(40),
+                    Step::Width => bench.width = 480.0,
+                }
+                bench.settle(REST);
+                let (below, middle) = bench.caret_below();
+                assert_eq!(below, middle, "{what}: the row at rest");
+            }
+        }
+        assert_eq!(seated, 8, "the seat is met at each pace, for each step");
     }
 
     /// The two cases the deep runs of `fuzz_view_wait` stopped on in
