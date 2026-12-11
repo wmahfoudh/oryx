@@ -3722,7 +3722,7 @@ impl App {
         // Read before the text changes under the layout.
         let edit_view = {
             let (view, page) = self.page();
-            view.edit_view(&page, range.start)
+            view.edit_view(&page, range.start, text)
         };
         let Some(ledger) = self.ledger.as_mut() else {
             return false;
@@ -12519,8 +12519,8 @@ mod tests {
             "the caret's row at its height agrees with the edit"
         );
         assert_eq!(
-            Kept::Edit(2000.0).under_snap(true),
-            Some(Kept::Edit(2000.0)),
+            Kept::Edit(2000.0, None).under_snap(true),
+            Some(Kept::Edit(2000.0, None)),
             "the view of an edit made in view agrees with the edit"
         );
         assert_eq!(Kept::Top(top).under_snap(false), Some(Kept::Top(top)));
@@ -12532,55 +12532,60 @@ mod tests {
 
     #[test]
     fn an_edit_in_view_keeps_the_scroll_and_an_edit_out_of_view_keeps_nothing() {
+        use super::view::Stood;
         use super::Kept;
         let (row_h, view_h) = (20.0, 600.0);
+        let place = |below: DocY| Stood::Caret(below, None);
         assert_eq!(
-            Kept::of_edit(Some(2300.0), row_h, 2000.0, view_h),
-            Some(Kept::Edit(2000.0)),
-            "the row of the edit stands in the view"
+            Kept::of_edit(Some(2300.0), row_h, 2000.0, view_h, place),
+            Some(Kept::Edit(2000.0, Some(Stood::Caret(300.0, None)))),
+            "the row of the edit stands in the view, and its height is the place"
         );
         assert_eq!(
-            Kept::of_edit(Some(100.0), row_h, 2000.0, view_h),
+            Kept::of_edit(Some(100.0), row_h, 2000.0, view_h, place),
             None,
             "an edit above the view: the view goes to the caret"
         );
         assert_eq!(
-            Kept::of_edit(Some(9000.0), row_h, 2000.0, view_h),
+            Kept::of_edit(Some(9000.0), row_h, 2000.0, view_h, place),
             None,
             "an edit under the view"
         );
         assert_eq!(
-            Kept::of_edit(Some(1992.0), row_h, 2000.0, view_h),
+            Kept::of_edit(Some(1992.0), row_h, 2000.0, view_h, place),
             None,
             "a row the top edge cuts is brought into view"
         );
         assert_eq!(
-            Kept::of_edit(None, row_h, 2000.0, view_h),
+            Kept::of_edit(None, row_h, 2000.0, view_h, place),
             None,
             "no row to read"
         );
         assert_eq!(
-            Kept::of_edit(Some(100.0), row_h, 0.0, view_h),
+            Kept::of_edit(Some(100.0), row_h, 0.0, view_h, place),
             None,
             "at the top of the file the view stays"
         );
-        assert_eq!(Kept::Edit(2000.0).zoomed(1.5), Kept::Edit(3000.0));
+        assert_eq!(
+            Kept::Edit(2000.0, None).zoomed(1.5),
+            Kept::Edit(3000.0, None)
+        );
         let row = |y: DocY| oryx::edit::caret::CaretBox {
             x: 80.0,
             y,
             h: row_h,
         };
         assert_eq!(
-            Kept::Edit(2000.0).edit_holds(row(2300.0), view_h),
+            Kept::Edit(2000.0, None).edit_holds(row(2300.0), view_h),
             Some(true)
         );
         assert_eq!(
-            Kept::Edit(2000.0).edit_holds(row(40.0), view_h),
+            Kept::Edit(2000.0, None).edit_holds(row(40.0), view_h),
             Some(false),
             "the caret ended far from the edit"
         );
         assert_eq!(
-            Kept::Edit(2000.0).edit_holds(row(2590.0), view_h),
+            Kept::Edit(2000.0, None).edit_holds(row(2590.0), view_h),
             Some(false),
             "a row the bottom edge cuts"
         );
@@ -12589,7 +12594,7 @@ mod tests {
             Kept::Distance(2000.0, None).edit_holds(row(2300.0), view_h),
             None
         );
-        assert!(Kept::Edit(2000.0).shows_caret() && Kept::Caret(300.0).shows_caret());
+        assert!(Kept::Edit(2000.0, None).shows_caret() && Kept::Caret(300.0).shows_caret());
         assert!(!Kept::Distance(2000.0, None).shows_caret());
     }
 
@@ -12612,6 +12617,15 @@ mod tests {
         );
         assert_eq!(
             Kept::Distance(2000.0, Some(Stood::Top(top))).zoomed(1.5),
+            Kept::Top(top)
+        );
+        // The view of an edit has its place too, and takes it.
+        assert_eq!(
+            Kept::Edit(2000.0, Some(Stood::Caret(300.0, None))).zoomed(1.5),
+            Kept::Caret(300.0)
+        );
+        assert_eq!(
+            Kept::Edit(2000.0, Some(Stood::Top(top))).zoomed(1.5),
             Kept::Top(top)
         );
     }
