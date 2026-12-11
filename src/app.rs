@@ -3297,8 +3297,10 @@ impl App {
     /// its line is seated like a jump, and the frame that lays its rows
     /// out finishes on the caret's own row (`caret_snap`). A snap that
     /// an edit still owes the frame stays owed (`snap_still_owed`).
-    /// `by` says what moved the caret: in typewriter mode a key puts
-    /// its row at the middle of the window, and the mouse moves no
+    /// While a caret's row kept at its height waits (`Kept::Caret`),
+    /// that landing is the caret's: the view stays owed until it has
+    /// landed. `by` says what moved the caret: in typewriter mode a key
+    /// puts its row at the middle of the window, and the mouse moves no
     /// view.
     fn show_caret(&mut self, by: By) {
         let (view, mut page) = self.page();
