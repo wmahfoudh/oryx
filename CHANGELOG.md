@@ -69,6 +69,7 @@
 
 - A pasted picture is now named with a number, for example `notes-1796308453.png`. Before, the name had the date and the minute, `notes-20261203-1542.png`. The pictures already pasted are not renamed. Oryx no longer uses the date library, which is not maintained any more.
 - When you zoom in with the caret on the last line of the window, the caret's line now stays in view. Before, at some zoom levels, it ended under the window until the next key.
+- When you zoom or resize the window in the editor of a big text or code file, then leave the editor while the file is still being laid out, the page now stays at the same place. Before, it went back near the top of the file.
 
 #### Display
 
