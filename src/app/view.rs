@@ -170,6 +170,13 @@ impl Page<'_> {
         row_y(self.lay?, self.doc, offset)
     }
 
+    /// The offset of the caret while editing.
+    pub(super) fn editor_caret(&self) -> Option<usize> {
+        self.caret
+            .filter(|_| self.editing)
+            .map(|caret| caret.offset)
+    }
+
     /// The y of the row an offset stands on in the editor, wherever
     /// the view is. As `editor_row_y`, and inside a line longer than
     /// `LONG_LINE` whose rows the layout does not hold, the row
@@ -277,6 +284,12 @@ pub(super) struct View {
     /// the place taken before a new layout of the same text, or the
     /// scroll of a reload.
     pub(super) kept_view: Option<Kept>,
+    /// The place a reload read under the scroll it gives back
+    /// (`Reload::Scroll`), with that scroll and the caret's offset in
+    /// the editor. It waits for the pass of the file opened again:
+    /// `pass_starts` takes it, and keeps the place beside the distance
+    /// when the scroll and the caret are still those of the reload.
+    pub(super) reload_stood: Option<(DocY, Option<usize>, Stood)>,
     /// Anchor target clicked before its heading was placed.
     pub(super) pending_anchor: Option<String>,
     /// A book source offset to land on once delivered and placed: a
@@ -559,8 +572,9 @@ impl LinePlace {
 /// (`View::before_reload`) and given back after (`View::after_reload`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum Reload {
-    /// Nothing waited: the scroll.
-    Scroll(DocY),
+    /// Nothing waited: the scroll, and the place the layout shows
+    /// there, when it shows one (`View::place_shown`).
+    Scroll(DocY, Option<Stood>),
     /// A view kept through a new pass, with the scroll of the moment,
     /// and whether the snap to the caret is owed beside it: the view
     /// of an edit does not show the caret's row after a line break on
@@ -588,8 +602,12 @@ pub(super) enum Reload {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum Kept {
     /// The scroll as a distance from the top of the page, when no
-    /// layout was there to read a place from: a reload.
-    Distance(DocY),
+    /// layout was there to read a place from: a reload. A pass of the
+    /// same rows lands it to the pixel. Beside it, the place a reload
+    /// read in the layout of before (`View::before_reload`): a new
+    /// layout that comes while the distance waits keeps that place,
+    /// since the distance is counted in the rows of before.
+    Distance(DocY, Option<Stood>),
     /// In the editor, how far under the top of the view the caret's row
     /// stood. The caret is where the reader works, so its row keeps its
     /// height on the screen.
@@ -602,6 +620,35 @@ pub(super) enum Kept {
     /// lines, and the view does not move under the hand that types.
     /// It lives until the caret moves by a key or a click.
     Edit(DocY),
+}
+
+/// The place a view kept as a distance showed in the layout of before
+/// a reload: one of the two places a new layout keeps (`Kept::of`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Stood {
+    /// `Kept::Caret`.
+    Caret(DocY),
+    /// `Kept::Top`.
+    Top(scroll::TopPlace),
+}
+
+impl Stood {
+    /// The place of a kept view. None for a distance.
+    fn of(kept: Kept) -> Option<Stood> {
+        match kept {
+            Kept::Caret(below) => Some(Stood::Caret(below)),
+            Kept::Top(place) => Some(Stood::Top(place)),
+            Kept::Distance(..) | Kept::Edit(_) => None,
+        }
+    }
+
+    /// The view a new layout keeps for this place.
+    pub(super) fn kept(self) -> Kept {
+        match self {
+            Stood::Caret(below) => Kept::Caret(below),
+            Stood::Top(place) => Kept::Top(place),
+        }
+    }
 }
 
 impl Kept {
@@ -670,11 +717,13 @@ impl Kept {
     }
 
     /// A zoom step made while the kept view still waits for the layout.
-    /// A distance grows with the text. A place holds, so several steps
-    /// in a row return to the place of the first one.
+    /// A place holds, so several steps in a row return to the place of
+    /// the first one. A distance a reload read a place for becomes
+    /// that place. A distance alone grows with the text.
     pub(super) fn zoomed(self, ratio: f32) -> Kept {
         match self {
-            Kept::Distance(y) => Kept::Distance(y * DocY::from(ratio)),
+            Kept::Distance(_, Some(stood)) => stood.kept(),
+            Kept::Distance(y, None) => Kept::Distance(y * DocY::from(ratio), None),
             Kept::Edit(y) => Kept::Edit(y * DocY::from(ratio)),
             place => place,
         }
@@ -1500,6 +1549,7 @@ impl View {
     /// view after it, seconds later in a big file.
     pub(super) fn drop_waits(&mut self) {
         self.kept_view = None;
+        self.reload_stood = None;
         self.pending_anchor = None;
         self.pending_offset = None;
         self.thumb_landing = None;
@@ -1532,9 +1582,10 @@ impl View {
         self.drop_waits();
     }
 
-    /// What a reload keeps of the view, read in the text on screen
-    /// before the file is opened again.
-    pub(super) fn before_reload(&self, source: &str) -> Reload {
+    /// What a reload keeps of the view, read in the text and the
+    /// layout on screen before the file is opened again.
+    pub(super) fn before_reload(&self, page: &Page) -> Reload {
+        let source = &page.doc.source;
         if let Some(place) = self.pending_row {
             Reload::Row(LinePlace::of(source, place), self.caret_snap)
         } else if let Some(place) = self.pending_offset {
@@ -1546,7 +1597,8 @@ impl View {
         } else if self.caret_snap || self.caret_seat.is_some() {
             Reload::Caret
         } else {
-            Reload::Scroll(self.scroll_y)
+            let stood = self.place_shown(page, page.row_h()).and_then(Stood::of);
+            Reload::Scroll(self.scroll_y, stood)
         }
     }
 
@@ -1560,8 +1612,17 @@ impl View {
         self.drop_waits_keep_steps();
         match reload {
             // The reload keeps its exact scroll; the place the file
-            // remembers would land it on the block's top.
-            Reload::Scroll(scroll) => self.scroll_y = scroll,
+            // remembers would land it on the block's top. The place
+            // read beside the scroll waits for the pass to start. A
+            // caret's height is a place only while the editor has its
+            // caret: a file that comes back read has none to land.
+            Reload::Scroll(scroll, stood) => {
+                self.scroll_y = scroll;
+                let caret = page.editor_caret();
+                self.reload_stood = stood
+                    .filter(|stood| caret.is_some() || !matches!(stood, Stood::Caret(_)))
+                    .map(|stood| (scroll, caret, stood));
+            }
             Reload::Kept(kept, scroll, snap) => {
                 self.scroll_y = scroll;
                 self.kept_view = Some(kept);
@@ -1635,7 +1696,7 @@ impl View {
                 .caret
                 .filter(|_| page.editing)
                 .map(|caret| caret.offset),
-            Kept::Distance(_) => None,
+            Kept::Distance(..) => None,
         }
     }
 
@@ -1712,25 +1773,41 @@ impl View {
         Some(stands)
     }
 
-    /// Keeps the place of the view across a new layout of the same
-    /// text, for a layout made with rows of `row_h`. Nothing is taken
-    /// while a landing waits, which says where the view goes, or while
-    /// an earlier kept view waits, which is still the place of the
-    /// reader.
-    pub(super) fn keep_view_with(&mut self, page: &Page, row_h: f32) {
-        if self.landing_waits() || self.end_waits() || self.kept_view.is_some() {
-            return;
-        }
-        let Some(lay) = page.lay else {
-            return;
-        };
+    /// The place the view shows in the layout of the page, as a new
+    /// layout of the same text keeps it (`Kept::of`), for a layout made
+    /// with rows of `row_h`. None with no layout, and at the top of the
+    /// file.
+    fn place_shown(&self, page: &Page, row_h: f32) -> Option<Kept> {
+        let lay = page.lay?;
         let caret_row = match (page.editing, page.caret) {
             (true, Some(caret)) => page.editor_row_y(caret.offset),
             _ => None,
         };
-        let kept = Kept::of(caret_row, row_h, self.scroll_y, page.view_h, || {
+        Kept::of(caret_row, row_h, self.scroll_y, page.view_h, || {
             scroll::TopPlace::of(lay, page.doc, self.scroll_y)
-        });
+        })
+    }
+
+    /// Keeps the place of the view across a new layout of the same
+    /// text, for a layout made with rows of `row_h`. Nothing is taken
+    /// while a landing waits, which says where the view goes, or while
+    /// an earlier kept view waits, which is still the place of the
+    /// reader. A distance that waits beside the place a reload read
+    /// becomes that place: the new layout has other rows than the ones
+    /// the distance is counted in.
+    ///
+    /// Nothing changes with no layout in the page. That is the pass of
+    /// a file opened again, whose rows are those of the distance: a
+    /// second reload leaves the distance as it is.
+    pub(super) fn keep_view_with(&mut self, page: &Page, row_h: f32) {
+        if self.landing_waits() || self.end_waits() || page.lay.is_none() {
+            return;
+        }
+        let kept = match self.kept_view {
+            Some(Kept::Distance(_, Some(stood))) => Some(stood.kept()),
+            Some(_) => return,
+            None => self.place_shown(page, row_h),
+        };
         self.kept_view = kept.and_then(|kept| kept.under_snap(self.snap_owed(page)));
     }
 
@@ -1826,7 +1903,7 @@ impl View {
     /// two rows is exact for a distance: the margin above a file of
     /// lines does not follow it, and on a page no height does.
     pub(super) fn step_waits(&self) -> bool {
-        matches!(self.kept_view, Some(Kept::Distance(_) | Kept::Edit(_)))
+        matches!(self.kept_view, Some(Kept::Distance(..) | Kept::Edit(_)))
     }
 
     /// A zoom step, before the layout is dropped. The view keeps its
@@ -1858,6 +1935,15 @@ impl View {
         // The depth a click read is counted in the rows of the pass
         // that ends here.
         self.click_mark = None;
+        // The place a reload read is for the pass that starts here,
+        // and for the view and the caret the reload gave back: a
+        // movement or a key made since has another place.
+        let caret = page.editor_caret();
+        let stood = self
+            .reload_stood
+            .take()
+            .filter(|&(scroll, at, _)| scroll == self.scroll_y && at == caret)
+            .map(|(.., stood)| stood);
         // A new width, of the window or of the sidebar, with the layout
         // of the old one still here: the view keeps its place.
         self.keep_view(page);
@@ -1872,7 +1958,7 @@ impl View {
             && keeps_scroll(self.scroll_y, landing_waits)
             && !self.snap_owed(page)
         {
-            self.kept_view = Some(Kept::Distance(self.scroll_y));
+            self.kept_view = Some(Kept::Distance(self.scroll_y, stood));
         }
     }
 
@@ -1918,7 +2004,7 @@ impl View {
         let vh = page.view_h;
         if let Some(kept) = self.kept_view {
             let target = match kept {
-                Kept::Distance(y) | Kept::Edit(y) => Some(y),
+                Kept::Distance(y, _) | Kept::Edit(y) => Some(y),
                 Kept::Caret(below) => {
                     let below = kept_caret_height(below, vh, page.row_h());
                     page.caret
@@ -2210,7 +2296,7 @@ mod tests {
 
     use super::{
         click_on_picture, row_y, tail_start, wanted_scroll, By, Kept, LinePlace, Page, Place,
-        PressReads, View, Wanted, WantedPlace,
+        PressReads, Reload, Stood, View, Wanted, WantedPlace,
     };
 
     /// A text file in the window's place, with no window: the document,
@@ -2911,7 +2997,10 @@ mod tests {
 
         /// `App::reload_now` on a text read again from disk.
         fn reload(&mut self, text: String) {
-            let reload = self.view.before_reload(&self.doc.source);
+            let reload = {
+                let (view, page) = self.page();
+                view.before_reload(&page)
+            };
             let steps = self.view.steps_held;
             self.open_file(text);
             self.view.steps_held = steps;
@@ -3350,7 +3439,7 @@ mod tests {
             for pace in [15, 31] {
                 let (scroll, _, kept) = ends(pace);
                 assert!(
-                    matches!(kept, Some(Kept::Distance(_))),
+                    matches!(kept, Some(Kept::Distance(..))),
                     "{percent}%, pace {pace}: a distance is kept, {kept:?}"
                 );
                 assert_eq!(scroll, whole, "{percent}%, pace {pace}");
@@ -3376,7 +3465,7 @@ mod tests {
                 let what = format!("pace {pace}, {percent}%");
                 if pace == 3 {
                     assert!(
-                        matches!(bench.view.kept_view, Some(Kept::Distance(_))),
+                        matches!(bench.view.kept_view, Some(Kept::Distance(..))),
                         "{what}: a distance is kept, {:?}",
                         bench.view.kept_view
                     );
@@ -4344,6 +4433,255 @@ mod tests {
         assert_eq!(bench.top_row(), top);
     }
 
+    /// A zoom step or a new width made while the distance a reload
+    /// kept still waits: the view ends where it ends in the file
+    /// measured whole at each frame, where the reload lands at once
+    /// and the step keeps a place read in the layout. The distance
+    /// alone is counted in the rows of before the step. `text` is what
+    /// the reload reads from disk.
+    fn step_after_a_reload(text: fn() -> String) {
+        for editing in [false, true] {
+            for step in [Act::Zoom(true), Act::Width(true)] {
+                let what = format!("editing {editing}, {step:?}");
+                let ends = |pace: usize| {
+                    let mut bench = Bench::new(numbered(LINES), editing, pace);
+                    bench.frame();
+                    for act in [Act::GoTo(60), Act::Frames(5)] {
+                        bench.act(act);
+                        bench.frame();
+                    }
+                    bench.reload(text());
+                    bench.frame();
+                    let kept = bench.view.kept_view;
+                    bench.act(step);
+                    bench.frame();
+                    bench.settle(REST);
+                    assert!(!bench.view.waits(), "{what}, pace {pace}: nothing waits");
+                    (bench.view.scroll_y, bench.top_row(), kept)
+                };
+                let (whole, row, _) = ends(usize::MAX);
+                assert!(row > 20, "{what}: the view went down the file, to {row}");
+                // At a slower pace the go to line still waits at the
+                // reload, and no distance is kept.
+                for pace in [15, 31] {
+                    let (scroll, _, kept) = ends(pace);
+                    assert!(
+                        matches!(kept, Some(Kept::Distance(..))),
+                        "{what}, pace {pace}: a distance is kept, {kept:?}"
+                    );
+                    assert_eq!(scroll, whole, "{what}, pace {pace}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_step_after_a_reload_keeps_the_place_of_the_view() {
+        step_after_a_reload(|| numbered(LINES));
+    }
+
+    /// The same when the file grew on disk, as a log does: the lines
+    /// above the view are those of before.
+    #[test]
+    fn a_step_after_a_reload_of_a_text_that_grew_keeps_the_place_of_the_view() {
+        step_after_a_reload(grown);
+    }
+
+    /// A text cut short under the view, then a zoom step or a new
+    /// width while the distance waits: the place read before the
+    /// reload is past the end of the text, and the view ends inside
+    /// the text with nothing left to wait for.
+    #[test]
+    fn a_step_after_a_reload_of_a_text_cut_short_leaves_the_view_inside_the_text() {
+        for editing in [false, true] {
+            for step in [Act::Zoom(true), Act::Width(true)] {
+                let mut bench = Bench::new(numbered(LINES), editing, 3);
+                bench.settle(REST);
+                bench.go_to(300);
+                bench.settle(REST);
+                bench.reload(numbered(40));
+                bench.frame();
+                bench.act(step);
+                bench.frame();
+                bench.settle(REST);
+                let what = format!("editing {editing}, {step:?}");
+                assert_eq!(bench.bounds(), Ok(()), "{what}");
+                assert!(!bench.view.waits(), "{what}: nothing waits");
+            }
+        }
+    }
+
+    /// A reload alone gives the view back at its scroll, to the pixel,
+    /// at each pace, with the caret on a lower row of a line that
+    /// wraps: the distance lands, and the place read beside it is for
+    /// a new layout alone.
+    #[test]
+    fn a_reload_alone_lands_at_its_scroll() {
+        for editing in [false, true] {
+            for pace in [3, 31, usize::MAX] {
+                let mut bench = Bench::new(numbered(LINES), editing, pace);
+                bench.settle(REST);
+                bench.go_to(203);
+                bench.settle(REST);
+                let row_h = bench.row_h();
+                if editing {
+                    assert!(
+                        bench.click(40.0, 100.0 + 1.5 * row_h),
+                        "a click in the text"
+                    );
+                    assert!(
+                        bench.caret_line_wraps(),
+                        "the caret is on a line that wraps"
+                    );
+                }
+                bench.wheel(1.0);
+                bench.frame();
+                let scroll = bench.view.scroll_y;
+                assert!(scroll > 0.0, "the view is down the file");
+                bench.reload(numbered(LINES));
+                bench.settle(REST);
+                assert_eq!(
+                    bench.view.scroll_y, scroll,
+                    "editing {editing}, pace {pace}"
+                );
+            }
+        }
+    }
+
+    /// A second reload while the distance of the first still waits:
+    /// the distance stays, with its place, and lands to the pixel. The
+    /// pass of a file opened again has the rows of the distance.
+    #[test]
+    fn a_second_reload_keeps_the_distance_and_its_place() {
+        for editing in [false, true] {
+            let mut bench = Bench::new(numbered(LINES), editing, 3);
+            bench.settle(REST);
+            bench.go_to(200);
+            bench.settle(REST);
+            let scroll = bench.view.scroll_y;
+            bench.reload(numbered(LINES));
+            bench.frame();
+            let kept = bench.view.kept_view;
+            let read = match kept {
+                Some(Kept::Distance(_, Some(Stood::Caret(_)))) => editing,
+                Some(Kept::Distance(_, Some(Stood::Top(_)))) => !editing,
+                _ => false,
+            };
+            assert!(
+                read,
+                "editing {editing}: a distance with its place, {kept:?}"
+            );
+            bench.reload(numbered(LINES));
+            bench.frame();
+            assert_eq!(bench.view.kept_view, kept, "editing {editing}");
+            bench.settle(REST);
+            assert_eq!(bench.view.scroll_y, scroll, "editing {editing}");
+        }
+    }
+
+    /// The place a reload read is for the view and the caret the
+    /// reload gave back. A scroll or a caret that changed before the
+    /// pass of the file opened again starts has another place: the
+    /// distance is kept alone. The wheel drops the place at once.
+    #[test]
+    fn the_place_of_a_reload_is_dropped_when_the_view_or_the_caret_moved() {
+        for moved in 0..4 {
+            let mut bench = Bench::new(numbered(LINES), true, 3);
+            bench.settle(REST);
+            bench.go_to(200);
+            bench.settle(REST);
+            bench.reload(numbered(LINES));
+            assert!(bench.view.reload_stood.is_some(), "the reload read a place");
+            match moved {
+                0 => {}
+                1 => bench.view.scroll_y += 33.0,
+                2 => bench.caret = Some(Caret::at(bench.line_start(201))),
+                _ => {
+                    bench.wheel(1.0);
+                    assert_eq!(bench.view.reload_stood, None, "the wheel drops it");
+                }
+            }
+            bench.frame();
+            let kept = bench.view.kept_view;
+            assert_eq!(bench.view.reload_stood, None, "case {moved}: taken");
+            let with_place = matches!(kept, Some(Kept::Distance(_, Some(Stood::Caret(_)))));
+            let alone = matches!(kept, Some(Kept::Distance(_, None)));
+            // With no layout the wheel leaves the view at the top of
+            // the file, where no distance is kept.
+            let right = match moved {
+                0 => with_place,
+                3 => kept.is_none(),
+                _ => alone,
+            };
+            assert!(right, "case {moved}: {kept:?}");
+        }
+    }
+
+    /// A caret's height is a place only while the editor has its
+    /// caret after the reload. A file that comes back read, as one the
+    /// editor cannot open any more, has no caret to land: the distance
+    /// is kept alone.
+    #[test]
+    fn a_caret_s_height_read_by_a_reload_needs_the_editor_after_it() {
+        let mut bench = Bench::new(numbered(LINES), false, usize::MAX);
+        bench.settle(REST);
+        bench.wheel(10.0);
+        bench.frame();
+        let scroll = bench.view.scroll_y;
+        let lay = bench.lay.as_ref().expect("a layout");
+        let top = scroll::TopPlace::of(lay, &bench.doc, scroll).expect("a place");
+        for (stood, waits) in [(Stood::Caret(66.0), false), (Stood::Top(top), true)] {
+            let (view, mut page) = bench.page();
+            view.after_reload(&mut page, Reload::Scroll(scroll, Some(stood)));
+            assert_eq!(bench.view.reload_stood.is_some(), waits, "{stood:?}");
+        }
+    }
+
+    /// A layout dropped with no reload, as a summary opened drops it,
+    /// keeps the distance alone.
+    #[test]
+    fn a_layout_dropped_with_no_reload_keeps_a_distance_alone() {
+        let mut bench = Bench::new(numbered(LINES), false, 3);
+        bench.settle(REST);
+        bench.wheel(40.0);
+        bench.frame();
+        bench.restart();
+        bench.frame();
+        let kept = bench.view.kept_view;
+        assert!(matches!(kept, Some(Kept::Distance(_, None))), "{kept:?}");
+    }
+
+    /// What a change of the page's rows asks before it drops the
+    /// layout (`keep_view`): the place beside a distance, when the
+    /// layout of the pass under way is in the page. With no layout the
+    /// pass that starts is the one of a file opened again, and the
+    /// distance stays.
+    #[test]
+    fn a_new_layout_takes_the_place_beside_a_distance() {
+        let mut bench = Bench::new(numbered(LINES), false, 3);
+        bench.settle(REST);
+        bench.wheel(40.0);
+        bench.frame();
+        bench.reload(numbered(LINES));
+        bench.frame();
+        let kept = bench.view.kept_view;
+        let Some(Kept::Distance(_, Some(stood))) = kept else {
+            panic!("a distance with its place, {kept:?}");
+        };
+        {
+            let (view, page) = bench.page();
+            view.keep_view(&page);
+        }
+        assert_eq!(bench.view.kept_view, Some(stood.kept()));
+        bench.view.kept_view = kept;
+        bench.lay = None;
+        {
+            let (view, page) = bench.page();
+            view.keep_view(&page);
+        }
+        assert_eq!(bench.view.kept_view, kept);
+    }
+
     #[test]
     fn what_waits_in_a_text_cut_short_leaves_the_view_inside_the_text() {
         // A drop of the thumb, a kept view and the end, each with the
@@ -4815,7 +5153,7 @@ mod tests {
     fn the_editor_opened_or_left_keeps_the_steps_that_wait() {
         let mut view = View {
             steps_held: -2,
-            kept_view: Some(Kept::Distance(40.0)),
+            kept_view: Some(Kept::Distance(40.0, None)),
             ..View::default()
         };
         view.drop_waits_keep_steps();
@@ -6040,6 +6378,44 @@ mod tests {
             Act::Width(true),
         ];
         check(&acts, true, 400).expect("the caret's row is in the view at rest");
+    }
+
+    /// The two cases the deep runs of `fuzz_view_wait` stopped on in
+    /// Task 516, in the editor: a reload, then a new width or a zoom
+    /// step before the measure has reached the view. The distance the
+    /// reload kept was counted in the rows of before the step, and the
+    /// caret's row ended 31 px, then 605 px, under the view
+    /// (Task 520).
+    #[test]
+    fn a_new_width_after_a_reload_shows_the_caret_s_row() {
+        let narrower = [
+            Act::Wheel(0),
+            Act::Frames(1),
+            Act::Click(0, 0),
+            Act::Spacing(1),
+            Act::Thumb(2),
+            Act::Click(0, 165),
+            Act::Reload,
+            Act::Width(true),
+        ];
+        check(&narrower, true, 3).expect("the caret's row is in the view at rest");
+    }
+
+    /// The second of the two cases, the zoom step.
+    #[test]
+    fn a_zoom_step_after_a_reload_shows_the_caret_s_row() {
+        let zoomed = [
+            Act::Frames(1),
+            Act::Frames(1),
+            Act::Click(0, 0),
+            Act::Frames(1),
+            Act::Width(false),
+            Act::Frames(1),
+            Act::GoTo(120),
+            Act::Reload,
+            Act::Zoom(true),
+        ];
+        check(&zoomed, true, 31).expect("the caret's row is in the view at rest");
     }
 
     /// A caret on the last whole row of the view keeps its row across

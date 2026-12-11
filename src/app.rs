@@ -8779,7 +8779,10 @@ impl App {
         // the layout is still the reader's, a go to line typed while
         // the page was parsed among them, and so are the steps of the
         // history, places of this file and of the ones before it.
-        let reload = self.view.before_reload(&self.document.source);
+        let reload = {
+            let (view, page) = self.page();
+            view.before_reload(&page)
+        };
         let goto = self.pending_goto;
         let steps = self.view.steps_held;
         self.open_file(&path, false);
@@ -12506,7 +12509,7 @@ mod tests {
         use super::Kept;
         let top = a_top_place();
         assert_eq!(Kept::Top(top).under_snap(true), None);
-        assert_eq!(Kept::Distance(2000.0).under_snap(true), None);
+        assert_eq!(Kept::Distance(2000.0, None).under_snap(true), None);
         assert_eq!(
             Kept::Caret(300.0).under_snap(true),
             Some(Kept::Caret(300.0)),
@@ -12519,8 +12522,8 @@ mod tests {
         );
         assert_eq!(Kept::Top(top).under_snap(false), Some(Kept::Top(top)));
         assert_eq!(
-            Kept::Distance(2000.0).under_snap(false),
-            Some(Kept::Distance(2000.0))
+            Kept::Distance(2000.0, None).under_snap(false),
+            Some(Kept::Distance(2000.0, None))
         );
     }
 
@@ -12579,18 +12582,35 @@ mod tests {
             "a row the bottom edge cuts"
         );
         assert_eq!(Kept::Caret(300.0).edit_holds(row(2300.0), view_h), None);
-        assert_eq!(Kept::Distance(2000.0).edit_holds(row(2300.0), view_h), None);
+        assert_eq!(
+            Kept::Distance(2000.0, None).edit_holds(row(2300.0), view_h),
+            None
+        );
         assert!(Kept::Edit(2000.0).shows_caret() && Kept::Caret(300.0).shows_caret());
-        assert!(!Kept::Distance(2000.0).shows_caret());
+        assert!(!Kept::Distance(2000.0, None).shows_caret());
     }
 
     #[test]
     fn a_zoom_step_on_a_view_that_waits_grows_a_distance_and_holds_a_place() {
+        use super::view::Stood;
         use super::Kept;
         let top = a_top_place();
-        assert_eq!(Kept::Distance(2000.0).zoomed(1.5), Kept::Distance(3000.0));
+        assert_eq!(
+            Kept::Distance(2000.0, None).zoomed(1.5),
+            Kept::Distance(3000.0, None)
+        );
         assert_eq!(Kept::Caret(300.0).zoomed(1.5), Kept::Caret(300.0));
         assert_eq!(Kept::Top(top).zoomed(1.5), Kept::Top(top));
+        // A distance a reload read a place for: the place, which the
+        // step leaves as it is.
+        assert_eq!(
+            Kept::Distance(2000.0, Some(Stood::Caret(300.0))).zoomed(1.5),
+            Kept::Caret(300.0)
+        );
+        assert_eq!(
+            Kept::Distance(2000.0, Some(Stood::Top(top))).zoomed(1.5),
+            Kept::Top(top)
+        );
     }
 
     #[test]
