@@ -2962,8 +2962,11 @@ impl App {
         } else {
             // No parked page: a code or text file, which keeps its
             // document, or an editor left for another file or a
-            // reload. A row that waits still lands while reading.
-            self.view.caret_left();
+            // reload. A row that waits still lands while reading, and
+            // so does the row of a caret kept at its height.
+            let (view, mut page) = self.page();
+            view.caret_left(&mut page, left_at);
+            self.after_scroll();
         }
         self.request_redraw();
     }
@@ -12604,7 +12607,7 @@ mod tests {
         // A distance a reload read a place for: the place, which the
         // step leaves as it is.
         assert_eq!(
-            Kept::Distance(2000.0, Some(Stood::Caret(300.0))).zoomed(1.5),
+            Kept::Distance(2000.0, Some(Stood::Caret(300.0, None))).zoomed(1.5),
             Kept::Caret(300.0)
         );
         assert_eq!(

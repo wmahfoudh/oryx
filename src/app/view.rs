@@ -626,17 +626,21 @@ pub(super) enum Kept {
 /// a reload: one of the two places a new layout keeps (`Kept::of`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum Stood {
-    /// `Kept::Caret`.
-    Caret(DocY),
+    /// `Kept::Caret`, and the top place of the same view: a caret's
+    /// height lands by the caret, and the top place is the place once
+    /// the editor is left (`Stood::read`). None at the top of the
+    /// file.
+    Caret(DocY, Option<scroll::TopPlace>),
     /// `Kept::Top`.
     Top(scroll::TopPlace),
 }
 
 impl Stood {
-    /// The place of a kept view. None for a distance.
-    fn of(kept: Kept) -> Option<Stood> {
+    /// The place of a kept view, with the top place that `top` reads
+    /// beside a caret's height. None for a distance.
+    fn of(kept: Kept, top: impl FnOnce() -> Option<scroll::TopPlace>) -> Option<Stood> {
         match kept {
-            Kept::Caret(below) => Some(Stood::Caret(below)),
+            Kept::Caret(below) => Some(Stood::Caret(below, top())),
             Kept::Top(place) => Some(Stood::Top(place)),
             Kept::Distance(..) | Kept::Edit(_) => None,
         }
@@ -645,8 +649,19 @@ impl Stood {
     /// The view a new layout keeps for this place.
     pub(super) fn kept(self) -> Kept {
         match self {
-            Stood::Caret(below) => Kept::Caret(below),
+            Stood::Caret(below, _) => Kept::Caret(below),
             Stood::Top(place) => Kept::Top(place),
+        }
+    }
+
+    /// The place on a page with no editor's caret: the top of the
+    /// view, which a step keeps while reading. None for a caret's
+    /// height read at the top of the file, where the distance is the
+    /// place.
+    fn read(self) -> Option<Stood> {
+        match self {
+            Stood::Caret(_, top) => top.map(Stood::Top),
+            Stood::Top(place) => Some(Stood::Top(place)),
         }
     }
 }
@@ -1231,6 +1246,10 @@ impl View {
             self.pending_row
         );
         debug_assert!(
+            !matches!(self.kept_view, Some(Kept::Caret(_))) || page.caret.is_some(),
+            "a caret's height waits with no caret to land it"
+        );
+        debug_assert!(
             self.waiting() <= 1,
             "more than one request waits: kept {:?}, row {:?}, offset {:?}, anchor {:?}",
             self.kept_view,
@@ -1456,13 +1475,35 @@ impl View {
 
     /// The editor is left with no page to return to: Escape or
     /// `Ctrl+E` in a code or text file, and another file or a reload
-    /// from any editor. The view owed to the caret ends with the
-    /// caret: left set, the seat would make a reload while reading ask
-    /// for the caret, with the view at the top of the file. A row that
-    /// waits for a place of the file stays, and lands while reading.
-    pub(super) fn caret_left(&mut self) {
+    /// from any editor. `page` is the page once the caret is gone, and
+    /// `left_at` the offset the caret had. The view owed to the caret
+    /// ends with the caret: left set, the seat would make a reload
+    /// while reading ask for the caret, with the view at the top of
+    /// the file. A row that waits for a place of the file stays, and
+    /// lands while reading.
+    ///
+    /// A caret's row kept at its height (`Kept::Caret`) lands by the
+    /// caret, and none is left to land it: the row the caret was on
+    /// is seated at that height, a row that waits like another, and
+    /// the view ends where it ends with the editor open. A caret's
+    /// height beside a distance has its rule where the place is used
+    /// (`caret_place_needs_caret`).
+    pub(super) fn caret_left(&mut self, page: &mut Page, left_at: Option<usize>) {
+        debug_assert!(page.editor_caret().is_none(), "the caret is gone");
         self.caret_snap = false;
         self.caret_seat = None;
+        if let (Some(Kept::Caret(below)), Some(offset)) = (self.kept_view, left_at) {
+            self.kept_view = None;
+            let below = kept_caret_height(below, page.view_h, page.row_h());
+            self.seat_editor_on(
+                page,
+                Place {
+                    offset,
+                    below,
+                    line: false,
+                },
+            );
+        }
     }
 
     /// A click placed the caret, and the view stays where the click
@@ -1598,7 +1639,13 @@ impl View {
         } else if self.caret_snap || self.caret_seat.is_some() {
             Reload::Caret
         } else {
-            let stood = self.place_shown(page, page.row_h()).and_then(Stood::of);
+            let top = || {
+                page.lay
+                    .and_then(|lay| scroll::TopPlace::of(lay, page.doc, self.scroll_y))
+            };
+            let stood = self
+                .place_shown(page, page.row_h())
+                .and_then(|kept| Stood::of(kept, top));
             Reload::Scroll(self.scroll_y, stood)
         }
     }
@@ -1616,12 +1663,16 @@ impl View {
             // remembers would land it on the block's top. The place
             // read beside the scroll waits for the pass to start. A
             // caret's height is a place only while the editor has its
-            // caret: a file that comes back read has none to land.
+            // caret: a file that comes back read has none to land,
+            // and its place is the top of the view.
             Reload::Scroll(scroll, stood) => {
                 self.scroll_y = scroll;
                 let caret = page.editor_caret();
                 self.reload_stood = stood
-                    .filter(|stood| caret.is_some() || !matches!(stood, Stood::Caret(_)))
+                    .and_then(|stood| match caret {
+                        Some(_) => Some(stood),
+                        None => stood.read(),
+                    })
                     .map(|stood| (scroll, caret, stood));
             }
             Reload::Kept(kept, scroll, snap) => {
@@ -1778,14 +1829,15 @@ impl View {
     /// only while the editor has its caret. The editor left while the
     /// distance waits leaves no row to land that height: kept as
     /// `Kept::Caret`, it would wait for the end of the pass and leave
-    /// the view where the pass began. The distance then waits alone,
-    /// and a step reads it as one with no place. This runs before each
-    /// use of the place: `keep_view_with`, and through it `zoom_step`,
+    /// the view where the pass began. The place is then the top of
+    /// the view, read with the caret's height (`Stood::read`): a step
+    /// keeps it as it does while reading. This runs before each use
+    /// of the place: `keep_view_with`, and through it `zoom_step`,
     /// which calls it before `Kept::zoomed`.
     fn caret_place_needs_caret(&mut self, page: &Page) {
-        if let Some(Kept::Distance(y, Some(Stood::Caret(_)))) = self.kept_view {
+        if let Some(Kept::Distance(y, Some(stood @ Stood::Caret(..)))) = self.kept_view {
             if page.editor_caret().is_none() {
-                self.kept_view = Some(Kept::Distance(y, None));
+                self.kept_view = Some(Kept::Distance(y, stood.read()));
             }
         }
     }
@@ -1955,13 +2007,19 @@ impl View {
         self.click_mark = None;
         // The place a reload read is for the pass that starts here,
         // and for the view and the caret the reload gave back: a
-        // movement or a key made since has another place.
+        // movement or a key made since has another place. The editor
+        // left since has taken the caret alone: the place is the one
+        // of a page that is read (`Stood::read`).
         let caret = page.editor_caret();
         let stood = self
             .reload_stood
             .take()
-            .filter(|&(scroll, at, _)| scroll == self.scroll_y && at == caret)
-            .map(|(.., stood)| stood);
+            .filter(|&(scroll, ..)| scroll == self.scroll_y)
+            .and_then(|(_, at, stood)| match (at, caret) {
+                _ if at == caret => Some(stood),
+                (Some(_), None) => stood.read(),
+                _ => None,
+            });
         // A new width, of the window or of the sidebar, with the layout
         // of the old one still here: the view keeps its place.
         self.keep_view(page);
@@ -2312,9 +2370,10 @@ mod tests {
     use oryx::ui::selection::{self, Selection};
     use proptest::prelude::*;
 
+    use super::super::waiting_caret;
     use super::{
-        click_on_picture, row_y, tail_start, wanted_scroll, By, Kept, LinePlace, Page, Place,
-        PressReads, Reload, Stood, View, Wanted, WantedPlace,
+        click_on_picture, row_y, tail_start, waiting_place, wanted_scroll, By, Kept, LinePlace,
+        Page, Place, PressReads, Reload, Stood, View, Wanted, WantedPlace,
     };
 
     /// A text file in the window's place, with no window: the document,
@@ -2373,6 +2432,9 @@ mod tests {
         asked: metrics::Measures,
         /// The setting "Typewriter mode".
         typewriter: bool,
+        /// The offset the caret had when the editor was left, which
+        /// the editor opens on again (`App::edit_marks`).
+        remembered: Option<usize>,
     }
 
     /// What a test compares of the view between two frames.
@@ -2437,6 +2499,7 @@ mod tests {
                 page_wanted: None,
                 asked: ViewConfig::default().measures,
                 typewriter: false,
+                remembered: None,
             }
         }
 
@@ -2796,9 +2859,52 @@ mod tests {
         /// The editor of a code or text file is left:
         /// `App::leave_edit`.
         fn leave(&mut self) {
+            let left_at = self.caret.map(|caret| caret.offset);
+            self.remembered = left_at;
             self.editing = false;
             self.caret = None;
-            self.view.caret_left();
+            let (view, mut page) = self.page();
+            view.caret_left(&mut page, left_at);
+        }
+
+        /// The editor of a code or text file is opened, with no
+        /// selection: `App::enter_edit`.
+        fn enter(&mut self) {
+            let waiting = waiting_place(self.view.pending_row, self.view.pending_offset, None);
+            let end_waits = self.view.end_waits();
+            self.view.drop_waits_keep_steps();
+            let (offset, below) = match (waiting, self.lay.as_ref()) {
+                (Some(place), _) => {
+                    let caret = waiting_caret(&self.doc.source, place, self.remembered);
+                    (caret::clamp(&self.doc, caret), place.below)
+                }
+                (None, Some(lay)) => {
+                    let (scroll, view_h) = (self.view.scroll_y, self.view_h);
+                    let offset =
+                        caret::landing(lay, &self.doc, None, self.remembered, scroll, view_h);
+                    let below = caret::place_box(lay, &self.doc, offset, view_h)
+                        .map_or(0.0, |(y, h)| caret::held(y, h, scroll, view_h));
+                    (offset, below)
+                }
+                (None, None) => (caret::clamp(&self.doc, self.remembered.unwrap_or(0)), 0.0),
+            };
+            self.editing = true;
+            self.caret = Some(Caret::at(offset));
+            if waiting.is_some() {
+                let (view, mut page) = self.page();
+                view.seat_editor_on(
+                    &mut page,
+                    Place {
+                        offset,
+                        below,
+                        line: false,
+                    },
+                );
+            } else if end_waits {
+                let steps = self.view.steps_held;
+                self.key(Motion::DocEnd);
+                self.view.steps_held = steps;
+            }
         }
 
         /// A character typed at the caret, a line break among them.
@@ -4581,7 +4687,7 @@ mod tests {
             bench.frame();
             let kept = bench.view.kept_view;
             let read = match kept {
-                Some(Kept::Distance(_, Some(Stood::Caret(_)))) => editing,
+                Some(Kept::Distance(_, Some(Stood::Caret(..)))) => editing,
                 Some(Kept::Distance(_, Some(Stood::Top(_)))) => !editing,
                 _ => false,
             };
@@ -4622,7 +4728,7 @@ mod tests {
             bench.frame();
             let kept = bench.view.kept_view;
             assert_eq!(bench.view.reload_stood, None, "case {moved}: taken");
-            let with_place = matches!(kept, Some(Kept::Distance(_, Some(Stood::Caret(_)))));
+            let with_place = matches!(kept, Some(Kept::Distance(_, Some(Stood::Caret(..)))));
             let alone = matches!(kept, Some(Kept::Distance(_, None)));
             // With no layout the wheel leaves the view at the top of
             // the file, where no distance is kept.
@@ -4636,9 +4742,9 @@ mod tests {
     }
 
     /// A caret's height is a place only while the editor has its
-    /// caret after the reload. A file that comes back read, as one the
-    /// editor cannot open any more, has no caret to land: the distance
-    /// is kept alone.
+    /// caret after the reload. A file that comes back read has no
+    /// caret to land it: its place is the top place read beside the
+    /// height, and with none the distance is kept alone.
     #[test]
     fn a_caret_s_height_read_by_a_reload_needs_the_editor_after_it() {
         let mut bench = Bench::new(numbered(LINES), false, usize::MAX);
@@ -4648,10 +4754,19 @@ mod tests {
         let scroll = bench.view.scroll_y;
         let lay = bench.lay.as_ref().expect("a layout");
         let top = scroll::TopPlace::of(lay, &bench.doc, scroll).expect("a place");
-        for (stood, waits) in [(Stood::Caret(66.0), false), (Stood::Top(top), true)] {
+        let cases = [
+            (Stood::Caret(66.0, None), None),
+            (Stood::Caret(66.0, Some(top)), Some(Stood::Top(top))),
+            (Stood::Top(top), Some(Stood::Top(top))),
+        ];
+        for (stood, waits) in cases {
             let (view, mut page) = bench.page();
             view.after_reload(&mut page, Reload::Scroll(scroll, Some(stood)));
-            assert_eq!(bench.view.reload_stood.is_some(), waits, "{stood:?}");
+            assert_eq!(
+                bench.view.reload_stood,
+                waits.map(|place| (scroll, None, place)),
+                "{stood:?}"
+            );
         }
     }
 
@@ -4700,67 +4815,171 @@ mod tests {
         assert_eq!(bench.view.kept_view, kept);
     }
 
-    /// In the editor the place a reload reads is the caret's height.
-    /// The editor left while the distance waits takes the caret with
-    /// it: no row can land that height, and a zoom step or a new width
-    /// reads the distance alone. The view ends where it ends with the
-    /// place removed by hand, down the file.
+    /// A step in the editor keeps the caret's row at its height
+    /// (`Kept::Caret`). The editor left before the measure reaches the
+    /// row takes the caret with it, and the row is seated at that
+    /// height: the view ends where it ends with the editor open. A
+    /// zoom step keeps its place at once, so the editor can be left
+    /// in its frame; a new width and a step of the spacing keep
+    /// theirs in the next frame. The lines: near the top, in the
+    /// middle, one that wraps, the last but one.
     #[test]
-    fn a_step_after_the_editor_is_left_reads_the_distance_alone() {
+    fn a_step_then_the_editor_left_ends_where_the_editor_open_ends() {
+        let steps = [
+            (Act::Zoom(true), 0),
+            (Act::Zoom(true), 1),
+            (Act::Zoom(true), 4),
+            (Act::Width(true), 1),
+            (Act::Width(true), 4),
+            (Act::Spacing(0), 1),
+            (Act::Spacing(2), 4),
+        ];
+        for (line, pace) in [(30, 3), (200, 9), (203, 9), (399, 31)] {
+            for (step, frames) in steps {
+                let said = format!("line {line}, pace {pace}, {step:?}, {frames} frames");
+                let ends = |leaves: bool| {
+                    let mut bench = Bench::new(numbered(LINES), true, pace);
+                    bench.settle(REST);
+                    bench.go_to(line);
+                    bench.settle(REST);
+                    bench.act(step);
+                    for _ in 0..frames {
+                        bench.frame();
+                    }
+                    let kept = bench.view.kept_view;
+                    assert!(
+                        matches!(kept, Some(Kept::Caret(_))),
+                        "{said}: the caret's height waits, {kept:?}"
+                    );
+                    if leaves {
+                        bench.leave();
+                    }
+                    bench.settle(REST);
+                    assert!(!bench.view.waits(), "{said}: nothing waits");
+                    (bench.view.scroll_y, bench.top_row())
+                };
+                let (open, row) = ends(false);
+                assert!(row + 8 > line, "{said}: the view is at the line, row {row}");
+                assert_eq!(ends(true), (open, row), "{said}");
+            }
+        }
+    }
+
+    /// The same in typewriter mode, where the row stood at the middle
+    /// of the view: away from the end of the file, the view ends where
+    /// it ends with the editor open.
+    #[test]
+    fn a_step_then_the_editor_left_keeps_the_row_of_typewriter_mode() {
+        let ends = |leaves: bool| {
+            let mut bench = typewriter(LINES, 3);
+            bench.settle(REST);
+            bench.go_to(200);
+            bench.settle(REST);
+            bench.zoom(1.25);
+            bench.frame();
+            assert!(matches!(bench.view.kept_view, Some(Kept::Caret(_))));
+            if leaves {
+                bench.leave();
+            }
+            bench.settle(REST);
+            (bench.view.scroll_y, bench.top_row())
+        };
+        let (open, row) = ends(false);
+        assert!(row > 190, "the view is at the line, row {row}");
+        assert_eq!(ends(true), (open, row));
+    }
+
+    /// The editor left while the caret's height waits, then opened
+    /// again during the measure: the seat is where the reader stands,
+    /// and the caret comes back on its line.
+    #[test]
+    fn the_editor_opened_again_after_a_step_has_its_caret_on_its_line() {
+        let mut bench = Bench::new(numbered(LINES), true, 3);
+        bench.settle(REST);
+        bench.go_to(200);
+        bench.settle(REST);
+        let caret = bench.caret.map(|caret| caret.offset);
+        bench.zoom(1.25);
+        bench.frame();
+        bench.leave();
+        bench.frame();
+        assert!(bench.pass_active(), "the file is still measured");
+        bench.enter();
+        assert_eq!(bench.caret.map(|caret| caret.offset), caret);
+        bench.settle(REST);
+        assert_eq!(bench.caret_row_shown(true), Ok(()));
+    }
+
+    /// In the editor a reload reads the caret's height, and the top
+    /// place of the view beside it. The editor left while the distance
+    /// waits takes the caret with it: a zoom step or a new width then
+    /// keeps the top place, as a step does while reading, and the
+    /// view ends where it ends in the file measured whole.
+    #[test]
+    fn a_step_after_a_reload_and_the_editor_left_keeps_the_top_of_the_view() {
         for step in [Act::Zoom(true), Act::Width(true)] {
-            let ends = |removed: bool| {
-                let mut bench = Bench::new(numbered(LINES), true, 3);
+            let ends = |pace: usize| {
+                let mut bench = Bench::new(numbered(LINES), true, pace);
                 bench.settle(REST);
                 bench.go_to(200);
                 bench.settle(REST);
                 bench.reload(numbered(LINES));
                 bench.frame();
-                let kept = bench.view.kept_view;
-                let Some(Kept::Distance(y, Some(Stood::Caret(_)))) = kept else {
-                    panic!("{step:?}: a distance with the caret's height, {kept:?}");
-                };
-                if removed {
-                    bench.view.kept_view = Some(Kept::Distance(y, None));
-                }
                 bench.leave();
                 bench.act(step);
                 bench.frame();
                 let kept = bench.view.kept_view;
                 assert!(
-                    matches!(kept, Some(Kept::Distance(_, None))),
-                    "{step:?}, removed {removed}: a distance alone, {kept:?}"
+                    pace == usize::MAX || matches!(kept, Some(Kept::Top(_))),
+                    "{step:?}: the top place, {kept:?}"
                 );
                 bench.settle(REST);
                 assert!(!bench.view.waits(), "{step:?}: nothing waits");
                 (bench.view.scroll_y, bench.top_row())
             };
-            let (alone, row) = ends(true);
+            let (whole, row) = ends(usize::MAX);
             assert!(row > 100, "{step:?}: the view is down the file, at {row}");
-            assert_eq!(ends(false), (alone, row), "{step:?}");
+            assert_eq!(ends(3), (whole, row), "{step:?}");
         }
     }
 
-    /// The same with no layout in the page: a second reload gives the
-    /// distance back with its place, then the editor is left and a
-    /// zoom step comes before the next frame. The step grows the
-    /// distance, as it does for one with no place.
+    /// The same with the editor left before the first frame of the
+    /// reload, where the place still waits for its pass
+    /// (`reload_stood`), and with no layout in the page at the zoom
+    /// step, after a second reload. Each ends where the same keys end
+    /// while reading.
     #[test]
-    fn a_zoom_step_with_no_layout_after_the_editor_is_left_grows_the_distance() {
-        let mut bench = Bench::new(numbered(LINES), true, 3);
-        bench.settle(REST);
-        bench.go_to(200);
-        bench.settle(REST);
-        bench.reload(numbered(LINES));
-        bench.frame();
-        bench.reload(numbered(LINES));
-        let kept = bench.view.kept_view;
-        let Some(Kept::Distance(y, Some(Stood::Caret(_)))) = kept else {
-            panic!("a distance with the caret's height, {kept:?}");
-        };
-        assert!(bench.lay.is_none(), "no layout after the reload");
-        bench.leave();
-        bench.zoom(1.25);
-        assert_eq!(bench.view.kept_view, Some(Kept::Distance(y * 1.25, None)));
+    fn a_place_read_for_a_caret_serves_the_reader_once_the_editor_is_left() {
+        for second in [false, true] {
+            let ends = |editing: bool| {
+                let mut bench = Bench::new(numbered(LINES), editing, 3);
+                bench.settle(REST);
+                bench.go_to(200);
+                bench.settle(REST);
+                bench.reload(numbered(LINES));
+                if second {
+                    bench.frame();
+                    bench.reload(numbered(LINES));
+                }
+                if editing {
+                    bench.leave();
+                }
+                if !second {
+                    bench.frame();
+                }
+                bench.zoom(1.25);
+                let kept = bench.view.kept_view;
+                assert!(
+                    matches!(kept, Some(Kept::Top(_))),
+                    "editing {editing}, second {second}: the top place, {kept:?}"
+                );
+                bench.settle(REST);
+                (bench.view.scroll_y, bench.top_row())
+            };
+            let (read, row) = ends(false);
+            assert!(row > 100, "second {second}: down the file, at {row}");
+            assert_eq!(ends(true), (read, row), "second {second}");
+        }
     }
 
     #[test]
@@ -5941,6 +6160,46 @@ mod tests {
         assert_eq!(whole.2, None);
     }
 
+    /// A case the fuzzer found with its act of the editor (Task 522),
+    /// an older fault. While reading a file still measured: a go to
+    /// line, then the wheel up onto lines the measure has passed,
+    /// which the layout no longer holds, then `Ctrl+E`. No row answers
+    /// for the view, and the caret goes to the start of the file.
+    #[test]
+    fn the_editor_opened_on_rows_the_layout_does_not_hold_is_a_limit_of_the_fuzzer() {
+        let acts = [Act::GoTo(77), Act::Frames(3), Act::Wheel(-4), Act::Edit];
+        let ended = check(&acts, false, 31).expect("the rules hold");
+        assert_eq!(
+            ended.2,
+            Some("editor opened on rows the layout does not hold")
+        );
+        // In the file measured whole the layout holds the view, and
+        // the caret is in it.
+        let whole = check(&acts, false, usize::MAX).expect("the rules hold");
+        assert_eq!(whole.2, None);
+    }
+
+    /// The editor left while a caret's height waits, by the fuzzer's
+    /// own acts: the line the caret was on is in the view at rest, and
+    /// no known fault is met.
+    #[test]
+    fn the_editor_left_after_a_step_holds_the_rules_of_the_fuzzer() {
+        let acts = [Act::GoTo(120), Act::Frames(5), Act::Zoom(true), Act::Edit];
+        let mut bench = Bench::new(numbered(LINES), true, 31);
+        bench.frame();
+        for act in &acts[..3] {
+            bench.act(*act);
+            bench.frame();
+        }
+        let kept = bench.view.kept_view;
+        assert!(
+            matches!(kept, Some(Kept::Caret(_))),
+            "the caret's height waits when the editor is left, {kept:?}"
+        );
+        let ended = check(&acts, true, 31).expect("the rules hold");
+        assert_eq!(ended.2, None, "no known fault is met");
+    }
+
     /// A case the fuzzer found (Task 497): `Ctrl+End` in a file still
     /// measured, a zoom step, a click low in a wrapped line of the
     /// picture of the wait, then a reload. The reload starts a new
@@ -6035,6 +6294,8 @@ mod tests {
         Back,
         /// The file is read again from disk, its text the same.
         Reload,
+        /// `Ctrl+E`: the editor is left, or opened.
+        Edit,
     }
 
     impl Act {
@@ -6137,6 +6398,14 @@ mod tests {
                     self.reload(self.text.clone());
                     false
                 }
+                Act::Edit if self.editing => {
+                    self.leave();
+                    false
+                }
+                Act::Edit => {
+                    self.enter();
+                    false
+                }
             }
         }
 
@@ -6195,8 +6464,35 @@ mod tests {
                 Act::Reload if self.asked != self.cfg.measures => {
                     Some("reload under a step of the spacing that waits")
                 }
+                // The editor opened while the layout does not hold the
+                // rows of the view, as after the wheel onto lines the
+                // measure has passed. No row answers for the view, the
+                // caret goes to the start of the block that fills it
+                // (`caret::landing`), the start of the file, and the
+                // view stays where it is.
+                Act::Edit if !self.editing && self.opens_out_of_view() => {
+                    Some("editor opened on rows the layout does not hold")
+                }
                 _ => None,
             }
+        }
+
+        /// Whether the editor, opened now, would put its caret out of
+        /// the view: nothing waits that names its place, and the row
+        /// of the offset `caret::landing` answers is not in the view.
+        fn opens_out_of_view(&mut self) -> bool {
+            let view = &self.view;
+            let named = waiting_place(view.pending_row, view.pending_offset, None).is_some()
+                || view.end_waits();
+            let Some(lay) = self.lay.as_ref().filter(|_| !named) else {
+                return false;
+            };
+            let (scroll, view_h) = (view.scroll_y, self.view_h);
+            let offset = caret::landing(lay, &self.doc, None, self.remembered, scroll, view_h);
+            let found = Caret::at(offset).geometry(lay, &self.doc, &mut self.fonts);
+            !found.is_some_and(|b| {
+                b.y + DocY::from(b.h) > scroll && b.y < scroll + DocY::from(view_h)
+            })
         }
 
         /// Whether an edge of the view cuts the caret's row: part of
@@ -6248,6 +6544,30 @@ mod tests {
             Err(format!(
                 "the caret's row {:?} is not in the view at {scroll}",
                 found.map(|b| (b.y, b.h))
+            ))
+        }
+
+        /// Whether the line of `offset` is in the view, at least in
+        /// part: its first row, which a seat shows, or the row of the
+        /// offset.
+        fn line_shown(&mut self, offset: usize) -> Result<(), String> {
+            let (view_h, scroll) = (DocY::from(self.view_h), self.view.scroll_y);
+            let at = offset.min(self.text.len());
+            let start = self.text[..at].rfind('\n').map_or(0, |found| found + 1);
+            let lay = self.lay.as_ref().expect("a layout");
+            let rows: Vec<(DocY, f32)> = [start, at]
+                .into_iter()
+                .filter_map(|place| Caret::at(place).geometry(lay, &self.doc, &mut self.fonts))
+                .map(|b| (b.y, b.h))
+                .collect();
+            let shown = rows
+                .iter()
+                .any(|&(y, h)| y + DocY::from(h) > scroll && y < scroll + view_h);
+            if shown {
+                return Ok(());
+            }
+            Err(format!(
+                "the line the caret was on, rows {rows:?}, is not in the view at {scroll}"
             ))
         }
 
@@ -6327,6 +6647,7 @@ mod tests {
             2 => (0u8..=100).prop_map(Act::Thumb),
             2 => Just(Act::Back),
             1 => Just(Act::Reload),
+            2 => Just(Act::Edit),
         ];
         prop::collection::vec(act, 1..14)
     }
@@ -6358,13 +6679,25 @@ mod tests {
         // the hand has not moved the view since: the caret's row is
         // owed to the view.
         let mut caret_shown = None;
+        // The editor was left while the caret's row was owed to the
+        // view, and nothing has moved the view since: the line the
+        // caret was on is owed to it, at this offset.
+        let mut line_shown = None;
         for (index, &act) in acts.iter().enumerate() {
             gap = gap.or(bench.gap(act));
+            let (was_editing, left_at) = (bench.editing, bench.caret.map(|caret| caret.offset));
             let put = bench.act(act);
             bench.frame();
             bench
                 .bounds()
                 .map_err(|what| format!("after act {index}, {act:?}: {what}"))?;
+            match act {
+                Act::Edit if !bench.editing => line_shown = caret_shown.take().and(left_at),
+                // While reading, a reload keeps the view, and a letter
+                // or a click does nothing.
+                Act::Frames(_) | Act::Reload | Act::Letter | Act::Click(..) => {}
+                _ => line_shown = None,
+            }
             match act {
                 Act::Frames(_) | Act::Zoom(_) | Act::Spacing(_) | Act::Width(_) => {}
                 // A step back brings the view that was left, with the
@@ -6372,12 +6705,15 @@ mod tests {
                 Act::Wheel(_) | Act::Thumb(_) | Act::Back => caret_shown = None,
                 // A click moves no view: a row the edge cuts stays cut.
                 Act::Click(..) if put => caret_shown = Some(false),
+                // The editor opens with its caret in the view, on a
+                // row that an edge can cut.
+                Act::Edit if bench.editing => caret_shown = Some(false),
                 _ if put => caret_shown = Some(true),
                 _ => {}
             }
             match act {
                 Act::Frames(_) => {}
-                _ if act.is_hand(editing) => hand = Some(bench.view.scroll_y),
+                _ if act.is_hand(was_editing) => hand = Some(bench.view.scroll_y),
                 _ => hand = None,
             }
             match act {
@@ -6429,6 +6765,11 @@ mod tests {
         if let (Some(whole), None) = (caret_shown, gap) {
             bench
                 .caret_row_shown(whole)
+                .map_err(|what| format!("at rest {what}"))?;
+        }
+        if let (Some(offset), None) = (line_shown, gap) {
+            bench
+                .line_shown(offset)
                 .map_err(|what| format!("at rest {what}"))?;
         }
         if centered && gap.is_none() {
@@ -7179,9 +7520,15 @@ mod tests {
             // when it names its place, whatever came before it: the
             // wheel, the thumb or a step back, which depend on the
             // view they found.
+            // A sequence that opens or leaves the editor is not
+            // compared: in the editor the view follows the caret from
+            // where it was, and the editor opens with its caret where
+            // the view is.
             let known = matches!(ended, Ok((_, _, Some(_))));
             let last = acts.iter().rev().find(|act| !matches!(act, Act::Frames(_)));
-            let decides = !editing && matches!(last, Some(Act::GoTo(_) | Act::End | Act::Home));
+            let crosses = acts.contains(&Act::Edit);
+            let decides =
+                !editing && !crosses && matches!(last, Some(Act::GoTo(_) | Act::End | Act::Home));
             if !known && (decides || acts.iter().all(|act| act.names_its_place())) {
                 let whole = check_in(&acts, editing, usize::MAX, typewriter);
                 prop_assert_eq!(
