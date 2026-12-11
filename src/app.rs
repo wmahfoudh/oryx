@@ -12576,22 +12576,26 @@ mod tests {
             h: row_h,
         };
         assert_eq!(
-            Kept::Edit(2000.0, None).edit_holds(row(2300.0), view_h),
+            Kept::Edit(2000.0, None).brings_row(row(2300.0), view_h),
             Some(true)
         );
         assert_eq!(
-            Kept::Edit(2000.0, None).edit_holds(row(40.0), view_h),
+            Kept::Edit(2000.0, None).brings_row(row(40.0), view_h),
             Some(false),
             "the caret ended far from the edit"
         );
         assert_eq!(
-            Kept::Edit(2000.0, None).edit_holds(row(2590.0), view_h),
+            Kept::Edit(2000.0, None).brings_row(row(2590.0), view_h),
             Some(false),
             "a row the bottom edge cuts"
         );
-        assert_eq!(Kept::Caret(300.0).edit_holds(row(2300.0), view_h), None);
         assert_eq!(
-            Kept::Distance(2000.0, None).edit_holds(row(2300.0), view_h),
+            Kept::Caret(300.0).brings_row(row(40.0), view_h),
+            Some(true),
+            "a kept caret lands by the caret's own row, wherever it is"
+        );
+        assert_eq!(
+            Kept::Distance(2000.0, None).brings_row(row(2300.0), view_h),
             None
         );
         assert!(Kept::Edit(2000.0, None).shows_caret() && Kept::Caret(300.0).shows_caret());

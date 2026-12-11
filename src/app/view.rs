@@ -711,12 +711,16 @@ impl Kept {
         (!away && scroll_y > 0.0).then(|| Kept::Edit(scroll_y, Some(place(below))))
     }
 
-    /// For the view an edit kept, whether the row `b` of the caret
-    /// stands whole in it. None for any other kept view.
-    pub(super) fn edit_holds(self, b: CaretBox, view_h: f32) -> Option<bool> {
+    /// Whether the kept view, once it is back, brings the row `b` of
+    /// the caret into the view. A caret's height does, whatever the
+    /// row: it lands by the caret's own row. The view of an edit does
+    /// when the row stands whole in it. None for a top and for a
+    /// distance, which are not the caret's view.
+    pub(super) fn brings_row(self, b: CaretBox, view_h: f32) -> Option<bool> {
         match self {
+            Kept::Caret(_) => Some(true),
             Kept::Edit(scroll_y, _) => Some(caret_line_in_view(b.y, b.h, scroll_y, view_h)),
-            _ => None,
+            Kept::Top(_) | Kept::Distance(..) => None,
         }
     }
 
@@ -1277,6 +1281,9 @@ impl View {
     /// its line is seated like a jump, and the frame that lays its rows
     /// out finishes on the caret's own row (`caret_snap`). A snap that
     /// an edit still owes the frame stays owed (`snap_still_owed`).
+    /// While a caret's row kept at its height waits (`Kept::Caret`),
+    /// that landing is the caret's: the view stays owed until it has
+    /// landed.
     ///
     /// In typewriter mode a key puts the caret's row at the middle of
     /// the view, and seats a far line there (`Page::centers`). A caret
@@ -1305,6 +1312,13 @@ impl View {
         };
         let found = caret.geometry(lay, page.doc, page.fonts);
         let settled = match caret_row(found, lay.height, page.pending()) {
+            // The kept caret brings the caret's row back at its
+            // height, and that is the caret's landing: no view is
+            // taken and no seat is made ahead of it, whether the
+            // layout holds the row or the table guesses it. The view
+            // stays owed, and the frame pays it once the kept row has
+            // landed (`settle_caret`).
+            CaretRow::Placed(_) | CaretRow::Guess if self.keeps_caret_row() => false,
             CaretRow::Placed(b) => {
                 let target = if centers {
                     caret::centered(view_h, b)
@@ -1316,9 +1330,6 @@ impl View {
                 }
                 !centers || middle_reached(page, target)
             }
-            // The kept view brings the caret back where it stood: no
-            // seat is made beside it.
-            CaretRow::Guess if self.keeps_caret_row() => false,
             // The seat of the caret's line is the request that waits:
             // a row kept at its height was the place the caret left.
             CaretRow::Guess | CaretRow::Unknown => {
@@ -1386,8 +1397,9 @@ impl View {
 
     /// The frame's part of bringing the view to the caret (`caret_snap`):
     /// the exact row once the layout holds it, and until then the seat
-    /// of its line, made once (`caret_due`). True once the view is
-    /// settled, the reader moved it, or nothing more can come. In
+    /// of its line, made once (`caret_due`). A kept view that shows
+    /// the caret comes back first (`Kept::brings_row`). True once the
+    /// view is settled, the reader moved it, or nothing more can come. In
     /// typewriter mode the row comes to the middle of the view, unless
     /// the search bar is open: the keys are then the bar's, the edit
     /// is a replace, and the search has shown the next match. The
@@ -1398,20 +1410,24 @@ impl View {
         let (Some(caret), Some(lay)) = (page.caret, page.lay) else {
             return page.caret.is_none();
         };
-        // `land` ran earlier in the frame, and a settled
-        // layout leaves it no kept view. One left here would hold the
-        // snap back with no pass to bring it.
+        // `land` ran earlier in the frame, and a settled layout leaves
+        // it no kept view. One that shows the caret, left here, would
+        // hold the snap back with no pass to bring it.
         debug_assert!(
-            page.pending() || !matches!(self.kept_view, Some(Kept::Edit(..))),
-            "a view kept at an edit outlived its pass"
+            page.pending() || !self.keeps_caret_row(),
+            "a kept view that shows the caret outlived its pass"
         );
         let found = caret.geometry(lay, page.doc, page.fonts);
         let height = lay.height;
         let found = match caret_row(found, height, page.pending()) {
-            CaretRow::Placed(b) => match self.kept_view.and_then(|kept| kept.edit_holds(b, view_h))
+            CaretRow::Placed(b) => match self.kept_view.and_then(|kept| kept.brings_row(b, view_h))
             {
-                // The view the edit kept shows the caret's row: it
-                // comes back first, and the snap finds the row in it.
+                // The kept view shows the caret's row, at its kept
+                // height or in the view of the edit: it comes back
+                // first, and the snap finds the row in it. Paid before
+                // a kept caret has landed, the snap is spent on a view
+                // the landing replaces: in typewriter mode the row
+                // would rest at its kept height, off the middle.
                 Some(true) => return false,
                 // The caret ended elsewhere than the edit, as after
                 // Replace All: the kept view would take the view from
@@ -7095,13 +7111,15 @@ mod tests {
                             if order != Order::SameFrame || pace == usize::MAX {
                                 bench.frame();
                             }
-                            let waits = matches!(bench.view.kept_view, Some(Kept::Edit(..)));
-                            if pace != usize::MAX && waits {
-                                waited += 1;
-                            }
                             if order == Order::LeaveThenStep {
                                 bench.leave();
                                 bench.frame();
+                            }
+                            // Read at the step: a frame before it can
+                            // land what waited.
+                            let waits = matches!(bench.view.kept_view, Some(Kept::Edit(..)));
+                            if pace != usize::MAX && waits {
+                                waited += 1;
                             }
                             bench.act(step);
                             bench.frame();
@@ -7120,7 +7138,218 @@ mod tests {
                 }
             }
         }
-        assert_eq!(waited, 126, "the view of the edit waits at each step");
+        // Of the 126 runs, four find the view of the edit landed: at
+        // line 34, 31 lines a frame, the frame after the editor is left
+        // lands it before the step.
+        assert_eq!(
+            waited, 122,
+            "the runs where the view of the edit waits at the step"
+        );
+    }
+
+    /// A caret's row kept at its height is the caret's landing, and
+    /// the view owed to the caret is paid once it has landed
+    /// (Task 525). In the editor of a file still measured, a click two
+    /// rows above or under the middle, then a letter and a step, a zoom
+    /// step or a new width: the step while the view of the letter
+    /// waits, the letter while the row the step kept waits, and the
+    /// first with a reload after it. Each leaves a kept caret beside
+    /// the view owed. Where the pass stops under the caret's row and
+    /// short of the landing, the layout holds the row. Paid then, the
+    /// snap put the row at the middle in typewriter mode, the landing
+    /// took it back to the height of the click, and it rested there
+    /// until the next key: 17 px under the top for a middle at 79.
+    /// At rest the row is at the middle in typewriter mode, and with
+    /// the mode off the view is where it is in the file measured
+    /// whole.
+    #[test]
+    fn the_view_owed_to_the_caret_is_paid_once_a_kept_caret_has_landed() {
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        enum Route {
+            LetterThenStep,
+            StepThenLetter,
+            ThenReload,
+        }
+        let routes = [
+            Route::LetterThenStep,
+            Route::StepThenLetter,
+            Route::ThenReload,
+        ];
+        // The runs where a frame found the caret's row in the layout
+        // while the kept caret still waited, and the cases left out
+        // for a caret on a line that wraps (`Bench::gap`).
+        let (mut held, mut wrapped) = (0, 0);
+        for route in routes {
+            for mode in [false, true] {
+                for line in [10, 14] {
+                    for step in [Act::Width(true), Act::Zoom(true)] {
+                        for y in [20.0, 150.0] {
+                            let said = format!(
+                                "{route:?}, typewriter {mode}, line {line}, {step:?}, a click at {y}"
+                            );
+                            let mut ends = |pace: usize| {
+                                // The rows of the cases are in the first twenty lines:
+                                // a short file is enough.
+                                let mut bench = Bench::new(numbered(120), true, usize::MAX);
+                                bench.typewriter = mode;
+                                bench.settle(REST);
+                                bench.go_to(line);
+                                bench.settle(REST);
+                                assert!(bench.click(60.0, y), "{said}: the click places the caret");
+                                bench.settle(REST);
+                                if bench.caret_line_wraps() {
+                                    return None;
+                                }
+                                // The file is measured whole so far: the
+                                // pace is the one of the passes the
+                                // letter and the step start.
+                                bench.pace = pace;
+                                if route == Route::StepThenLetter {
+                                    bench.act(step);
+                                    bench.frame();
+                                    assert!(bench.letter(), "{said}: the letter is typed");
+                                } else {
+                                    assert!(bench.letter(), "{said}: the letter is typed");
+                                    bench.frame();
+                                    bench.act(step);
+                                }
+                                if route == Route::ThenReload {
+                                    bench.frame();
+                                    let text = bench.text.clone();
+                                    bench.reload(text);
+                                }
+                                let mut met = false;
+                                loop {
+                                    let owed = bench.view.caret_snap;
+                                    bench.frame();
+                                    let waits =
+                                        matches!(bench.view.kept_view, Some(Kept::Caret(_)));
+                                    assert!(
+                                        !waits || !owed || bench.view.caret_snap,
+                                        "{said}, pace {pace}: the view owed to the caret is paid \
+                                         while the kept caret waits"
+                                    );
+                                    met |=
+                                        waits && bench.view.caret_snap && bench.caret_row_placed();
+                                    if bench.lay.is_some()
+                                        && bench.laid_width == bench.width
+                                        && !bench.pass_active()
+                                    {
+                                        break;
+                                    }
+                                }
+                                bench.settle(REST);
+                                assert!(
+                                    !bench.view.waits() && !bench.view.caret_snap,
+                                    "{said}, pace {pace}: nothing waits"
+                                );
+                                held += usize::from(met);
+                                Some((bench.view.scroll_y, bench.caret_below()))
+                            };
+                            let Some((whole, _)) = ends(usize::MAX) else {
+                                wrapped += 1;
+                                continue;
+                            };
+                            for pace in [3, 9] {
+                                let (scroll, (below, middle)) =
+                                    ends(pace).expect("the same caret at each pace");
+                                if mode {
+                                    assert_eq!(
+                                        below, middle,
+                                        "{said}, pace {pace}: the row at rest"
+                                    );
+                                } else {
+                                    assert_eq!(
+                                        scroll, whole,
+                                        "{said}, pace {pace}: the view at rest"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            wrapped, 12,
+            "the cases left out, a click on a line that wraps"
+        );
+        assert_eq!(
+            held, 36,
+            "the runs that meet a kept caret beside a row the layout holds"
+        );
+    }
+
+    /// A caret key beside a kept caret waits for its landing too
+    /// (Task 525). A click two rows above the middle, a zoom step or a
+    /// new width, then Down in the first frames where the layout holds
+    /// the caret's row and the kept row has not landed. Taken at once,
+    /// the view put the row at the middle in typewriter mode and owed
+    /// nothing more, and the landing took the row back to the height
+    /// of the click. At rest the row is at the middle in typewriter
+    /// mode. With the mode off it is at its kept height: the kept
+    /// caret lands the row the caret is on.
+    #[test]
+    fn a_caret_key_beside_a_kept_caret_waits_for_its_landing() {
+        let waits = |bench: &Bench| matches!(bench.view.kept_view, Some(Kept::Caret(_)));
+        // The runs where the key finds the kept caret still waiting
+        // and the layout holding the caret's new row.
+        let mut beside = 0;
+        for mode in [false, true] {
+            for line in [11, 12, 17, 18, 26, 27] {
+                for step in [Act::Width(true), Act::Zoom(true)] {
+                    for pace in [3, 9] {
+                        for more in [0, 1] {
+                            let said = format!(
+                                "typewriter {mode}, line {line}, {step:?}, pace {pace}, {more} more"
+                            );
+                            // The rows of the cases are in the first thirty lines:
+                            // a short file is enough.
+                            let mut bench = Bench::new(numbered(120), true, usize::MAX);
+                            bench.typewriter = mode;
+                            bench.settle(REST);
+                            bench.go_to(line);
+                            bench.settle(REST);
+                            assert!(
+                                bench.click(60.0, 20.0),
+                                "{said}: the click places the caret"
+                            );
+                            bench.settle(REST);
+                            assert!(!bench.caret_line_wraps(), "{said}: a line of one row");
+                            let (clicked, _) = bench.caret_below();
+                            bench.pace = pace;
+                            bench.act(step);
+                            bench.frame();
+                            while waits(&bench) && !bench.caret_row_placed() {
+                                bench.frame();
+                            }
+                            if more == 1 && waits(&bench) {
+                                bench.frame();
+                            }
+                            let waited = waits(&bench);
+                            assert!(bench.key(Motion::Down), "{said}: the key moves the caret");
+                            let met = waited && waits(&bench) && bench.caret_row_placed();
+                            assert!(
+                                !met || bench.view.caret_snap,
+                                "{said}: the view is owed until the kept caret has landed"
+                            );
+                            beside += usize::from(met);
+                            bench.settle(REST);
+                            let (below, middle) = bench.caret_below();
+                            if mode {
+                                assert_eq!(below, middle, "{said}: the row at rest");
+                            } else if met {
+                                assert_eq!(below, clicked, "{said}: the row at its kept height");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            beside, 40,
+            "the runs that meet a kept caret beside a row the layout holds"
+        );
     }
 
     /// The two cases the deep runs of `fuzz_view_wait` stopped on in
@@ -7299,6 +7528,22 @@ mod tests {
                 .and_then(|caret| caret.geometry(lay, &self.doc, &mut self.fonts))
                 .expect("the layout holds the caret's row");
             (b.y - self.view.scroll_y, caret::middle(self.view_h, b.h))
+        }
+
+        /// Whether the layout holds the caret's row
+        /// (`CaretRow::Placed`).
+        fn caret_row_placed(&mut self) -> bool {
+            let pending = self.pass_active();
+            let Some(lay) = self.lay.as_ref() else {
+                return false;
+            };
+            let found = self
+                .caret
+                .and_then(|caret| caret.geometry(lay, &self.doc, &mut self.fonts));
+            matches!(
+                super::caret_row(found, lay.height, pending),
+                super::CaretRow::Placed(_)
+            )
         }
 
         /// The last scroll of the page with no empty space under it.
