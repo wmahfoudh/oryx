@@ -2154,16 +2154,16 @@ impl View {
             };
             let settled = !page.pending();
             match target {
-                Some(y) if scroll::reached(y, height, vh) => {
-                    self.kept_view = None;
-                    self.scroll_y = scroll::clamp(y, height, vh);
-                }
-                // The pass ended short of a kept place, as after a zoom
-                // out near the end of the file, or a reload of a file
-                // that is shorter now: the view shows the end, as it
-                // does in a file measured in one frame, where the clamp
-                // of the frame answers.
-                Some(y) if settled && !matches!(kept, Kept::Edit(..)) => {
+                // The pass has reached the kept view, or has ended
+                // short of it: after a zoom out near the end of the
+                // file, a reload of a file that is shorter now, an
+                // edit that made the text shorter, or an edit whose
+                // view showed the empty space under the end
+                // (`Page::tail`), gone since with the editor or the
+                // mode. The view then shows the end, as it does in a
+                // file measured in one frame, where the clamp of the
+                // frame answers.
+                Some(y) if settled || scroll::reached(y, height, vh) => {
                     self.kept_view = None;
                     self.scroll_y = scroll::clamp(y, height, vh);
                 }
@@ -2994,6 +2994,23 @@ mod tests {
             self.caret = Some(Caret::at(at + ch.len_utf8()));
             self.view.owe_caret();
             true
+        }
+
+        /// The text of `range` removed, by the path of
+        /// `App::apply_edit` that drops the layout: the caret is seated
+        /// where the text was and owed its view.
+        fn cut(&mut self, range: std::ops::Range<usize>) {
+            let at = range.start;
+            let edit_view = {
+                let (view, page) = self.page();
+                view.edit_view(&page, at, "")
+            };
+            self.text.replace_range(range, "");
+            self.doc = edit::rendered_document(FileKind::Text, &self.text);
+            self.lay = None;
+            self.view.keep_edit_view(edit_view);
+            self.caret = Some(Caret::at(at));
+            self.view.owe_caret();
         }
 
         /// A click in the text, at `x` and `y` of the view:
@@ -7350,6 +7367,107 @@ mod tests {
             beside, 40,
             "the runs that meet a kept caret beside a row the layout holds"
         );
+    }
+
+    /// The case the deep run of `fuzz_view_wait` stopped on in Task 525,
+    /// in typewriter mode. `Ctrl+End` puts the last line at the middle,
+    /// with the empty space of the mode under it, and a letter keeps
+    /// that scroll as the view of its edit. The editor is left during
+    /// the measure: the space goes with the editor, and the pass ends
+    /// short of the kept scroll. Dropped then with no scroll, the view
+    /// rested where the new pass had clamped it, at 1307 px for a last
+    /// line at 18,854 (Task 526).
+    #[test]
+    fn the_editor_left_after_a_letter_on_the_last_line_shows_the_end() {
+        let acts = [
+            Act::Frames(4),
+            Act::Frames(5),
+            Act::End,
+            Act::Letter,
+            Act::Edit,
+        ];
+        check_in(&acts, true, 31, true).expect("the line the caret was on is in the view at rest");
+    }
+
+    /// A kept view that the measure ends short of shows the end of the
+    /// page, the view of an edit as the others (Task 526). The view of
+    /// an edit ends past the end when the edit made the text shorter,
+    /// and when it showed the empty space under the end in typewriter
+    /// mode and the editor is left, or the mode switched off, before
+    /// the measure ends. At rest the view is where it is in the file
+    /// measured whole, where the clamp of the frame answers.
+    #[test]
+    fn the_view_of_an_edit_that_the_measure_ends_short_of_shows_the_end() {
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        enum Edit {
+            LetterAtEnd,
+            Cut,
+        }
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        enum Then {
+            Nothing,
+            Leave,
+            ModeOff,
+        }
+        let cases = [
+            (Edit::LetterAtEnd, true, Then::Leave),
+            (Edit::LetterAtEnd, true, Then::ModeOff),
+            (Edit::Cut, false, Then::Nothing),
+            (Edit::Cut, false, Then::Leave),
+            (Edit::Cut, true, Then::Leave),
+        ];
+        for (edit, mode, then) in cases {
+            for frames in [0, 1] {
+                let said = format!("{edit:?}, typewriter {mode}, {then:?} after {frames} frames");
+                let ends = |pace: usize| {
+                    let mut bench = Bench::new(numbered(120), true, usize::MAX);
+                    bench.typewriter = mode;
+                    bench.settle(REST);
+                    match edit {
+                        Edit::LetterAtEnd => assert!(bench.key(Motion::DocEnd), "{said}"),
+                        Edit::Cut => bench.go_to(100),
+                    }
+                    bench.settle(REST);
+                    // The file is measured whole so far: the pace is
+                    // the one of the pass the edit starts.
+                    bench.pace = pace;
+                    match edit {
+                        Edit::LetterAtEnd => assert!(bench.letter(), "{said}: the letter is typed"),
+                        // The lines under the caret's leave, but for
+                        // the last one.
+                        Edit::Cut => {
+                            let lines = bench.line_start(101)..bench.line_start(120);
+                            bench.cut(lines);
+                        }
+                    }
+                    for _ in 0..frames {
+                        bench.frame();
+                    }
+                    assert!(
+                        pace == usize::MAX || matches!(bench.view.kept_view, Some(Kept::Edit(..))),
+                        "{said}, pace {pace}: the view of the edit waits"
+                    );
+                    let left_at = bench.caret.map(|caret| caret.offset);
+                    match then {
+                        Then::Nothing => {}
+                        Then::Leave => bench.leave(),
+                        Then::ModeOff => bench.typewriter = false,
+                    }
+                    bench.settle(REST);
+                    assert!(!bench.view.waits(), "{said}, pace {pace}: nothing waits");
+                    if then == Then::Leave {
+                        bench
+                            .line_shown(left_at.expect("a caret"))
+                            .unwrap_or_else(|what| panic!("{said}, pace {pace}: {what}"));
+                    }
+                    bench.view.scroll_y
+                };
+                let whole = ends(usize::MAX);
+                for pace in [3, 9, 31] {
+                    assert_eq!(ends(pace), whole, "{said}, pace {pace}: the view at rest");
+                }
+            }
+        }
     }
 
     /// The two cases the deep runs of `fuzz_view_wait` stopped on in
