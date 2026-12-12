@@ -84,6 +84,7 @@
 - The text after a small picture in a line, such as an icon or a badge, now goes on after the picture, and the rest starts under it. Before, the whole text went to the next line when it was too long, and the picture stayed alone at the end of its line.
 - Two line breaks in a row now leave an empty line in a paragraph that has an inline formula. Before, the empty line could be missing.
 - A list written on several lines in the front matter is now shown with its items, and a nested key under its key. Before, a line with no colon was dropped.
+- Oryx now opens a file with characters that no installed font has in about a second, and shows each of them as a box. Before, it looked for each of them in each font of the computer: a file of rare Chinese characters took 14 s and 830 MB on a computer with 850 fonts.
 
 #### Line numbers
 
