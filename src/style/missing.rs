@@ -40,6 +40,12 @@ const PLAIN_FROM: u32 = 0x3_0000;
 const SPLIT_VOWELS: [u32; 5] = [0x17BE, 0x17BF, 0x17C0, 0x17C4, 0x17C5];
 const SPLIT_PART: u32 = 0x17C1;
 
+/// harfrust's Thai shaper asks a face with no Thai tables for one of
+/// these private-use characters in place of a mark that follows no
+/// consonant, the Windows ones first, then the Mac ones (`pua_shape` in
+/// `ot_shaper_thai.rs`, in 0.5.2).
+const THAI_PUA: [(u32, u32); 2] = [(0xF700, 0xF71A), (0xF884, 0xF89E)];
+
 /// harfrust's table for a Macintosh Roman subtable (`hb/charmap.rs` in
 /// 0.5.2): the character that each code from 0x80 up stands for.
 #[rustfmt::skip]
@@ -178,12 +184,13 @@ fn drawn_otherwise(c: char) -> bool {
 }
 
 /// For each character under `PLAIN_FROM`, whether it stays out of the
-/// face: the shaper draws it from other glyphs, or it is a part of a
-/// character some face holds. The shaper asks a face that lacks a
-/// character for its parts, so a face that held the parts would draw
-/// the character as two or three boxes, and end the search before the
-/// face that holds it whole: a Korean font that holds the syllables and
-/// not the jamo. A part of a character no face holds stays in.
+/// face: the shaper draws it from other glyphs, it is a part of a
+/// character some face holds, or the shaper asks for it in place of a
+/// Thai mark. Held by the face, such a character would end the search
+/// before a font that draws what the text holds: the shaper asks a face
+/// that lacks a character for its parts, so a face that held the jamo
+/// would draw a Korean syllable as two or three boxes, before the Korean
+/// font. A part of a character no face holds stays in.
 fn kept_out(held: &[bool]) -> Vec<bool> {
     let mut out = vec![false; PLAIN_FROM as usize];
     for cp in 0..PLAIN_FROM {
@@ -208,6 +215,11 @@ fn kept_out(held: &[bool]) -> Vec<bool> {
     }
     if SPLIT_VOWELS.iter().any(|&vowel| held[vowel as usize]) {
         out[SPLIT_PART as usize] = true;
+    }
+    // Held by no font, they would be held by the face, which would draw
+    // the mark as a box before the search reaches the Thai font.
+    for (first, last) in THAI_PUA {
+        out[first as usize..=last as usize].fill(true);
     }
     out
 }
@@ -714,6 +726,8 @@ mod tests {
             '\u{378}',
             '\u{1113}',
             '\u{1162}',
+            '\u{F6FF}',
+            '\u{F71B}',
             '\u{20000}',
             '\u{10FFFF}',
         ] {
@@ -726,6 +740,10 @@ mod tests {
         for c in ['\u{1100}', '\u{1161}', '\u{11A8}', '\u{17C1}', '\u{20122}'] {
             assert!(!contains(&out, c), "U+{:04X}", c as u32);
         }
+        // The private-use characters of harfrust's Thai tables.
+        for c in ['\u{F700}', '\u{F718}', '\u{F71A}', '\u{F884}', '\u{F89E}'] {
+            assert!(!contains(&out, c), "U+{:04X}", c as u32);
+        }
         assert!(!out
             .iter()
             .any(|r| (0xD800..=0xDFFF).contains(&r.0) || (0xD800..=0xDFFF).contains(&r.1)));
@@ -734,59 +752,83 @@ mod tests {
         }
     }
 
+    fn face_info(data: Vec<u8>, family: &str, post_script_name: &str) -> FaceInfo {
+        FaceInfo {
+            id: fontdb::ID::dummy(),
+            source: Source::Binary(Arc::new(data)),
+            index: 0,
+            families: vec![(family.to_string(), Language::English_UnitedStates)],
+            post_script_name: post_script_name.to_string(),
+            style: Style::Normal,
+            weight: Weight::NORMAL,
+            stretch: Stretch::Normal,
+            monospaced: false,
+        }
+    }
+
+    /// Shapes each text in a run of DejaVu Sans, in a database of DejaVu
+    /// Sans, a face outside the shaper's lists that holds `ranges`, and the
+    /// face of the missing characters built from both. Returns the outside
+    /// face's id and the glyphs of each text.
+    fn shaped_beside(
+        ranges: &[(u32, u32)],
+        texts: &[&str],
+    ) -> (fontdb::ID, Vec<Vec<(fontdb::ID, u16)>>) {
+        use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping};
+        let mut db = Database::new();
+        db.load_font_data(include_bytes!("../../assets/fonts/DejaVuSans.ttf").to_vec());
+        let outside = db.push_face_info(face_info(font(ranges), "Test Outside", "TestOutside"));
+        let missing = build(&db);
+        db.push_face_info(face_info(missing, MISSING_FAMILY, POST_SCRIPT_NAME));
+        let mut system = FontSystem::new_with_locale_and_db_and_fallback(
+            "en-US".to_string(),
+            db,
+            FallbackLists::new(),
+        );
+        let glyphs = texts
+            .iter()
+            .map(|text| {
+                let mut buffer = Buffer::new(&mut system, Metrics::new(16.0, 20.0));
+                buffer.set_size(&mut system, None, None);
+                let attrs = Attrs::new().family(Family::Name("DejaVu Sans"));
+                buffer.set_text(&mut system, text, &attrs, Shaping::Advanced, None);
+                buffer
+                    .layout_runs()
+                    .flat_map(|run| {
+                        run.glyphs
+                            .iter()
+                            .map(|g| (g.font_id, g.glyph_id))
+                            .collect::<Vec<_>>()
+                    })
+                    .collect()
+            })
+            .collect();
+        (outside, glyphs)
+    }
+
     /// A Korean font outside the shaper's lists that holds a syllable and
     /// not its jamo draws the syllable, written whole or as jamo. If the
     /// face of the missing characters held the jamo, the shaper would
     /// break the syllable into them and draw two boxes.
     #[test]
     fn a_syllable_is_drawn_by_the_face_that_holds_it_and_not_as_jamo() {
-        use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping};
-        let mut db = Database::new();
-        db.load_font_data(include_bytes!("../../assets/fonts/DejaVuSans.ttf").to_vec());
-        let syllable: Arc<dyn AsRef<[u8]> + Send + Sync> = Arc::new(font(&[(0xAC00, 0xAC00)]));
-        let korean = db.push_face_info(FaceInfo {
-            id: fontdb::ID::dummy(),
-            source: Source::Binary(syllable),
-            index: 0,
-            families: vec![("Test Korean".to_string(), Language::English_UnitedStates)],
-            post_script_name: "TestKorean".to_string(),
-            style: Style::Normal,
-            weight: Weight::NORMAL,
-            stretch: Stretch::Normal,
-            monospaced: false,
-        });
-        let missing: Arc<dyn AsRef<[u8]> + Send + Sync> = Arc::new(build(&db));
-        db.push_face_info(FaceInfo {
-            id: fontdb::ID::dummy(),
-            source: Source::Binary(missing),
-            index: 0,
-            families: vec![(MISSING_FAMILY.to_string(), Language::English_UnitedStates)],
-            post_script_name: POST_SCRIPT_NAME.to_string(),
-            style: Style::Normal,
-            weight: Weight::NORMAL,
-            stretch: Stretch::Normal,
-            monospaced: false,
-        });
-        let mut system = FontSystem::new_with_locale_and_db_and_fallback(
-            "en-US".to_string(),
-            db,
-            FallbackLists::new(),
-        );
-        for text in ["\u{AC00}", "\u{1100}\u{1161}"] {
-            let mut buffer = Buffer::new(&mut system, Metrics::new(16.0, 20.0));
-            buffer.set_size(&mut system, None, None);
-            let attrs = Attrs::new().family(Family::Name("DejaVu Sans"));
-            buffer.set_text(&mut system, text, &attrs, Shaping::Advanced, None);
-            let glyphs: Vec<(cosmic_text::fontdb::ID, u16)> = buffer
-                .layout_runs()
-                .flat_map(|run| {
-                    run.glyphs
-                        .iter()
-                        .map(|g| (g.font_id, g.glyph_id))
-                        .collect::<Vec<_>>()
-                })
-                .collect();
+        let texts = ["\u{AC00}", "\u{1100}\u{1161}"];
+        let (korean, glyphs) = shaped_beside(&[(0xAC00, 0xAC00)], &texts);
+        for (text, glyphs) in texts.iter().zip(glyphs) {
             assert_eq!(glyphs, vec![(korean, 1)], "{text:?}");
+        }
+    }
+
+    /// A Thai font outside the shaper's lists draws a below vowel written
+    /// alone. If the face of the missing characters held the private-use
+    /// characters of harfrust's Thai tables, the shaper would put one in
+    /// place of the vowel and draw it as a box.
+    #[test]
+    fn a_thai_vowel_alone_is_drawn_by_the_face_that_holds_it() {
+        let texts = ["\u{E38}", "\u{E39}"];
+        let (thai, glyphs) = shaped_beside(&[(0xE38, 0xE39)], &texts);
+        for (text, glyphs) in texts.iter().zip(glyphs) {
+            assert_eq!(glyphs, vec![(thai, 1)], "{text:?}");
         }
     }
 
