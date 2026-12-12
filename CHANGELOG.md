@@ -105,6 +105,7 @@
 #### Settings
 
 - When you step the interface scale or the zoom up and back down, the value now comes back exactly. Before, it ended a hair off, and a size could be one pixel smaller.
+- On a Mac, the list of fonts no longer shows the hidden fonts of the system, whose names start with a dot. Before, picking one, such as LastResort, could show each character as a placeholder.
 
 ## v1.4.0
 
