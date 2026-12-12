@@ -2044,7 +2044,9 @@ struct App {
     /// Focus mode: the reader's hand had the page last, the wheel, the
     /// scrollbar or a selection with the mouse, and the caret has not
     /// moved since. The page is then in full color (`focus::Frame`).
-    /// Written with the editor open alone, and cleared when it opens.
+    /// Set with the editor open alone (`focus_lift`). Cleared when the
+    /// caret moves (`focus_back`), when the editor opens and when the
+    /// mode comes on.
     focus_lifted: bool,
     /// The blink's current half and when it flips, driven by the timer;
     /// every caret action restarts the visible half.
@@ -2463,7 +2465,11 @@ impl App {
     }
 
     fn scroll_by(&mut self, delta: f32) {
-        self.focus_lift();
+        // A sideways step of the wheel or of a touchpad comes as a step
+        // of zero: the view does not move, and the band stays.
+        if delta != 0.0 {
+            self.focus_lift();
+        }
         let (view, page) = self.page();
         view.scroll_by(&page, delta);
         self.after_scroll();
@@ -3332,10 +3338,12 @@ impl App {
     fn show_caret(&mut self, by: By) {
         // A key moved the caret: focus mode shows its band there. The
         // mouse put it at the end of a selection: the page is in full
-        // color, as while the selection was made.
+        // color, as while the selection was made. A Shift+click on the
+        // caret's own place selects nothing, and lights the line as a
+        // click does.
         match by {
-            By::Key => self.focus_back(),
-            By::Mouse => self.focus_lift(),
+            By::Mouse if self.selection.is_some_and(|sel| !sel.is_empty()) => self.focus_lift(),
+            By::Key | By::Mouse => self.focus_back(),
         }
         let (view, mut page) = self.page();
         view.show_caret(&mut page, by);
@@ -7326,6 +7334,12 @@ impl App {
             Release::Click => {
                 self.sel_anchor = None;
                 self.selection = None;
+                // Focus mode: a drag that came back to its press and
+                // selected nothing is a click, which lights the line of
+                // the caret it placed.
+                if self.mode == edit::Mode::Edit {
+                    self.focus_back();
+                }
                 // While editing, a click already placed the caret; a link
                 // never follows. Nor does it under the picture of a
                 // place, for a press made before the picture showed.
@@ -10733,17 +10747,20 @@ impl App {
         // around the caret's row. The copy of the page below dims the
         // others. None in any other frame, whose copy is the one of a
         // window with the mode off.
-        let dims = focus::Frame {
+        let frame = focus::Frame {
             on: self.config.focus_mode,
             editing: self.mode == edit::Mode::Edit,
             lifted: self.focus_lifted,
             searching: self.search.is_some(),
             pictured,
         };
-        let selected = dims.dims().then(|| self.selection_source_range()).flatten();
+        let selected = frame
+            .dims()
+            .then(|| self.selection_source_range())
+            .flatten();
         // The caret's row is read once for such a frame: the band is
         // counted from it, and the caret's bar is drawn from it below.
-        let focus_caret = focus::caret_row(dims, self.caret, lay, &self.document, &mut self.fonts);
+        let focus_caret = focus::caret_row(frame, self.caret, lay, &self.document, &mut self.fonts);
         let lit = focus::lit_rows(
             self.config.focus_lines,
             focus_caret,
