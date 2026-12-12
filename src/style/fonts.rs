@@ -3,11 +3,14 @@
 //! DejaVu Sans, Courier Prime and the designated script faces (Amiri
 //! for Arabic, David Libre for Hebrew) ship inside the binary; system
 //! fonts are loaded only as glyph fallback and as choices in the
-//! settings dialog.
+//! settings dialog. A face built at start draws, as a box, each
+//! character that no face holds (`missing`).
 
 use std::collections::HashMap;
 
 use cosmic_text::{FontSystem, LayoutGlyph, SwashCache, Weight};
+
+use super::missing;
 
 pub const BODY_FAMILY: &str = "DejaVu Sans";
 pub const CODE_FAMILY: &str = "Courier Prime";
@@ -19,6 +22,8 @@ pub const MATH_FAMILY: &str = "STIX Two Math";
 /// itself and fallback would never fire; see `script_segments`.
 pub const ARABIC_FAMILY: &str = "Amiri";
 pub const HEBREW_FAMILY: &str = "David Libre";
+/// The face that draws, as a box, each character no other face holds.
+pub const MISSING_FAMILY: &str = "Oryx Missing";
 
 pub struct FontStore {
     pub font_system: FontSystem,
@@ -121,10 +126,8 @@ fn family_for(class: ScriptClass) -> Option<&'static str> {
 
 /// `text` as the shaper gets it: a control character (the C0 set but
 /// the tab, and DEL) becomes a space of the same byte length, so every
-/// offset still maps. No font has a glyph for one, and the shaper's
-/// search for it walks every font on the system, loading each: a log
-/// full of escape codes froze the window for seconds and a random
-/// file for longer. A line or paragraph separator (U+2028, U+2029)
+/// offset still maps. No font draws one: shaped as it is, it would
+/// show as a box. A line or paragraph separator (U+2028, U+2029)
 /// becomes an em space, three bytes like itself: the shaper splits a
 /// line at one into bidi paragraphs and asserts that they share a
 /// direction, which a pasted query mixing scripts fails. A C1 control
@@ -219,12 +222,19 @@ pub struct FontSeed {
 
 impl FontStore {
     pub fn new() -> FontStore {
-        let mut font_system = FontSystem::new();
+        let (locale, mut db) = FontSystem::new().into_locale_and_db();
         for bytes in EMBEDDED {
-            font_system.db_mut().load_font_data(bytes.to_vec());
+            db.load_font_data(bytes.to_vec());
         }
-        font_system.db_mut().load_font_data(MATH_FONT.to_vec());
-        let math_face = find_math_face(font_system.db());
+        db.load_font_data(MATH_FONT.to_vec());
+        let math_face = find_math_face(&db);
+        // Last, so that the faces above keep the ids they had.
+        missing::add_faces(&mut db);
+        let font_system = FontSystem::new_with_locale_and_db_and_fallback(
+            locale,
+            db,
+            missing::FallbackLists::new(),
+        );
         FontStore {
             font_system,
             swash: SwashCache::new(),
@@ -246,7 +256,11 @@ impl FontStore {
     pub fn pooled(seed: &FontSeed) -> FontStore {
         let math_face = find_math_face(&seed.db);
         FontStore {
-            font_system: FontSystem::new_with_locale_and_db(seed.locale.clone(), seed.db.clone()),
+            font_system: FontSystem::new_with_locale_and_db_and_fallback(
+                seed.locale.clone(),
+                seed.db.clone(),
+                missing::FallbackLists::new(),
+            ),
             swash: SwashCache::new(),
             math_face,
             family_weights: HashMap::new(),
@@ -293,7 +307,7 @@ impl FontStore {
             .db()
             .faces()
             .filter_map(|face| face.families.first().map(|(name, _)| name.clone()))
-            .filter(|name| !bundled.contains(name) && name != MATH_FAMILY)
+            .filter(|name| !bundled.contains(name) && name != MATH_FAMILY && name != MISSING_FAMILY)
             .collect();
         system.sort();
         system.dedup();
@@ -493,6 +507,98 @@ mod tests {
         let glyph = buffer.layout_runs().next().unwrap().glyphs[0].clone();
         let face = store.font_system.db().face(glyph.font_id).unwrap();
         face.families[0].0.clone()
+    }
+
+    /// Each glyph of `text` shaped as one line in `family` at `weight`:
+    /// its start, its face, its glyph, its place and its width.
+    fn glyphs_of(
+        store: &mut FontStore,
+        text: &str,
+        family: &str,
+        weight: Weight,
+    ) -> Vec<(usize, cosmic_text::fontdb::ID, u16, f32, f32)> {
+        use cosmic_text::{Attrs, Buffer, Family, Metrics, Shaping};
+        let mut buffer = Buffer::new(&mut store.font_system, Metrics::new(16.0, 20.0));
+        buffer.set_size(&mut store.font_system, None, None);
+        let attrs = Attrs::new().family(Family::Name(family)).weight(weight);
+        buffer.set_text(
+            &mut store.font_system,
+            text,
+            &attrs,
+            Shaping::Advanced,
+            None,
+        );
+        buffer
+            .layout_runs()
+            .flat_map(|run| {
+                run.glyphs
+                    .iter()
+                    .map(|g| (g.start, g.font_id, g.glyph_id, g.x, g.w))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    fn family_of(store: &FontStore, id: cosmic_text::fontdb::ID) -> String {
+        store.font_system.db().face(id).unwrap().families[0]
+            .0
+            .clone()
+    }
+
+    /// U+0378 is unassigned, so no font maps it. Before the face of the
+    /// missing characters, the shaper tried each face of the system for
+    /// it, then drew the run's own font's glyph 0.
+    #[test]
+    fn a_character_no_font_has_is_drawn_by_the_face_of_the_missing_characters() {
+        let mut store = FontStore::new();
+        for family in [BODY_FAMILY, CODE_FAMILY] {
+            for asked in [Weight::NORMAL, Weight::BOLD] {
+                let weight = store.weight_for(family, asked);
+                let glyphs = glyphs_of(&mut store, "a\u{378}b", family, weight);
+                let boxed = glyphs
+                    .iter()
+                    .find(|g| g.0 == 1)
+                    .expect("a glyph for U+0378");
+                assert_eq!(
+                    family_of(&store, boxed.1),
+                    MISSING_FAMILY,
+                    "{family} {weight:?}"
+                );
+                assert_eq!(boxed.2, 1, "the box, {family} {weight:?}");
+                assert_eq!(
+                    family_of(&store, glyphs[0].1),
+                    family,
+                    "the a, {family} {weight:?}"
+                );
+            }
+        }
+    }
+
+    /// A run asks a weight some face has, or the weight asked when its
+    /// family has no face. The face of the missing characters answers
+    /// each.
+    #[test]
+    fn the_box_answers_each_weight() {
+        let mut store = FontStore::new();
+        for weight in (1..=9).map(|step| Weight(step * 100)) {
+            let glyphs = glyphs_of(&mut store, "\u{378}", "No Such Family", weight);
+            assert_eq!(family_of(&store, glyphs[0].1), MISSING_FAMILY, "{weight:?}");
+        }
+    }
+
+    /// The workers measure a line and the window paints it: both shape a
+    /// box the same, whichever comes first.
+    #[test]
+    fn a_worker_shapes_a_box_as_the_window_does() {
+        let mut window = FontStore::new();
+        let mut worker = FontStore::pooled(&window.seed());
+        let text = "a\u{378}b \u{20000} \u{2605} \u{6F22} \u{1F600} \u{112B}\u{1161}\u{11AF}";
+        for family in [BODY_FAMILY, CODE_FAMILY] {
+            let first = glyphs_of(&mut worker, text, family, Weight::NORMAL);
+            let second = glyphs_of(&mut window, text, family, Weight::NORMAL);
+            assert_eq!(first, second, "{family}");
+        }
+        assert!(!window.families().contains(&MISSING_FAMILY.to_string()));
     }
 
     /// The shaper keeps a family only when a face has the exact weight

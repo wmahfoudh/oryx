@@ -51,6 +51,12 @@ unicode-bidi = "0.3.18"
 # click and the case key; already in the tree through resvg.
 unicode-properties = { version = "0.1.4", default-features = false, features = ["general-category"] }
 unicode-linebreak = "0.1"
+# The type of a script in the shaper's fallback lists; already in the
+# tree through cosmic-text.
+unicode-script = "0.5"
+# The canonical decompositions, which the face of the missing characters
+# leaves to the shaper.
+unicode-normalization = "0.1"
 ureq = { version = "3.2.1", default-features = false, features = ["native-tls", "gzip"] }
 winit = "0.30"
 zip = { version = "9", default-features = false, features = ["deflate"] }

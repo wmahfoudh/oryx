@@ -607,6 +607,25 @@ fn a_truetype_face_embeds_as_cidfonttype2_with_fontfile2() {
     }
 }
 
+/// A character no font holds (U+0378, unassigned) is drawn by the face
+/// of the missing characters, which the file embeds as its other faces.
+#[test]
+fn a_character_no_font_has_embeds_the_face_of_its_box() {
+    let doc = markdown::parse("Before \u{378} after.");
+    let pdf = Pdf::load_mem(&export_to_bytes(&doc, PageSize::A4)).unwrap();
+    let fonts = cid_fonts(&pdf);
+    assert_eq!(fonts.len(), 2, "the body's face and the box's: {fonts:?}");
+    for (subtype, file2, file3) in fonts {
+        assert_eq!(subtype, "CIDFontType2");
+        assert!(file2 && !file3, "TrueType data rides FontFile2");
+    }
+    let text = pdf.extract_text(&[1]).expect("text extracts");
+    assert!(
+        text.contains("Before") && text.contains("after."),
+        "got {text:?}"
+    );
+}
+
 /// A spec-conformant pairing for CFF faces: CIDFontType0 with FontFile3.
 /// The bundled defaults are TrueType, so the case only shows with an
 /// installed OpenType/CFF family; the test hunts for one and skips with
