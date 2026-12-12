@@ -633,7 +633,7 @@ pub fn draw(
         let after = shown_path.as_ref().map_or(0.0, |(_, _, width)| width + GAP);
         text(painter, x + after, size);
     }
-    if let Some(x) = places.focus {
+    if let Some(x) = places.focus.filter(|_| facts.focus) {
         icon(painter, Icon::Focus, x, quiet);
     }
     if let Some(x) = places.typewriter.filter(|_| facts.typewriter) {

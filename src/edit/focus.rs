@@ -66,9 +66,9 @@ pub struct Frame {
     pub on: bool,
     /// The editor is open.
     pub editing: bool,
-    /// The reader's hand had the page last: the wheel, a click or a
-    /// selection with the mouse, with no key that types or moves the
-    /// caret since.
+    /// The reader's hand had the page last: the wheel, the scrollbar
+    /// or a selection with the mouse, with no click and no key that
+    /// types or moves the caret since.
     pub lifted: bool,
     /// The search bar is open: the view follows its matches, and the
     /// caret stays where it was.
@@ -138,11 +138,17 @@ pub fn grown(band: Range<DocY>, ends: [End; 2]) -> Range<DocY> {
 /// rows, and the band is cut as they are. An edge where no row of text
 /// begins, a blank row or a row the layout does not hold, stays as
 /// counted: no ink is there.
+///
+/// The run is looked for through the layout's index of heights
+/// (`LayoutDoc::runs_in`), not by a walk of each run: a frame asks at
+/// each key. The index holds a run from its top, and the runs not yet
+/// in it are in the tail it answers, so the first run found is the
+/// first of the layout's order.
 pub fn on_rows(lit: Range<DocY>, lay: &LayoutDoc) -> Range<DocY> {
     let row = |edge: DocY| {
-        lay.runs
-            .iter()
-            .map(|run| run.y)
+        let (head, tail) = lay.runs_in(edge - 0.5, edge + 0.5);
+        head.chain(tail)
+            .map(|at| lay.runs[at].y)
             .find(|top| (top - edge).abs() < 0.5)
             .unwrap_or(edge)
     };
@@ -217,10 +223,9 @@ pub fn lit_rows(
 /// itself is itself. The top byte stays `0xFF`, as `paint::pixel`
 /// packs it: a compositor reads it as the pixel's opacity.
 ///
-/// A frame mixes nearly each pixel of the page, at each key. Where the
-/// build has SSE2, which each x86-64 processor has, the pixels go four
-/// at a time (`mix_fours`): the plain loop took 2.6 times the copy of
-/// a frame that dims nothing, and this one 1.6 times.
+/// A frame mixes nearly each pixel of the page, at each key, so the
+/// pixels go four at a time (`mix_fours`) where the build has SSE2,
+/// which each x86-64 processor has.
 fn mix_row(dst: &mut [u32], src: &[u32], paper: u32, keep: u32) {
     let keep = keep.min(256);
     let len = dst.len().min(src.len());
@@ -356,16 +361,22 @@ mod tests {
     /// The mix of a row of any length is the mix of each of its
     /// pixels, channel by channel: the form that goes four pixels at a
     /// time and the pixels left after the last four, for each share
-    /// kept and each page color, a top byte of any value in the row.
+    /// kept and each page color, a top byte of any value in the row,
+    /// and four extreme pixels at each end of the row. The row is
+    /// given a canvas two pixels longer, which stays as it was.
     #[test]
     fn the_mix_of_a_row_is_the_mix_of_each_pixel_at_each_length() {
-        let mut rows = 0;
+        const EXTREMES: [u32; 4] = [0xFFFF_FFFF, 0x0000_0000, 0xFF00_0000, 0x00FF_FFFF];
+        let (mut rows, mut extremes) = (0, 0);
         for len in 0usize..41 {
-            let src: Vec<u32> = (0..len as u32)
+            let mut src: Vec<u32> = (0..len as u32)
                 .map(|i| (i + 11).wrapping_mul(2_654_435_761) ^ (i << 27))
-                .chain([0xFFFF_FFFF, 0x0000_0000, 0xFF00_0000, 0x00FF_FFFF])
-                .take(len)
                 .collect();
+            for (i, extreme) in EXTREMES.into_iter().enumerate().take(len) {
+                src[i] = extreme;
+                src[len - 1 - i] = extreme;
+            }
+            extremes += src.iter().filter(|pixel| EXTREMES.contains(pixel)).count();
             for keep in [0u32, 1, 64, 90, 115, 128, 255, 256, 300] {
                 for paper in [
                     0xFF28_2A36u32,
@@ -375,7 +386,7 @@ mod tests {
                     0xFFFA_F0E6,
                 ] {
                     let mut got = vec![0x5555_5555u32; len + 2];
-                    mix_row(&mut got[..len], &src, paper, keep);
+                    mix_row(&mut got, &src, paper, keep);
                     let held = keep.min(256);
                     for (at, (&from, &to)) in src.iter().zip(&got).enumerate() {
                         let channel = |shift: u32| {
@@ -394,6 +405,7 @@ mod tests {
             }
         }
         assert_eq!(rows, 41 * 9 * 5);
+        assert!(extremes > 4 * 40, "{extremes} extreme pixels in the rows");
         // A row longer than its source is mixed as far as the source.
         let mut long = [7u32; 9];
         mix_row(&mut long, &[0xFF00_0000; 5], 0xFF00_0000, 90);
@@ -1150,7 +1162,7 @@ mod tests {
     }
 
     #[test]
-    fn a_selection_made_with_the_keys_is_in_the_lit_of() {
+    fn a_selection_made_with_the_keys_is_lit() {
         let (doc, lay, mut fonts) = sixty_lines();
         // The caret on line 30, the selection from line 22 to it.
         let (anchor, head) = (line_start(&doc, 22), line_start(&doc, 30) + 3);
@@ -1428,5 +1440,60 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// `on_rows` finds an edge's run through the layout's index of
+    /// heights: the run that a walk of each run finds, kept here as the
+    /// reference, for edges a hair above, on and under the top of each
+    /// run, on each look. A layout made whole has its runs in the tail
+    /// of the index, then in the index once it is brought up to date.
+    #[test]
+    fn an_edge_is_put_on_the_run_a_walk_of_each_run_finds() {
+        let walk = |edge: DocY, lay: &LayoutDoc| {
+            lay.runs
+                .iter()
+                .map(|run| run.y)
+                .find(|top| (top - edge).abs() < 0.5)
+                .unwrap_or(edge)
+        };
+        let mut edges = 0;
+        for (name, doc) in &files_of_lines() {
+            for (zoom, percent) in LOOKS {
+                let cfg = ViewConfig {
+                    zoom,
+                    measures: Measures::spaced(percent),
+                    ..ViewConfig::default()
+                };
+                let mut fonts = FontStore::new();
+                let mut media = MediaCache::offline(PathBuf::from("."));
+                let mut lay = layout(
+                    doc,
+                    &Theme::default_dark(),
+                    &mut fonts,
+                    &mut media,
+                    &cfg,
+                    420.0,
+                );
+                for indexed in [false, true] {
+                    if indexed {
+                        lay.index_more();
+                    }
+                    let tops: Vec<DocY> = lay.runs.iter().map(|run| run.y).collect();
+                    for top in tops {
+                        for edge in [top - 0.7, top - 0.3, top, top + 0.3, top + 0.7] {
+                            let lit = on_rows(edge..edge + 1.0, &lay);
+                            assert_eq!(
+                                (lit.start, lit.end),
+                                (walk(edge, &lay), walk(edge + 1.0, &lay)),
+                                "{name} at a zoom of {zoom} and {percent}%, an edge at {edge}, \
+                                 the index up to date: {indexed}"
+                            );
+                            edges += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(edges > 1000, "{edges} edges");
     }
 }
