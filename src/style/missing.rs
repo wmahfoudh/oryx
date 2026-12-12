@@ -29,9 +29,16 @@ const POST_SCRIPT_NAME: &str = "OryxMissing";
 
 const LAST: u32 = char::MAX as u32;
 
-/// From here on, no character is drawn from other glyphs (a test reads
-/// each one), so the set is the characters no face holds.
+/// From here on, no character is drawn from other glyphs and none is a
+/// part of another (two tests read each one), so the set is the
+/// characters no face holds.
 const PLAIN_FROM: u32 = 0x3_0000;
+
+/// harfrust draws these Khmer vowels as `SPLIT_PART` and the vowel
+/// itself, a split Unicode does not list as a decomposition
+/// (`ot_shaper_khmer.rs`, `decompose`, in 0.5.2).
+const SPLIT_VOWELS: [u32; 5] = [0x17BE, 0x17BF, 0x17C0, 0x17C4, 0x17C5];
+const SPLIT_PART: u32 = 0x17C1;
 
 /// harfrust's table for a Macintosh Roman subtable (`hb/charmap.rs` in
 /// 0.5.2): the character that each code from 0x80 up stands for.
@@ -170,18 +177,55 @@ fn drawn_otherwise(c: char) -> bool {
     !(parts == 1 && itself)
 }
 
-/// The ranges of the characters that no face holds and that the shaper
-/// draws from no other glyph.
+/// For each character under `PLAIN_FROM`, whether it stays out of the
+/// face: the shaper draws it from other glyphs, or it is a part of a
+/// character some face holds. The shaper asks a face that lacks a
+/// character for its parts, so a face that held the parts would draw
+/// the character as two or three boxes, and end the search before the
+/// face that holds it whole: a Korean font that holds the syllables and
+/// not the jamo. A part of a character no face holds stays in.
+fn kept_out(held: &[bool]) -> Vec<bool> {
+    let mut out = vec![false; PLAIN_FROM as usize];
+    for cp in 0..PLAIN_FROM {
+        let Some(c) = char::from_u32(cp) else {
+            continue;
+        };
+        if drawn_otherwise(c) {
+            out[cp as usize] = true;
+        }
+        if !held[cp as usize] {
+            continue;
+        }
+        // The parts between a character and its last parts are
+        // decompositions themselves, so these are the parts that remain.
+        unicode_normalization::char::decompose_canonical(c, |part| {
+            if part != c {
+                if let Some(slot) = out.get_mut(part as usize) {
+                    *slot = true;
+                }
+            }
+        });
+    }
+    if SPLIT_VOWELS.iter().any(|&vowel| held[vowel as usize]) {
+        out[SPLIT_PART as usize] = true;
+    }
+    out
+}
+
+/// The ranges of the characters that no face holds, that the shaper
+/// draws from no other glyph, and that are no part of a character some
+/// face holds.
 fn ranges(held: &[bool]) -> Vec<(u32, u32)> {
+    let kept_out = kept_out(held);
     let mut out: Vec<(u32, u32)> = Vec::new();
     for cp in 0..=LAST {
         if held[cp as usize] {
             continue;
         }
-        let Some(c) = char::from_u32(cp) else {
+        if char::from_u32(cp).is_none() {
             continue;
-        };
-        if cp < PLAIN_FROM && drawn_otherwise(c) {
+        }
+        if kept_out.get(cp as usize) == Some(&true) {
             continue;
         }
         match out.last_mut() {
@@ -629,25 +673,120 @@ mod tests {
         }
     }
 
+    /// `kept_out` reads the characters under U+30000: no part of a
+    /// decomposition is at or past it.
     #[test]
-    fn the_ranges_leave_out_what_a_face_holds_and_what_is_drawn_otherwise() {
+    fn no_part_of_a_decomposition_is_in_the_plain_range() {
+        for cp in 0..=LAST {
+            if let Some(c) = char::from_u32(cp) {
+                unicode_normalization::char::decompose_canonical(c, |part| {
+                    if part != c {
+                        assert!(
+                            (part as u32) < PLAIN_FROM,
+                            "U+{cp:04X} has U+{:04X}",
+                            part as u32
+                        );
+                    }
+                });
+            }
+        }
+        const { assert!(SPLIT_PART < PLAIN_FROM) };
+    }
+
+    #[test]
+    fn the_ranges_leave_out_what_a_face_holds_what_is_drawn_otherwise_and_the_parts() {
         let mut held = vec![false; LAST as usize + 1];
         for slot in &mut held[0x41..=0x5A] {
             *slot = true;
+        }
+        // A syllable, a split Khmer vowel and a compatibility ideograph
+        // that some face holds.
+        for cp in [0xAC01, 0x17BE, 0x2F803] {
+            held[cp] = true;
         }
         let out = ranges(&held);
         for c in ['A', 'Z', ' ', '(', '\u{e9}', '\u{AC00}'] {
             assert!(!contains(&out, c), "U+{:04X}", c as u32);
         }
-        for c in ['a', '[', '\u{378}', '\u{1161}', '\u{20000}', '\u{10FFFF}'] {
+        for c in [
+            'a',
+            '[',
+            '\u{378}',
+            '\u{1113}',
+            '\u{1162}',
+            '\u{20000}',
+            '\u{10FFFF}',
+        ] {
             let expected = c != '[';
             assert_eq!(contains(&out, c), expected, "U+{:04X}", c as u32);
+        }
+        // The parts of what the faces hold: the jamo of the syllable, the
+        // first part of the split vowel, the Han character of the
+        // compatibility ideograph.
+        for c in ['\u{1100}', '\u{1161}', '\u{11A8}', '\u{17C1}', '\u{20122}'] {
+            assert!(!contains(&out, c), "U+{:04X}", c as u32);
         }
         assert!(!out
             .iter()
             .any(|r| (0xD800..=0xDFFF).contains(&r.0) || (0xD800..=0xDFFF).contains(&r.1)));
         for pair in out.windows(2) {
             assert!(pair[0].1 + 1 < pair[1].0, "sorted, apart and merged");
+        }
+    }
+
+    /// A Korean font outside the shaper's lists that holds a syllable and
+    /// not its jamo draws the syllable, written whole or as jamo. If the
+    /// face of the missing characters held the jamo, the shaper would
+    /// break the syllable into them and draw two boxes.
+    #[test]
+    fn a_syllable_is_drawn_by_the_face_that_holds_it_and_not_as_jamo() {
+        use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping};
+        let mut db = Database::new();
+        db.load_font_data(include_bytes!("../../assets/fonts/DejaVuSans.ttf").to_vec());
+        let syllable: Arc<dyn AsRef<[u8]> + Send + Sync> = Arc::new(font(&[(0xAC00, 0xAC00)]));
+        let korean = db.push_face_info(FaceInfo {
+            id: fontdb::ID::dummy(),
+            source: Source::Binary(syllable),
+            index: 0,
+            families: vec![("Test Korean".to_string(), Language::English_UnitedStates)],
+            post_script_name: "TestKorean".to_string(),
+            style: Style::Normal,
+            weight: Weight::NORMAL,
+            stretch: Stretch::Normal,
+            monospaced: false,
+        });
+        let missing: Arc<dyn AsRef<[u8]> + Send + Sync> = Arc::new(build(&db));
+        db.push_face_info(FaceInfo {
+            id: fontdb::ID::dummy(),
+            source: Source::Binary(missing),
+            index: 0,
+            families: vec![(MISSING_FAMILY.to_string(), Language::English_UnitedStates)],
+            post_script_name: POST_SCRIPT_NAME.to_string(),
+            style: Style::Normal,
+            weight: Weight::NORMAL,
+            stretch: Stretch::Normal,
+            monospaced: false,
+        });
+        let mut system = FontSystem::new_with_locale_and_db_and_fallback(
+            "en-US".to_string(),
+            db,
+            FallbackLists::new(),
+        );
+        for text in ["\u{AC00}", "\u{1100}\u{1161}"] {
+            let mut buffer = Buffer::new(&mut system, Metrics::new(16.0, 20.0));
+            buffer.set_size(&mut system, None, None);
+            let attrs = Attrs::new().family(Family::Name("DejaVu Sans"));
+            buffer.set_text(&mut system, text, &attrs, Shaping::Advanced, None);
+            let glyphs: Vec<(cosmic_text::fontdb::ID, u16)> = buffer
+                .layout_runs()
+                .flat_map(|run| {
+                    run.glyphs
+                        .iter()
+                        .map(|g| (g.font_id, g.glyph_id))
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            assert_eq!(glyphs, vec![(korean, 1)], "{text:?}");
         }
     }
 
