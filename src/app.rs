@@ -2386,6 +2386,7 @@ impl App {
             modified,
             path: "",
             size: shown_size(self.disk_seen, self.file_deleted, self.on_note()),
+            focus: self.config.focus_mode,
             typewriter: self.config.typewriter_mode,
             direction,
             zoom: (percent != 100).then_some(percent),

@@ -23,7 +23,9 @@ pub enum Icon {
     Reading,
     Editing,
     Modified,
-    /// Typewriter mode is on: a round key with a T.
+    /// Focus mode is on: a figure sitting cross-legged.
+    Focus,
+    /// Typewriter mode is on: a typewriter.
     Typewriter,
     DirectionLtr,
     DirectionRtl,
@@ -32,13 +34,14 @@ pub enum Icon {
 }
 
 impl Icon {
-    pub const ALL: [Icon; 10] = [
+    pub const ALL: [Icon; 11] = [
         Icon::PaneSidebar,
         Icon::PaneDocument,
         Icon::PaneAlone,
         Icon::Reading,
         Icon::Editing,
         Icon::Modified,
+        Icon::Focus,
         Icon::Typewriter,
         Icon::DirectionLtr,
         Icon::DirectionRtl,
@@ -54,6 +57,7 @@ impl Icon {
             Icon::Reading => "reading",
             Icon::Editing => "editing",
             Icon::Modified => "modified",
+            Icon::Focus => "focus",
             Icon::Typewriter => "typewriter",
             Icon::DirectionLtr => "direction-ltr",
             Icon::DirectionRtl => "direction-rtl",
@@ -69,6 +73,7 @@ impl Icon {
             Icon::Reading => include_str!("../../assets/icons/reading.svg"),
             Icon::Editing => include_str!("../../assets/icons/editing.svg"),
             Icon::Modified => include_str!("../../assets/icons/modified.svg"),
+            Icon::Focus => include_str!("../../assets/icons/focus.svg"),
             Icon::Typewriter => include_str!("../../assets/icons/typewriter.svg"),
             Icon::DirectionLtr => include_str!("../../assets/icons/direction-ltr.svg"),
             Icon::DirectionRtl => include_str!("../../assets/icons/direction-rtl.svg"),

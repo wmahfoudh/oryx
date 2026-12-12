@@ -8,7 +8,8 @@
 //! zone that fills or empties moves no other. From the left: what has
 //! the keys, the mode, modified, the path with the file's size after
 //! it. From the right: the busy sign, the count, the caret, the zoom,
-//! the forced direction, typewriter mode. The path and the size take
+//! the forced direction, typewriter mode, focus mode. Focus mode's zone
+//! has its room while the mode is on alone. The path and the size take
 //! the room between the two groups.
 
 use std::collections::HashMap;
@@ -88,6 +89,7 @@ struct Shown {
     modified: bool,
     path: String,
     size: Option<u64>,
+    focus: bool,
     typewriter: bool,
     direction: Option<Forced>,
     zoom: Option<u32>,
@@ -109,6 +111,7 @@ impl Shown {
             modified: facts.modified,
             path: facts.path.to_string(),
             size: facts.size,
+            focus: facts.focus,
             typewriter: facts.typewriter,
             direction: facts.direction,
             zoom: facts.zoom,
@@ -129,6 +132,7 @@ impl Shown {
             && self.modified == facts.modified
             && self.path == facts.path
             && self.size == facts.size
+            && self.focus == facts.focus
             && self.typewriter == facts.typewriter
             && self.direction == facts.direction
             && self.zoom == facts.zoom
@@ -218,6 +222,8 @@ pub struct Facts<'a> {
     /// The file's size on the disk, in bytes. None for a file that has
     /// none to show.
     pub size: Option<u64>,
+    /// Focus mode is on.
+    pub focus: bool,
     /// Typewriter mode is on.
     pub typewriter: bool,
     pub direction: Option<Forced>,
@@ -233,14 +239,19 @@ pub struct Facts<'a> {
     pub busy: bool,
 }
 
-/// The room of each zone of text: the width of its widest usual text,
-/// or of its own text when that is wider. Zero for no zone.
+/// The room of each zone whose width is not fixed. A zone of text has
+/// the width of its widest usual text, or of its own text when that is
+/// wider. Zero for no zone.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rooms {
     pub size: f32,
     pub zoom: f32,
     pub caret: f32,
     pub count: f32,
+    /// An icon's side while focus mode is on. With the mode off the
+    /// zone takes no room, as the count's zone for a file with no
+    /// count.
+    pub focus: f32,
 }
 
 /// Where each zone starts. None for a zone the bar has no room for.
@@ -254,6 +265,7 @@ pub struct Places {
     /// The size's left when the bar shows no path. After a path, the
     /// size starts a gap after the path's text.
     pub size: Option<f32>,
+    pub focus: Option<f32>,
     pub typewriter: Option<f32>,
     pub direction: Option<f32>,
     pub zoom: Option<f32>,
@@ -273,15 +285,17 @@ pub struct Places {
 enum Leaves {
     Count,
     Zoom,
+    Focus,
     Typewriter,
     Direction,
     Caret,
     Modified,
 }
 
-const LEAVING: [Leaves; 6] = [
+const LEAVING: [Leaves; 7] = [
     Leaves::Count,
     Leaves::Zoom,
+    Leaves::Focus,
     Leaves::Typewriter,
     Leaves::Direction,
     Leaves::Caret,
@@ -305,6 +319,7 @@ pub fn places(left: f32, width: f32, rooms: Rooms) -> Places {
         let zoom = shown(Leaves::Zoom).then(|| seat(rooms.zoom));
         let direction = shown(Leaves::Direction).then(|| seat(ICON));
         let typewriter = shown(Leaves::Typewriter).then(|| seat(ICON));
+        let focus = (shown(Leaves::Focus) && rooms.focus > 0.0).then(|| seat(rooms.focus));
         let right = x;
         let active = left + PAD;
         let mode = active + ICON + GAP;
@@ -323,6 +338,7 @@ pub fn places(left: f32, width: f32, rooms: Rooms) -> Places {
             modified,
             path: (left >= PATH_MIN).then_some((end + GAP, left)),
             size: sized.then_some(end + GAP),
+            focus,
             typewriter,
             direction,
             zoom,
@@ -552,6 +568,7 @@ pub fn draw(
             Some(scope) => wide(facts.count, &usual_count(scope)),
             None => 0.0,
         },
+        focus: if facts.focus { ICON } else { 0.0 },
         // A size is shown for a file that has a path. A file with no
         // size to show leaves the whole room to its path.
         size: match size.as_deref() {
@@ -616,6 +633,9 @@ pub fn draw(
         let after = shown_path.as_ref().map_or(0.0, |(_, _, width)| width + GAP);
         text(painter, x + after, size);
     }
+    if let Some(x) = places.focus {
+        icon(painter, Icon::Focus, x, quiet);
+    }
     if let Some(x) = places.typewriter.filter(|_| facts.typewriter) {
         icon(painter, Icon::Typewriter, x, quiet);
     }
@@ -651,11 +671,13 @@ pub fn draw(
 mod tests {
     use super::*;
 
+    /// Focus mode on, so that each zone has its room.
     const ROOMS: Rooms = Rooms {
         size: 0.0,
         zoom: 30.0,
         caret: 100.0,
         count: 300.0,
+        focus: ICON,
     };
 
     /// Ten pixels a character.
@@ -685,6 +707,7 @@ mod tests {
             modified: true,
             path: "~/notes/journal.md",
             size: Some(12_345),
+            focus: false,
             typewriter: false,
             direction: Some(Forced::Rtl),
             zoom: Some(110),
@@ -746,6 +769,7 @@ mod tests {
             modified: false,
             path: "",
             size: None,
+            focus: false,
             typewriter: false,
             direction: None,
             zoom: Some(200),
@@ -824,6 +848,7 @@ mod tests {
             modified: false,
             path: "",
             size: None,
+            focus: false,
             typewriter: false,
             direction: None,
             zoom: None,
@@ -887,12 +912,62 @@ mod tests {
         }
     }
 
+    /// A bar with each zone but the icons of the modes and the
+    /// direction, which the tests turn on.
+    const PLAIN: Facts = Facts {
+        active: Active::Document,
+        editing: true,
+        modified: true,
+        path: "~/notes/journal.md",
+        size: Some(12_345),
+        focus: false,
+        typewriter: false,
+        direction: None,
+        zoom: Some(110),
+        caret: Some((12, Some(40))),
+        count: Some("9 words"),
+        count_scope: Some(Scope::Prose),
+        busy: true,
+    };
+
     /// With typewriter mode on, its icon is one room at the left of
     /// the direction's icon and on the same rows, in the quiet color,
     /// and the bar is the bar of the mode off but for that square. A
     /// bar too narrow for the zone shows no icon.
     #[test]
     fn the_typewriter_icon_is_in_its_zone_and_moves_nothing_else() {
+        let on = Facts {
+            typewriter: true,
+            ..PLAIN
+        };
+        let forced = Facts {
+            direction: Some(Forced::Rtl),
+            ..PLAIN
+        };
+        icon_in_its_zone(PLAIN, on, Icon::Typewriter, forced, Icon::DirectionRtl);
+    }
+
+    /// With focus mode on, its icon is one room at the left of
+    /// typewriter mode's icon and on the same rows, in the quiet color,
+    /// and the bar is the bar of the mode off but for that square. A
+    /// bar too narrow for the zone shows no icon.
+    #[test]
+    fn the_focus_icon_is_in_its_zone_and_moves_nothing_else() {
+        let off = Facts {
+            typewriter: true,
+            ..PLAIN
+        };
+        let on = Facts { focus: true, ..off };
+        icon_in_its_zone(off, on, Icon::Focus, PLAIN, Icon::Typewriter);
+    }
+
+    /// The bars of `off` and of `on` differ in one square at four
+    /// scales: the square of `own`, one room and a gap before the
+    /// square of `next`, on its rows. `next` is the icon that `off`
+    /// and `with_next` differ by. At a scale of 2 the square has a
+    /// pixel of the quiet color. A bar 120 px wide is the same for
+    /// `off` and `on`.
+    fn icon_in_its_zone(off: Facts, on: Facts, own: Icon, with_next: Facts, next: Icon) {
         use crate::style::fonts::FontStore;
         use tiny_skia::Pixmap;
         let mut fonts = FontStore::new();
@@ -902,28 +977,6 @@ mod tests {
             g: 250,
             b: 250,
             a: 255,
-        };
-        let off = Facts {
-            active: Active::Document,
-            editing: true,
-            modified: true,
-            path: "~/notes/journal.md",
-            size: Some(12_345),
-            typewriter: false,
-            direction: None,
-            zoom: Some(110),
-            caret: Some((12, Some(40))),
-            count: Some("9 words"),
-            count_scope: Some(Scope::Prose),
-            busy: true,
-        };
-        let on = Facts {
-            typewriter: true,
-            ..off
-        };
-        let forced = Facts {
-            direction: Some(Forced::Rtl),
-            ..off
         };
         for scale in [1.0_f32, 1.25, 1.3125, 2.0] {
             let (w, h) = ((900.0 * scale) as u32, (30.0 * scale) as u32);
@@ -978,14 +1031,14 @@ mod tests {
             let [left, top, right, bottom] =
                 differ(&bare, &lit).unwrap_or_else(|| panic!("at {scale}: no icon is drawn"));
             let [d_left, d_top, ..] =
-                differ(&bare, &paint(&forced, 900.0)).expect("the direction is drawn");
+                differ(&bare, &paint(&with_next, 900.0)).expect("the next icon is drawn");
             assert!(
                 right - left < side && bottom - top < side,
                 "at {scale}: the bars differ from {left}, {top} to {right}, {bottom}"
             );
             // Each square's corner, from where its ink begins.
-            let [own_left, own_top, ..] = ink(Icon::Typewriter);
-            let [dir_left, dir_top, ..] = ink(Icon::DirectionRtl);
+            let [own_left, own_top, ..] = ink(own);
+            let [dir_left, dir_top, ..] = ink(next);
             let corner = (left as f32 - own_left as f32, top as f32 - own_top as f32);
             let beside = (
                 d_left as f32 - dir_left as f32,
@@ -994,9 +1047,9 @@ mod tests {
             let step = beside.0 - corner.0;
             assert!(
                 (step - (ICON + GAP) * scale).abs() <= 1.0,
-                "at {scale}: the icon is {step} px before the direction's"
+                "at {scale}: {own:?} is {step} px before {next:?}"
             );
-            assert_eq!(corner.1, beside.1, "at {scale}: on the direction's rows");
+            assert_eq!(corner.1, beside.1, "at {scale}: on the rows of {next:?}");
             if scale == 2.0 {
                 let quiet = theme.syntax.comment;
                 let full = (top..=bottom)
@@ -1024,6 +1077,7 @@ mod tests {
             p.mode,
             p.modified.unwrap(),
             path,
+            p.focus.unwrap(),
             p.typewriter.unwrap(),
             p.direction.unwrap(),
             p.zoom.unwrap(),
@@ -1039,7 +1093,8 @@ mod tests {
         assert_eq!(p.zoom.unwrap() + ROOMS.zoom + GAP, p.caret.unwrap());
         assert_eq!(p.direction.unwrap() + ICON + GAP, p.zoom.unwrap());
         assert_eq!(p.typewriter.unwrap() + ICON + GAP, p.direction.unwrap());
-        assert_eq!(path + room + GAP, p.typewriter.unwrap());
+        assert_eq!(p.focus.unwrap() + ICON + GAP, p.typewriter.unwrap());
+        assert_eq!(path + room + GAP, p.focus.unwrap());
         assert_eq!(p.modified.unwrap() + ICON + GAP, path);
     }
 
@@ -1062,8 +1117,36 @@ mod tests {
         assert_eq!(room(without), room(with) + ROOMS.count + GAP);
     }
 
+    /// With focus mode off its zone takes no room: each other zone is
+    /// where it is with the mode on, typewriter mode's zone is a gap
+    /// after the path's room, and the path has an icon and a gap more.
+    #[test]
+    fn with_focus_mode_off_its_zone_takes_no_room() {
+        let on = places(0.0, 1000.0, ROOMS);
+        let off = places(
+            0.0,
+            1000.0,
+            Rooms {
+                focus: 0.0,
+                ..ROOMS
+            },
+        );
+        assert!(on.focus.is_some());
+        assert!(off.focus.is_none());
+        let others = |p: Places| Places {
+            path: None,
+            focus: None,
+            ..p
+        };
+        assert_eq!(others(off), others(on));
+        let (path, room) = off.path.expect("a wide bar shows the path");
+        assert_eq!(path + room + GAP, off.typewriter.unwrap());
+        assert_eq!(room, on.path.unwrap().1 + ICON + GAP);
+    }
+
     /// As the bar narrows, the count leaves first, then the zoom,
-    /// typewriter mode, the direction, the caret and modified. The two
+    /// focus mode, typewriter mode, the direction, the caret and
+    /// modified. The two
     /// icons at the left and the busy sign stay. The path has 60 px or
     /// is not shown, and it is back once the count has left.
     #[test]
@@ -1073,6 +1156,7 @@ mod tests {
             [
                 p.count.is_some(),
                 p.zoom.is_some(),
+                p.focus.is_some(),
                 p.typewriter.is_some(),
                 p.direction.is_some(),
                 p.caret.is_some(),
@@ -1080,7 +1164,7 @@ mod tests {
             ]
         };
         let mut last = shown(2000.0);
-        assert_eq!(last, [true; 6]);
+        assert_eq!(last, [true; 7]);
         let mut left = Vec::new();
         let mut width = 2000.0;
         while width > 0.0 {
@@ -1098,7 +1182,7 @@ mod tests {
             width -= 1.0;
         }
         let order: Vec<usize> = left.iter().map(|(zone, _)| *zone).collect();
-        assert_eq!(order, [0, 1, 2, 3, 4, 5], "the order of leaving");
+        assert_eq!(order, [0, 1, 2, 3, 4, 5, 6], "the order of leaving");
         let (_, count_left_at) = left[0];
         assert!(places(0.0, count_left_at + 1.0, ROOMS).path.is_none());
         assert!(places(0.0, count_left_at, ROOMS).path.is_some());
@@ -1116,6 +1200,7 @@ mod tests {
             let mut spans = vec![(p.active, ICON), (p.mode, ICON)];
             spans.extend(p.modified.map(|x| (x, ICON)));
             spans.extend(p.path);
+            spans.extend(p.focus.map(|x| (x, ICON)));
             spans.extend(p.typewriter.map(|x| (x, ICON)));
             spans.extend(p.direction.map(|x| (x, ICON)));
             spans.extend(p.zoom.map(|x| (x, ROOMS.zoom)));
@@ -1316,7 +1401,8 @@ mod tests {
             // The room between the two groups, and where it starts.
             let from = bare.modified.unwrap_or(bare.mode) + ICON + GAP;
             let to = bare
-                .typewriter
+                .focus
+                .or(bare.typewriter)
                 .or(bare.direction)
                 .or(bare.zoom)
                 .or(bare.caret)
@@ -1365,6 +1451,7 @@ mod tests {
             modified: true,
             path: "~/notes/journal.md",
             size: None,
+            focus: false,
             typewriter: false,
             direction: Some(Forced::Rtl),
             zoom: Some(110),
@@ -1447,6 +1534,7 @@ mod tests {
             modified: false,
             path: "~/notes/journal.md",
             size: Some(8_235_180),
+            focus: false,
             typewriter: false,
             direction: None,
             zoom: None,
@@ -1521,6 +1609,7 @@ mod tests {
         count: usize,
         column: usize,
         bits: u8,
+        focus: bool,
         typewriter: bool,
         zoom: Option<u32>,
         canvas: usize,
@@ -1537,6 +1626,7 @@ mod tests {
                 modified: self.bits & 8 != 0,
                 path: PATHS[self.path],
                 size: SIZES[self.size],
+                focus: self.focus,
                 typewriter: self.typewriter,
                 direction: [None, Some(Forced::Ltr), Some(Forced::Rtl)]
                     [(self.bits >> 4) as usize % 3],
@@ -1625,8 +1715,8 @@ mod tests {
     /// is the bar painted whole, over the frames of a session: a file
     /// opened, keys typed, the same frame again, a count that comes, a
     /// size that changes at a save, comes and leaves, typewriter mode
-    /// switched on and off, a zoom, a narrow window, another scale,
-    /// another page color.
+    /// and focus mode switched on and off, a zoom, a narrow window,
+    /// another scale, another page color.
     #[test]
     fn a_bar_that_keeps_what_it_drew_is_the_bar_painted_whole() {
         let first = Frame {
@@ -1635,6 +1725,7 @@ mod tests {
             count: 0,
             column: 0,
             bits: 0,
+            focus: false,
             typewriter: false,
             zoom: None,
             canvas: 0,
@@ -1684,6 +1775,25 @@ mod tests {
             },
             Frame {
                 typewriter: true,
+                ..typed(4)
+            },
+            typed(4),
+            Frame {
+                focus: true,
+                ..typed(4)
+            },
+            Frame {
+                focus: true,
+                ..typed(4)
+            },
+            Frame {
+                focus: true,
+                typewriter: true,
+                ..typed(4)
+            },
+            Frame {
+                focus: true,
+                canvas: 2,
                 ..typed(4)
             },
             typed(4),
@@ -1770,28 +1880,32 @@ mod tests {
                 0usize..12,
                 any::<u8>(),
                 any::<bool>(),
+                any::<bool>(),
                 prop::sample::select(vec![None, Some(90), Some(110), Some(300)]),
                 prop::sample::select(vec![0usize, 0, 0, 1, 2, 3]),
                 prop::sample::select(vec![20u8, 20, 240]),
             )
                 .prop_map(
-                    |(path, size, count, column, bits, typewriter, zoom, canvas, tint)| Frame {
-                        path,
-                        size,
-                        count,
-                        column,
-                        bits,
-                        typewriter,
-                        zoom,
-                        canvas,
-                        tint,
+                    |(path, size, count, column, bits, focus, typewriter, zoom, canvas, tint)| {
+                        Frame {
+                            path,
+                            size,
+                            count,
+                            column,
+                            bits,
+                            focus,
+                            typewriter,
+                            zoom,
+                            canvas,
+                            tint,
+                        }
                     },
                 )
         }
         // A frame, then the frames after it that differ from it by one
         // thing or by nothing: the bar's usual frames.
         fn run() -> impl Strategy<Value = Vec<Frame>> {
-            (frame(), prop::collection::vec((0usize..10, frame()), 1..8)).prop_map(
+            (frame(), prop::collection::vec((0usize..11, frame()), 1..8)).prop_map(
                 |(mut now, changes)| {
                     let mut frames = vec![now];
                     for (which, other) in changes {
@@ -1804,6 +1918,7 @@ mod tests {
                             6 => now.canvas = other.canvas,
                             7 => now.size = other.size,
                             8 => now.typewriter = other.typewriter,
+                            9 => now.focus = other.focus,
                             _ => {}
                         }
                         frames.push(now);

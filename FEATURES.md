@@ -140,7 +140,8 @@ The status bar is a row at the bottom of the window. It shows:
 - a dot when the file has unsaved changes
 - the path of the file
 - the size of the file
-- a round key with a T, when typewriter mode is on
+- a figure sitting cross-legged, when focus mode is on
+- a typewriter, when typewriter mode is on
 - the direction, when you set it with `Ctrl+D`
 - the zoom, when it is not 100%
 - the line and the column of the caret, in the editor

@@ -593,7 +593,7 @@ pub const TIPS: &[Tip] = &[
     Tip {
         kind: TipKind::Tip,
         area: Area::Editing,
-        text: r#"`F8` turns on focus mode. In the editor, the line you write and the lines around it stay in full color, and the rest of the text is dimmed. Press `F8` again to turn it off."#,
+        text: r#"`F8` toggles focus mode. You can define the number of focus lines in the settings."#,
     },
     Tip {
         kind: TipKind::Tip,
@@ -906,6 +906,7 @@ const BAR_LEGEND: &[(Icon, &str, &str)] = &[
     (Icon::Reading, "Mode:", "reading, `Ctrl+E` to edit"),
     (Icon::Editing, "Mode:", "editing, `Ctrl+E` to read"),
     (Icon::Modified, "File:", "unsaved changes"),
+    (Icon::Focus, "Focus mode:", "on, `F8` to turn it off"),
     (
         Icon::Typewriter,
         "Typewriter mode:",
@@ -1692,7 +1693,7 @@ mod tests {
 
     /// A row of the legend whose state a key changes names that key,
     /// and the key is one of the shortcut table: the pane that has the
-    /// keys, the mode, typewriter mode and the direction.
+    /// keys, the mode, focus mode, typewriter mode and the direction.
     #[test]
     fn the_legend_names_the_key_that_changes_each_state() {
         let legend = bar_legend();
@@ -1702,6 +1703,7 @@ mod tests {
             (Icon::PaneAlone, "Ctrl+Shift+B"),
             (Icon::Reading, "Ctrl+E"),
             (Icon::Editing, "Ctrl+E"),
+            (Icon::Focus, "F8"),
             (Icon::Typewriter, "F9"),
             (Icon::DirectionLtr, "Ctrl+D"),
             (Icon::DirectionRtl, "Ctrl+D"),
