@@ -138,10 +138,24 @@ fn mark_face(data: &[u8], index: u32, held: &mut [bool]) {
     }
 }
 
-/// For each character, whether some face of `db` holds it.
-fn held(db: &Database) -> Vec<bool> {
+/// For each character, whether a face of `db` that the shaper can fall
+/// back to holds it. The shaper's walk over each face skips a face whose
+/// families hold a `forbidden` name, compared whole
+/// (`face_contains_family` in cosmic-text 0.17.2). macOS forbids
+/// LastResort, which maps each character. Counted, it would leave the
+/// face empty there.
+fn held(db: &Database, forbidden: &[&str]) -> Vec<bool> {
     let mut held = vec![false; LAST as usize + 1];
-    let ids: Vec<fontdb::ID> = db.faces().map(|face| face.id).collect();
+    let ids: Vec<fontdb::ID> = db
+        .faces()
+        .filter(|face| {
+            !face
+                .families
+                .iter()
+                .any(|(name, _)| forbidden.contains(&name.as_str()))
+        })
+        .map(|face| face.id)
+        .collect();
     for id in ids {
         db.with_face_data(id, |data, index| mark_face(data, index, &mut held));
     }
@@ -455,9 +469,10 @@ fn font(ranges: &[(u32, u32)]) -> Vec<u8> {
     out.0
 }
 
-/// The font for the faces of `db`.
-fn build(db: &Database) -> Vec<u8> {
-    guarded(|| font(&ranges(&held(db))))
+/// The font for the faces of `db`, leaving out the `forbidden`
+/// families.
+fn build(db: &Database, forbidden: &[&str]) -> Vec<u8> {
+    guarded(|| font(&ranges(&held(db, forbidden))))
 }
 
 /// A panic while the maps are read gives a font that holds nothing,
@@ -491,10 +506,12 @@ fn late(db: &Database) -> Arc<Late> {
         let started = std::thread::Builder::new()
             .name("oryx-missing-font".to_string())
             .spawn(move || {
-                let _ = target.0.set(build(&copy));
+                let lists = FallbackLists::new();
+                let _ = target.0.set(build(&copy, lists.forbidden_fallback()));
             });
         if started.is_err() {
-            let _ = late.0.set(build(db));
+            let lists = FallbackLists::new();
+            let _ = late.0.set(build(db, lists.forbidden_fallback()));
         }
         late
     }))
@@ -761,32 +778,74 @@ mod tests {
         }
     }
 
-    /// Shapes each text in a run of DejaVu Sans, in a database of DejaVu
-    /// Sans, a face outside the shaper's lists that holds `ranges`, and the
-    /// face of the missing characters built from both. Returns the outside
-    /// face's id and the glyphs of each text.
-    fn shaped_beside(
-        ranges: &[(u32, u32)],
-        texts: &[&str],
-    ) -> (fontdb::ID, Vec<Vec<(fontdb::ID, u16)>>) {
-        use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping};
+    /// The family cosmic-text's lists of macOS forbid (`fallback/macos.rs`
+    /// in 0.17.2).
+    const LAST_RESORT: &str = ".LastResort";
+
+    /// A stand-in for macOS's LastResort: a face that maps each character
+    /// but the surrogates.
+    fn last_resort() -> FaceInfo {
+        face_info(
+            font(&[(0, 0xD7FF), (0xE000, LAST)]),
+            LAST_RESORT,
+            "LastResort",
+        )
+    }
+
+    /// Oryx's lists with the forbidden list of macOS.
+    struct MacLists(FallbackLists);
+
+    impl Fallback for MacLists {
+        fn common_fallback(&self) -> &[&'static str] {
+            self.0.common_fallback()
+        }
+
+        fn forbidden_fallback(&self) -> &[&'static str] {
+            &[LAST_RESORT]
+        }
+
+        fn script_fallback(&self, script: unicode_script::Script, locale: &str) -> &[&'static str] {
+            self.0.script_fallback(script, locale)
+        }
+    }
+
+    fn dejavu_and_outside(ranges: &[(u32, u32)]) -> (Database, fontdb::ID) {
         let mut db = Database::new();
         db.load_font_data(include_bytes!("../../assets/fonts/DejaVuSans.ttf").to_vec());
         let outside = db.push_face_info(face_info(font(ranges), "Test Outside", "TestOutside"));
-        let missing = build(&db);
-        db.push_face_info(face_info(missing, MISSING_FAMILY, POST_SCRIPT_NAME));
-        let mut system = FontSystem::new_with_locale_and_db_and_fallback(
+        (db, outside)
+    }
+
+    /// Adds the face of the missing characters built from `db` and the
+    /// forbidden list of `lists`, and returns the shaper with its id.
+    fn system_of(
+        mut db: Database,
+        lists: impl Fallback + 'static,
+    ) -> (cosmic_text::FontSystem, fontdb::ID) {
+        let missing = build(&db, lists.forbidden_fallback());
+        let id = db.push_face_info(face_info(missing, MISSING_FAMILY, POST_SCRIPT_NAME));
+        let system = cosmic_text::FontSystem::new_with_locale_and_db_and_fallback(
             "en-US".to_string(),
             db,
-            FallbackLists::new(),
+            lists,
         );
-        let glyphs = texts
+        (system, id)
+    }
+
+    /// The font and the glyph of each glyph of each text, shaped in a run
+    /// of DejaVu Sans.
+    fn shape_each(
+        system: &mut cosmic_text::FontSystem,
+        texts: &[&str],
+    ) -> Vec<Vec<(fontdb::ID, u16)>> {
+        use cosmic_text::{Attrs, Buffer, Family, Metrics, Shaping};
+        texts
             .iter()
             .map(|text| {
-                let mut buffer = Buffer::new(&mut system, Metrics::new(16.0, 20.0));
-                buffer.set_size(&mut system, None, None);
+                let mut buffer = Buffer::new(system, Metrics::new(16.0, 20.0));
+                buffer.set_size(system, None, None);
                 let attrs = Attrs::new().family(Family::Name("DejaVu Sans"));
-                buffer.set_text(&mut system, text, &attrs, Shaping::Advanced, None);
+                buffer.set_text(system, text, &attrs, Shaping::Advanced, None);
                 buffer
                     .layout_runs()
                     .flat_map(|run| {
@@ -797,8 +856,53 @@ mod tests {
                     })
                     .collect()
             })
-            .collect();
-        (outside, glyphs)
+            .collect()
+    }
+
+    /// Shapes each text in a run of DejaVu Sans, in a database of DejaVu
+    /// Sans, a face outside the shaper's lists that holds `ranges`, and the
+    /// face of the missing characters built from both. Returns the outside
+    /// face's id and the glyphs of each text.
+    fn shaped_beside(
+        ranges: &[(u32, u32)],
+        texts: &[&str],
+    ) -> (fontdb::ID, Vec<Vec<(fontdb::ID, u16)>>) {
+        let (db, outside) = dejavu_and_outside(ranges);
+        let (mut system, _) = system_of(db, FallbackLists::new());
+        (outside, shape_each(&mut system, texts))
+    }
+
+    #[test]
+    fn held_reads_no_face_of_a_forbidden_family() {
+        let mut db = Database::new();
+        db.load_font_data(include_bytes!("../../assets/fonts/DejaVuSans.ttf").to_vec());
+        db.push_face_info(last_resort());
+        let read = held(&db, &[LAST_RESORT]);
+        assert!(read['A' as usize]);
+        assert!(!read[0x378]);
+        assert!(!read[LAST as usize]);
+        assert!(held(&db, &[])[0x378]);
+        // The name is compared whole, as the shaper compares it.
+        assert!(held(&db, &["LastResort"])[0x378]);
+    }
+
+    /// macOS forbids its LastResort, which maps each character, so the
+    /// shaper never falls back to it. The face of the missing characters
+    /// holds what no other face holds: if it counted LastResort, it would
+    /// hold nothing, and a character no face holds would make the shaper
+    /// try each face.
+    #[test]
+    fn a_face_the_shaper_never_falls_back_to_leaves_the_face_its_characters() {
+        let texts = ["\u{378}", "\u{AC00}", "A"];
+        let (mut db, outside) = dejavu_and_outside(&[(0xAC00, 0xAC00)]);
+        let stand_in = db.push_face_info(last_resort());
+        let (mut system, missing) = system_of(db, MacLists(FallbackLists::new()));
+        let glyphs = shape_each(&mut system, &texts);
+        assert_eq!(glyphs[0], vec![(missing, 1)]);
+        assert_eq!(glyphs[1], vec![(outside, 1)]);
+        assert_eq!(glyphs[2].len(), 1);
+        assert!(![missing, outside, stand_in].contains(&glyphs[2][0].0));
+        assert_ne!(glyphs[2][0].1, 0);
     }
 
     /// A Korean font outside the shaper's lists that holds a syllable and
