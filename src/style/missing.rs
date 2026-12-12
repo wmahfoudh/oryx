@@ -1,5 +1,9 @@
 //! The face of the missing characters: a font built at start that draws,
-//! as one box, each character that no face of the database holds.
+//! as one box, each character that no face holds.
+//!
+//! In this module, a face is a face of the database that the shaper can
+//! fall back to. The faces of the platform's forbidden families are left
+//! out (`held`): macOS forbids LastResort, which maps each character.
 //!
 //! For a character its run's font lacks, the shaper tries the fonts of
 //! the run's scripts, then a common list, then each face of the system,
@@ -882,8 +886,19 @@ mod tests {
         assert!(!read[0x378]);
         assert!(!read[LAST as usize]);
         assert!(held(&db, &[])[0x378]);
-        // The name is compared whole, as the shaper compares it.
+        // The name is compared whole and with its case, as the shaper
+        // compares it.
         assert!(held(&db, &["LastResort"])[0x378]);
+        assert!(held(&db, &[".lastresort"])[0x378]);
+        // Each family of a face is compared, not the first alone.
+        let mut second = Database::new();
+        let mut face = last_resort();
+        face.families.insert(
+            0,
+            ("Last Resort".to_string(), Language::English_UnitedStates),
+        );
+        second.push_face_info(face);
+        assert!(!held(&second, &[LAST_RESORT])[0x378]);
     }
 
     /// macOS forbids its LastResort, which maps each character, so the
