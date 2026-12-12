@@ -34,12 +34,6 @@ const LAST: u32 = char::MAX as u32;
 /// characters no face holds.
 const PLAIN_FROM: u32 = 0x3_0000;
 
-/// harfrust draws these Khmer vowels as `SPLIT_PART` and the vowel
-/// itself, a split Unicode does not list as a decomposition
-/// (`ot_shaper_khmer.rs`, `decompose`, in 0.5.2).
-const SPLIT_VOWELS: [u32; 5] = [0x17BE, 0x17BF, 0x17C0, 0x17C4, 0x17C5];
-const SPLIT_PART: u32 = 0x17C1;
-
 /// harfrust's Thai shaper asks a face with no Thai tables for one of
 /// these private-use characters in place of a mark it moves, a mark
 /// that follows no consonant among them, or of a consonant whose tail a
@@ -213,9 +207,6 @@ fn kept_out(held: &[bool]) -> Vec<bool> {
                 }
             }
         });
-    }
-    if SPLIT_VOWELS.iter().any(|&vowel| held[vowel as usize]) {
-        out[SPLIT_PART as usize] = true;
     }
     // Held by no font, they would be held by the face, which would draw
     // the mark as a box before the search reaches the Thai font.
@@ -703,7 +694,6 @@ mod tests {
                 });
             }
         }
-        const { assert!(SPLIT_PART < PLAIN_FROM) };
     }
 
     #[test]
@@ -721,12 +711,17 @@ mod tests {
         for c in ['A', 'Z', ' ', '(', '\u{e9}', '\u{AC00}'] {
             assert!(!contains(&out, c), "U+{:04X}", c as u32);
         }
+        // U+17C1 is in, although a face holds a Khmer vowel that harfrust
+        // can split into U+17C1 and the vowel. harfrust splits the vowel
+        // only in a face that holds it, and this face never holds a
+        // character some face holds.
         for c in [
             'a',
             '[',
             '\u{378}',
             '\u{1113}',
             '\u{1162}',
+            '\u{17C1}',
             '\u{F6FF}',
             '\u{F71B}',
             '\u{20000}',
@@ -735,10 +730,9 @@ mod tests {
             let expected = c != '[';
             assert_eq!(contains(&out, c), expected, "U+{:04X}", c as u32);
         }
-        // The parts of what the faces hold: the jamo of the syllable, the
-        // first part of the split vowel, the Han character of the
-        // compatibility ideograph.
-        for c in ['\u{1100}', '\u{1161}', '\u{11A8}', '\u{17C1}', '\u{20122}'] {
+        // The parts of what the faces hold: the jamo of the syllable and
+        // the Han character of the compatibility ideograph.
+        for c in ['\u{1100}', '\u{1161}', '\u{11A8}', '\u{20122}'] {
             assert!(!contains(&out, c), "U+{:04X}", c as u32);
         }
         // The private-use characters of harfrust's Thai tables.
