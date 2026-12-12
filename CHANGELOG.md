@@ -16,6 +16,8 @@
 - You can now write in typewriter mode. Press `F9` in the editor, or turn on `Typewriter mode` in the General tab of the settings: the line you write stays in the middle of the window, and the text scrolls. At the end of a file the last line is in the middle too, with an empty space under it. Before, the line you wrote at the end of a file was at the bottom of the window.
 - In typewriter mode the mouse does not move the page. You can click, select and scroll with the wheel, and the next key brings the line back to the middle. A key costs the same with the mode on, in an 8 MB file too.
 - The status bar shows a round key with a T while typewriter mode is on.
+- You can now write in focus mode. Press `F8` in the editor, or choose a number of lines in `Focus mode`, in the General tab of the settings: the line you write and the lines around it stay in full color, and the rest of the text is dimmed. You choose 1, 3, 5, 7 or 9 lines.
+- In focus mode a click moves the lines in full color to the line you clicked. When you scroll or select with the mouse, the text is in full color again, and it is dimmed again when you type or click.
 
 #### Search
 
