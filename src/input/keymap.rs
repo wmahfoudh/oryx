@@ -21,6 +21,7 @@ pub enum Command {
     ZoomReset,
     Justify,
     Direction,
+    Focus,
     Typewriter,
     SelectAll,
     CopyText,
@@ -78,7 +79,7 @@ pub enum Command {
 impl Command {
     /// Every variant. One test checks each entry has a row in the table,
     /// another that every command a row binds is listed here.
-    pub const ALL: [Command; 67] = [
+    pub const ALL: [Command; 68] = [
         Command::OpenFile,
         Command::Reload,
         Command::Refetch,
@@ -93,6 +94,7 @@ impl Command {
         Command::ZoomReset,
         Command::Justify,
         Command::Direction,
+        Command::Focus,
         Command::Typewriter,
         Command::SelectAll,
         Command::CopyText,
@@ -469,6 +471,12 @@ pub const SHORTCUTS: &[Shortcut] = &[
         bindings: &[(Binding::Ctrl("e"), Command::Edit)],
     },
     Shortcut {
+        keys: "F8",
+        action: "Focus mode: the text around the line you write is dimmed",
+        section: "Edit",
+        bindings: &[(Binding::Named(NamedKey::F8), Command::Focus)],
+    },
+    Shortcut {
         keys: "F9",
         action: "Typewriter mode: the line you write stays in the middle of the window",
         section: "Edit",
@@ -637,7 +645,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
     },
     Shortcut {
         keys: "Ctrl+,",
-        action: "Settings: fonts, sizes, interface scale, line numbers, status bar, text width, line spacing, front matter, autosave, input method, copy on right click, typewriter mode and the PDF's settings",
+        action: "Settings: fonts, sizes, interface scale, line numbers, status bar, text width, line spacing, front matter, autosave, input method, copy on right click, typewriter mode, focus mode and the PDF's settings",
         section: "View",
         bindings: &[
             (Binding::Ctrl(","), Command::Settings),
@@ -1978,6 +1986,14 @@ mod tests {
         // Ctrl+Shift+E falls through to the same command, like every
         // shifted Ctrl chord without a CtrlShift binding of its own.
         assert_eq!(command(&chr("E"), true, true), Some(Command::Edit));
+    }
+
+    #[test]
+    fn f8_switches_focus_mode() {
+        assert_eq!(
+            command(&Key::Named(NamedKey::F8), false, false),
+            Some(Command::Focus)
+        );
     }
 
     #[test]

@@ -9,6 +9,7 @@
 pub mod attach;
 pub mod autosave;
 pub mod caret;
+pub mod focus;
 pub mod manners;
 pub mod splice;
 pub mod undo;

@@ -14,6 +14,7 @@ use oryx::edit::{
     self,
     autosave::{self, Verdict},
     caret::{self, Caret, CaretBox, Face, Motion},
+    focus,
     splice::{self, Ledger, Placed, Replay},
     undo::{Kind, Undo},
 };
@@ -438,6 +439,7 @@ pub fn run(
         crlf: opened_crlf,
         cr: opened_cr,
         bom: opened_bom,
+        focus_lifted: false,
         blink_visible: true,
         blink_flip: Instant::now(),
         caret_was: None,
@@ -572,6 +574,15 @@ fn typewriter_notice(on: bool) -> &'static str {
         "Typewriter mode on"
     } else {
         "Typewriter mode off"
+    }
+}
+
+/// The corner notice after `F8`, naming the new state.
+fn focus_notice(on: bool) -> &'static str {
+    if on {
+        "Focus mode on"
+    } else {
+        "Focus mode off"
     }
 }
 
@@ -2030,6 +2041,11 @@ struct App {
     /// The open file began with a byte order mark, which the ledger
     /// writes back first.
     bom: bool,
+    /// Focus mode: the reader's hand had the page last, the wheel, the
+    /// scrollbar or a selection with the mouse, and the caret has not
+    /// moved since. The page is then in full color (`focus::Frame`).
+    /// Written with the editor open alone, and cleared when it opens.
+    focus_lifted: bool,
     /// The blink's current half and when it flips, driven by the timer;
     /// every caret action restarts the visible half.
     blink_visible: bool,
@@ -2446,6 +2462,7 @@ impl App {
     }
 
     fn scroll_by(&mut self, delta: f32) {
+        self.focus_lift();
         let (view, page) = self.page();
         view.scroll_by(&page, delta);
         self.after_scroll();
@@ -2502,6 +2519,12 @@ impl App {
                 self.set_typewriter(on);
                 config::save(&self.config);
                 self.show_notice(typewriter_notice(on));
+            }
+            Command::Focus => {
+                let on = !self.config.focus_mode;
+                self.set_focus(on, self.config.focus_lines);
+                config::save(&self.config);
+                self.show_notice(focus_notice(on));
             }
             Command::SelectAll => self.select_all(),
             Command::CopyText => {
@@ -2712,6 +2735,8 @@ impl App {
         let page_scroll = self.view.scroll_y;
         self.mode = edit::Mode::Edit;
         self.caret = Some(Caret::at(offset));
+        // The editor opens on its caret: focus mode shows its band.
+        self.focus_lifted = false;
         self.ensure_ledger();
         self.refresh_title();
         let text = Arc::clone(&self.document.source);
@@ -3120,6 +3145,7 @@ impl App {
         if outcome.composed && matches!(self.key_owner(), KeyOwner::Text | KeyOwner::Code) {
             self.fling = None;
             self.view.owe_caret();
+            self.focus_back();
         }
         if let Some((to, text)) = outcome.commit {
             self.type_commit(to, text, event_loop);
@@ -3303,9 +3329,56 @@ impl App {
     /// puts its row at the middle of the window, and the mouse moves no
     /// view.
     fn show_caret(&mut self, by: By) {
+        // A key moved the caret: focus mode shows its band there. The
+        // mouse put it at the end of a selection: the page is in full
+        // color, as while the selection was made.
+        match by {
+            By::Key => self.focus_back(),
+            By::Mouse => self.focus_lift(),
+        }
         let (view, mut page) = self.page();
         view.show_caret(&mut page, by);
         self.after_scroll();
+    }
+
+    /// Focus mode: the reader's hand has the page, the wheel, the
+    /// scrollbar or a selection with the mouse. The page is in full
+    /// color until the caret moves (`focus_back`). Nothing is written
+    /// with the editor closed: the wheel on the help page lifts
+    /// nothing of the editor behind it.
+    fn focus_lift(&mut self) {
+        if self.mode == edit::Mode::Edit && !self.focus_lifted {
+            self.focus_lifted = true;
+            if self.config.focus_mode {
+                self.request_redraw();
+            }
+        }
+    }
+
+    /// Focus mode: the caret moved, by a key that types or moves it,
+    /// a click, a jump to a line or to a place. The band shows around
+    /// its row again.
+    fn focus_back(&mut self) {
+        if self.focus_lifted {
+            self.focus_lifted = false;
+            if self.config.focus_mode {
+                self.request_redraw();
+            }
+        }
+    }
+
+    /// `F8` and the row "Focus mode" of the settings: the mode on or
+    /// off, with the rows it leaves in full color. When it comes on,
+    /// the band shows at once, whatever had the page last. No view
+    /// moves and nothing is laid out: the frame dims the page as it
+    /// copies it to the window.
+    fn set_focus(&mut self, on: bool, lines: u32) {
+        self.config.focus_mode = on;
+        self.config.focus_lines = lines;
+        if on {
+            self.focus_lifted = false;
+        }
+        self.request_redraw();
     }
 
     /// `F9` and the row "Typewriter mode" of the settings: the mode on
@@ -3696,6 +3769,7 @@ impl App {
         self.caret = Some(Caret::at(offset));
         self.wake_caret();
         self.view.owe_caret();
+        self.focus_back();
         self.refresh_title();
     }
 
@@ -5847,6 +5921,8 @@ impl App {
         if let Some(placed) = caret::place(lay, &self.document, &mut self.fonts, x, y) {
             self.caret = Some(placed);
             self.view.caret_clicked();
+            // Focus mode lights the clicked row.
+            self.focus_back();
             if self.selection.take().is_some() {
                 self.band = None;
             }
@@ -5896,6 +5972,7 @@ impl App {
                 self.document.source.len()
             );
             self.caret = Some(placed);
+            self.focus_back();
             let (view, mut page) = self.page();
             view.caret_clicked_on_picture(&mut page, mark);
             if self.selection.take().is_some() {
@@ -6340,6 +6417,7 @@ impl App {
             self.sel_anchor = None;
             self.band = None;
             self.caret = Some(Caret::at(offset));
+            self.focus_back();
             self.wake_caret();
         } else {
             // The editor opened after the jump puts its caret on the
@@ -7159,6 +7237,11 @@ impl App {
         if self.selection != Some(sel) {
             self.selection = Some(sel);
             self.band = None;
+            // A selection made with the mouse: focus mode shows the
+            // page in full color while the hand looks for its end.
+            if !sel.is_empty() {
+                self.focus_lift();
+            }
             if let Some(gfx) = self.gfx.as_ref() {
                 gfx.window.request_redraw();
             }
@@ -7980,6 +8063,8 @@ impl App {
                     input_method: self.config.input_method,
                     copy_on_right_click: self.config.copy_on_right_click,
                     typewriter_mode: self.config.typewriter_mode,
+                    focus_mode: self.config.focus_mode,
+                    focus_lines: self.config.focus_lines,
                     save_on_focus_loss: self.config.save_on_focus_loss,
                     save_after_pause: self.config.save_after_pause,
                     markdown_spacing: self.config.markdown_spacing,
@@ -8243,6 +8328,7 @@ impl App {
             self.sel_anchor = None;
             self.band = None;
             self.caret = Some(Caret::at(offset));
+            self.focus_back();
             self.seat_editor_on(Place::returned(
                 offset, below, place.away, view_h, row_h, true,
             ));
@@ -8336,6 +8422,7 @@ impl App {
                 self.push_jump();
                 self.view.drop_waits();
                 self.caret = Some(Caret::at(offset));
+                self.focus_back();
                 self.seat_editor_on(Place::top(offset));
                 self.wake_caret();
             }
@@ -9564,6 +9651,10 @@ impl App {
                 self.set_typewriter(on);
                 self.view_dirty = true;
             }
+            OverlayResult::Apply(Action::SetFocusMode { on, lines }) => {
+                self.set_focus(on, lines);
+                self.view_dirty = true;
+            }
             OverlayResult::Apply(Action::SetTextWidth(chars)) => {
                 // The next frame gives the column its cap (`sync_column`).
                 self.config.text_width = chars;
@@ -9933,6 +10024,9 @@ impl App {
         if x < width - scrollbar::STRIP_WIDTH * self.scale {
             return;
         }
+        // The hand takes the page by its scrollbar: focus mode shows
+        // it in full color, as under the wheel.
+        self.focus_lift();
         if y >= thumb_y && y <= thumb_y + thumb_h {
             self.drag = Some(Drag::Scrollbar(y - thumb_y));
         } else {
@@ -10500,6 +10594,7 @@ impl App {
         let page_pictured = page_picture.is_some();
         self.page_shown = page_pictured;
         let preview = lines_picture.or(page_picture);
+        let pictured = preview.is_some();
         let thumb = self.thumb();
         // The empty space typewriter mode shows under the end of the
         // page: the band reaches that far down.
@@ -10633,6 +10728,31 @@ impl App {
                 .expect("band exists")
                 .view(frame_y, view_px),
         };
+        // Focus mode: the rows of the view that stay in full color,
+        // around the caret's row. The copy of the page below dims the
+        // others. None in any other frame, whose copy is the one of a
+        // window with the mode off.
+        let dims = focus::Frame {
+            on: self.config.focus_mode,
+            editing: self.mode == edit::Mode::Edit,
+            lifted: self.focus_lifted,
+            searching: self.search.is_some(),
+            pictured,
+        };
+        let selected = dims.dims().then(|| self.selection_source_range()).flatten();
+        // The caret's row is read once for such a frame: the band is
+        // counted from it, and the caret's bar is drawn from it below.
+        let focus_caret = focus::caret_row(dims, self.caret, lay, &self.document, &mut self.fonts);
+        let lit = focus::lit_rows(
+            self.config.focus_lines,
+            focus_caret,
+            selected,
+            lay,
+            &self.document,
+            &mut self.fonts,
+            frame_y,
+            view_px,
+        );
 
         // Read before the frame borrows the graphics: the outline's end
         // of the page waits for a layout still pending.
@@ -10672,7 +10792,21 @@ impl App {
         let page_at = (top_px * size.width) as usize;
         {
             let page = &mut buffer[page_at..];
-            if inset == 0 {
+            if let Some(lit) = lit {
+                // Focus mode: the same copy, the rows outside the lit
+                // ones mixed with the page's color on their way.
+                let paper = paint::paper(&self.document, &self.theme);
+                focus::copy(
+                    page,
+                    size.width as usize,
+                    inset as usize,
+                    view,
+                    avail_px as usize,
+                    lit,
+                    oryx::paint::pixel(paper.r, paper.g, paper.b),
+                    focus::KEEP,
+                );
+            } else if inset == 0 {
                 let len = view.len().min(page.len());
                 page[..len].copy_from_slice(&view[..len]);
             } else {
@@ -10772,7 +10906,10 @@ impl App {
         let placed = self.blink_visible || self.input_method_on || composing.is_some();
         if live == Some(CaretAt::Text) && placed {
             if let Some(c) = self.caret {
-                if let Some(b) = c.geometry(lay, &self.document, &mut self.fonts) {
+                // A frame of focus mode has read the row of this caret.
+                let read = focus_caret.map(|(_, at)| at);
+                let at = read.or_else(|| c.geometry(lay, &self.document, &mut self.fonts));
+                if let Some(b) = at {
                     let (w, h) = (size.width, view_px);
                     // The bar is counted from the page's first row, and
                     // the input method reads it in the window.

@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use winit::keyboard::{Key, NamedKey};
 
-use crate::edit::autosave;
+use crate::edit::{autosave, focus};
 use crate::export::ExportSettings;
 use crate::layout::FrontMatterLook;
 use crate::paint::painter::Painter;
@@ -72,6 +72,7 @@ enum Row {
     InputMethod,
     CopyOnRightClick,
     TypewriterMode,
+    FocusMode,
     MarkdownSpacing,
     CodeTextSpacing,
     TextWidth,
@@ -110,6 +111,7 @@ impl Tab {
                 Row::InputMethod,
                 Row::CopyOnRightClick,
                 Row::TypewriterMode,
+                Row::FocusMode,
                 Row::SaveOnFocusLoss,
                 Row::SaveAfterPause,
             ],
@@ -157,6 +159,7 @@ impl Row {
             Row::InputMethod => "Input method",
             Row::CopyOnRightClick => "Copy on right click",
             Row::TypewriterMode => "Typewriter mode",
+            Row::FocusMode => "Focus mode",
             Row::MarkdownSpacing => "Markdown spacing",
             Row::CodeTextSpacing => "Plain text spacing",
             Row::TextWidth => "Text width",
@@ -192,6 +195,7 @@ impl Row {
             Row::InputMethod => "to type Chinese, Japanese or Korean",
             Row::CopyOnRightClick => "a right click on the page copies the selection",
             Row::TypewriterMode => "in the editor, the line you write stays in the middle",
+            Row::FocusMode => "in the editor, dims the text around the line you write",
             Row::TextWidth => "characters per line, in markdown and text files",
             Row::FrontMatter => "the keys at the top of a markdown page",
             Row::SaveOnFocusLoss => "saves the file when you switch to another window",
@@ -421,6 +425,8 @@ pub struct Settings {
     input_method: bool,
     copy_on_right_click: bool,
     typewriter_mode: bool,
+    focus_mode: bool,
+    focus_lines: u32,
     save_on_focus_loss: bool,
     save_after_pause: u32,
     markdown_spacing: u32,
@@ -461,6 +467,9 @@ pub struct Values {
     pub input_method: bool,
     pub copy_on_right_click: bool,
     pub typewriter_mode: bool,
+    pub focus_mode: bool,
+    /// The rows focus mode leaves in full color.
+    pub focus_lines: u32,
     pub save_on_focus_loss: bool,
     pub save_after_pause: u32,
     pub markdown_spacing: u32,
@@ -493,6 +502,8 @@ impl Settings {
             input_method,
             copy_on_right_click,
             typewriter_mode,
+            focus_mode,
+            focus_lines,
             save_on_focus_loss,
             save_after_pause,
             markdown_spacing,
@@ -516,6 +527,8 @@ impl Settings {
             input_method,
             copy_on_right_click,
             typewriter_mode,
+            focus_mode,
+            focus_lines,
             save_on_focus_loss,
             save_after_pause,
             markdown_spacing,
@@ -649,6 +662,7 @@ impl Settings {
             Row::InputMethod => on_off(self.input_method),
             Row::CopyOnRightClick => on_off(self.copy_on_right_click),
             Row::TypewriterMode => on_off(self.typewriter_mode),
+            Row::FocusMode => Shown::Stepped(focus::label(self.focus_mode, self.focus_lines)),
             Row::MarkdownSpacing => Shown::Stepped(format!("{}%", self.markdown_spacing)),
             Row::CodeTextSpacing => Shown::Stepped(format!("{}%", self.code_text_spacing)),
             Row::TextWidth => Shown::Stepped(width_label(self.text_width)),
@@ -768,6 +782,7 @@ impl Settings {
             | Row::CodeTextSpacing
             | Row::TextWidth
             | Row::FrontMatter
+            | Row::FocusMode
             | Row::SaveAfterPause
             | Row::PdfTheme
             | Row::PdfBodyFont
@@ -808,6 +823,15 @@ impl Settings {
             Some(Row::FrontMatter) => {
                 self.front_matter = self.front_matter.step(delta as i32);
                 return OverlayResult::Apply(Action::SetFrontMatter(self.front_matter));
+            }
+            // Off, then the numbers of `focus::LINES`: the ends hold.
+            Some(Row::FocusMode) => {
+                (self.focus_mode, self.focus_lines) =
+                    focus::step(self.focus_mode, self.focus_lines, delta as i32);
+                return OverlayResult::Apply(Action::SetFocusMode {
+                    on: self.focus_mode,
+                    lines: self.focus_lines,
+                });
             }
             // The pause row steps through `autosave::PAUSES`.
             Some(Row::SaveAfterPause) => {
@@ -1297,6 +1321,8 @@ mod tests {
             input_method: false,
             copy_on_right_click: false,
             typewriter_mode: false,
+            focus_mode: false,
+            focus_lines: 3,
             save_on_focus_loss: false,
             save_after_pause: 0,
             markdown_spacing: 100,
@@ -1433,6 +1459,8 @@ mod tests {
             input_method: s.input_method,
             copy_on_right_click: s.copy_on_right_click,
             typewriter_mode: s.typewriter_mode,
+            focus_mode: s.focus_mode,
+            focus_lines: s.focus_lines,
             save_on_focus_loss: s.save_on_focus_loss,
             save_after_pause: s.save_after_pause,
             markdown_spacing: s.markdown_spacing,
@@ -1468,6 +1496,10 @@ mod tests {
             (
                 Row::TypewriterMode,
                 before.typewriter_mode != now.typewriter_mode,
+            ),
+            (
+                Row::FocusMode,
+                (before.focus_mode, before.focus_lines) != (now.focus_mode, now.focus_lines),
             ),
             (
                 Row::SaveOnFocusLoss,
@@ -1538,6 +1570,9 @@ mod tests {
                 *on == s.copy_on_right_click
             }
             (Row::TypewriterMode, Action::SetTypewriterMode(on)) => *on == s.typewriter_mode,
+            (Row::FocusMode, Action::SetFocusMode { on, lines }) => {
+                (*on, *lines) == (s.focus_mode, s.focus_lines)
+            }
             (Row::SaveOnFocusLoss, Action::SetSaveOnFocusLoss(on)) => *on == s.save_on_focus_loss,
             (Row::SaveAfterPause, Action::SetSaveAfterPause(seconds)) => {
                 *seconds == s.save_after_pause
@@ -1581,6 +1616,7 @@ mod tests {
                         "Input method",
                         "Copy on right click",
                         "Typewriter mode",
+                        "Focus mode",
                         "Save on focus loss",
                         "Save after a pause",
                     ]
@@ -1730,6 +1766,7 @@ mod tests {
         assert_eq!(general.get(2), Some(&Row::InputMethod));
         assert_eq!(general.get(3), Some(&Row::CopyOnRightClick));
         assert_eq!(general.get(4), Some(&Row::TypewriterMode));
+        assert_eq!(general.get(5), Some(&Row::FocusMode));
         assert_eq!(TABS[1], Tab::Text);
         assert_eq!(Tab::Text.rows().first(), Some(&Row::BodyFont));
         assert_eq!(Tab::Text.rows().get(4), Some(&Row::MarkdownSpacing));
@@ -2463,6 +2500,69 @@ mod tests {
         );
     }
 
+    /// The row "Focus mode" goes from off through 1, 3, 5, 7 and 9
+    /// lines, and its ends hold. Each step says the mode and the
+    /// number, and off keeps the number it was left at.
+    #[test]
+    fn the_focus_row_steps_from_off_through_its_numbers() {
+        let mut s = settings();
+        select(&mut s, Row::FocusMode);
+        assert!(matches!(s.shown(Row::FocusMode), Shown::Stepped(text) if text == "off"));
+        let mut seen = Vec::new();
+        let keys = [NamedKey::ArrowLeft]
+            .into_iter()
+            .chain([NamedKey::ArrowRight; 6])
+            .chain([NamedKey::ArrowLeft; 6]);
+        for key in keys {
+            let before = held(&s);
+            let OverlayResult::Apply(action) = press(&mut s, key) else {
+                panic!("{key:?} steps the row");
+            };
+            assert!(action_of(Row::FocusMode, &action, &s), "{key:?}");
+            let Action::SetFocusMode { on, lines } = action else {
+                panic!("the row gives the mode and its lines");
+            };
+            assert!(
+                changed(&before, &s)
+                    .iter()
+                    .all(|row| *row == Row::FocusMode),
+                "{key:?} changes no other row"
+            );
+            let Shown::Stepped(text) = s.shown(Row::FocusMode) else {
+                panic!("the row shows a text");
+            };
+            seen.push((on, lines, text));
+        }
+        let wanted = [
+            (false, 3, "off"),
+            (true, 1, "1 line"),
+            (true, 3, "3 lines"),
+            (true, 5, "5 lines"),
+            (true, 7, "7 lines"),
+            (true, 9, "9 lines"),
+            (true, 9, "9 lines"),
+            (true, 7, "7 lines"),
+            (true, 5, "5 lines"),
+            (true, 3, "3 lines"),
+            (true, 1, "1 line"),
+            (false, 1, "off"),
+            (false, 1, "off"),
+        ];
+        let seen: Vec<(bool, u32, &str)> = seen
+            .iter()
+            .map(|(on, lines, text)| (*on, *lines, text.as_str()))
+            .collect();
+        assert_eq!(seen, wanted);
+        assert!(
+            matches!(press(&mut s, NamedKey::Enter), OverlayResult::Open),
+            "a number has nothing to flip"
+        );
+        assert_eq!(
+            Row::FocusMode.applies_to(),
+            "in the editor, dims the text around the line you write"
+        );
+    }
+
     /// The rule of the arrows, on the cases of its table in the plan
     /// (Task 487).
     #[test]
@@ -3039,6 +3139,7 @@ mod tests {
                 prop_assert!((UI_SCALE_MIN..=UI_SCALE_MAX).contains(&s.ui_scale));
                 prop_assert!((SPACING_MIN..=SPACING_MAX).contains(&s.code_text_spacing));
                 prop_assert!((SPACING_MIN..=SPACING_MAX).contains(&s.markdown_spacing));
+                prop_assert!((1..=focus::LINES_MAX).contains(&s.focus_lines));
                 let pdf = s.pdf().into_owned();
                 prop_assert!((SIZE_MIN..=SIZE_MAX).contains(&pdf.body_size));
                 prop_assert!((SIZE_MIN..=SIZE_MAX).contains(&pdf.code_size));

@@ -68,6 +68,9 @@ pub enum Action {
     SetCopyOnRightClick(bool),
     /// Switch typewriter mode on or off, and persist the choice.
     SetTypewriterMode(bool),
+    /// Switch focus mode on or off and set the rows it leaves in full
+    /// color, and persist both.
+    SetFocusMode { on: bool, lines: u32 },
 }
 
 /// What the app should do after an overlay handled an event.

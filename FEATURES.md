@@ -213,6 +213,16 @@ In typewriter mode, the line you write in the editor stays in the middle of the 
 
 You can still click, select with the mouse and scroll with the wheel: the page stays where you leave it, and the next key brings the line back to the middle.
 
+### Focus mode
+
+`F8` turns focus mode on and off. So does the row `Focus mode`, in the General tab of the settings (`Ctrl+,`), where you choose how many lines stay in full color: 1, 3, 5, 7 or 9. It is off by default.
+
+In focus mode, the line you write in the editor and the lines around it stay in full color, and the rest of the text is dimmed. The lines are counted as they are on the screen: a long line that wraps counts for several.
+
+A click moves the lines in full color to the line you clicked. When you scroll or select with the mouse, the text is in full color again, and it is dimmed again when you type, move with the keys or click. The text is in full color too while the search bar is open.
+
+Focus mode and typewriter mode work together or alone.
+
 ### Writing
 
 The usual keys work: typing, selecting, `Ctrl+X` and `Ctrl+V`, `Ctrl+Z` to undo, `Ctrl+Shift+Z` or `Ctrl+Y` to redo. Typing stays instant in a file of several megabytes.

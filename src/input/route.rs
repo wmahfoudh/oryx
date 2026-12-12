@@ -191,8 +191,8 @@ pub enum First {
 /// each rung, the quit included, takes its own press. The same held
 /// key kept repeating into the window after a dialog closed on it.
 ///
-/// A held `F9` repeats too: typewriter mode is switched by a press,
-/// and a repeat would switch it back.
+/// A held `F8` or `F9` repeats too: focus mode and typewriter mode are
+/// switched by a press, and a repeat would switch them back.
 ///
 /// The toggles stay global so that their chord closes the dialog it
 /// opened. Each other key feeds an open dialog.
@@ -211,7 +211,12 @@ pub fn first(owner: KeyOwner, editing: bool, repeat: bool, command: Option<Comma
                 First::Question
             }
         }
-        _ if repeat && matches!(command, Some(Command::Quit | Command::Typewriter)) => {
+        _ if repeat
+            && matches!(
+                command,
+                Some(Command::Quit | Command::Typewriter | Command::Focus)
+            ) =>
+        {
             First::Nobody
         }
         (_, Some(cmd)) => First::Toggle(cmd),
@@ -781,6 +786,24 @@ mod tests {
         }
     }
 
+    /// A held `F8` repeats, and focus mode must not flip at each
+    /// repeat, as typewriter mode at a held `F9`.
+    #[test]
+    fn a_held_f8_switches_focus_mode_once() {
+        let cmd = Some(Command::Focus);
+        for owner in [KeyOwner::Text, KeyOwner::Code] {
+            for editing in [false, true] {
+                let reader = first(owner, editing, false, cmd);
+                assert_eq!(
+                    after(reader, cmd, false, false, false),
+                    After::Command(Command::Focus),
+                    "{owner:?}, editing {editing}"
+                );
+                assert_eq!(first(owner, editing, true, cmd), First::Nobody);
+            }
+        }
+    }
+
     /// One press past the record of the held keys: what is open, the
     /// sidebar having the keys of its pane, the press, and whether the
     /// key function that is asked takes it.
@@ -826,9 +849,14 @@ mod tests {
             }
             return acts;
         }
-        // Typewriter mode came after the route: the repeat of its key
-        // is dropped as the quit's is.
-        if repeat && matches!(resolved, Some(Command::Quit | Command::Typewriter)) {
+        // Typewriter mode and focus mode came after the route: the
+        // repeat of their keys is dropped as the quit's is.
+        if repeat
+            && matches!(
+                resolved,
+                Some(Command::Quit | Command::Typewriter | Command::Focus)
+            )
+        {
             return acts;
         }
         match resolved {
@@ -964,6 +992,6 @@ mod tests {
                 }
             }
         }
-        assert_eq!(cases, 2 * 3 * 2 * 2 * 2 * 3 * 32 * 68);
+        assert_eq!(cases, 2 * 3 * 2 * 2 * 2 * 3 * 32 * 69);
     }
 }

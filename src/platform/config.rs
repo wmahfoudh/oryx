@@ -85,6 +85,16 @@ pub struct Config {
     /// at the middle of the window while the text scrolls; off by
     /// default. An on/off row in the settings dialog, and `F9`.
     pub typewriter_mode: bool,
+    /// Focus mode: whether the editor dims the text around the rows of
+    /// the caret; off by default. A row in the settings dialog, and
+    /// `F8`.
+    pub focus_mode: bool,
+    /// The rows focus mode leaves in full color, the caret's row in
+    /// their middle; 3 by default. The row in the settings dialog
+    /// offers 1, 3, 5, 7 and 9, and `F8` turns the mode on at this
+    /// number. A value written by hand is honored as it stands, from 1
+    /// to 9: an even number has its extra row under the caret's.
+    pub focus_lines: u32,
     /// The most characters a line shows in a text file and in the
     /// editor of a markdown file: the text column is capped at that
     /// width and centered. None, the default, is the page's width, and
@@ -181,6 +191,8 @@ impl Default for Config {
             input_method: false,
             copy_on_right_click: false,
             typewriter_mode: false,
+            focus_mode: false,
+            focus_lines: crate::edit::focus::LINES_DEFAULT,
             text_width: None,
             code_text_spacing: SPACING_STANDARD,
             markdown_spacing: SPACING_STANDARD,
@@ -462,6 +474,7 @@ impl Config {
             UI_SCALE_MAX,
         ));
         self.save_after_pause = self.save_after_pause.min(crate::edit::autosave::PAUSE_MAX);
+        self.focus_lines = self.focus_lines.clamp(1, crate::edit::focus::LINES_MAX);
         self.text_width = self
             .text_width
             .filter(|&chars| chars > 0)
@@ -854,6 +867,8 @@ mod tests {
             input_method: true,
             copy_on_right_click: true,
             typewriter_mode: true,
+            focus_mode: true,
+            focus_lines: 7,
             text_width: Some(70),
             code_text_spacing: 130,
             markdown_spacing: 70,
@@ -1276,6 +1291,41 @@ mod tests {
         assert!(text.contains("typewriter_mode = true"), "{text}");
         assert!(on_disk.typewriter_mode, "the choice is kept");
         assert_eq!(on_disk.theme, "nord");
+    }
+
+    #[test]
+    fn focus_mode_starts_off_at_three_lines_and_a_save_keeps_both() {
+        let defaults = Config::default();
+        assert!(!defaults.focus_mode);
+        assert_eq!(defaults.focus_lines, 3);
+        let path = temp_path("no-focus-key.toml");
+        std::fs::write(&path, "theme = \"nord\"\n").unwrap();
+        let (mut config, seen) = load_with_baseline(&path);
+        assert!(!config.focus_mode, "an older config reads off");
+        assert_eq!(config.focus_lines, 3, "an older config reads three lines");
+        config.focus_mode = true;
+        config.focus_lines = 5;
+        let _ = save_changes(&path, &config, &seen);
+        let text = std::fs::read_to_string(&path).unwrap();
+        let on_disk = load_from(&path);
+        std::fs::remove_file(&path).unwrap();
+        assert!(text.contains("focus_mode = true"), "{text}");
+        assert!(text.contains("focus_lines = 5"), "{text}");
+        assert!(
+            on_disk.focus_mode && on_disk.focus_lines == 5,
+            "the choice is kept"
+        );
+        assert_eq!(on_disk.theme, "nord");
+    }
+
+    #[test]
+    fn the_lines_of_focus_mode_are_held_from_one_to_nine() {
+        let path = temp_path("focus-lines.toml");
+        for (written, read) in [(0, 1), (1, 1), (4, 4), (9, 9), (40, 9)] {
+            std::fs::write(&path, format!("focus_lines = {written}\n")).unwrap();
+            assert_eq!(load_from(&path).focus_lines, read, "{written} in the file");
+        }
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]
