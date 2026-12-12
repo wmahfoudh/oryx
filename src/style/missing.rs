@@ -41,9 +41,10 @@ const SPLIT_VOWELS: [u32; 5] = [0x17BE, 0x17BF, 0x17C0, 0x17C4, 0x17C5];
 const SPLIT_PART: u32 = 0x17C1;
 
 /// harfrust's Thai shaper asks a face with no Thai tables for one of
-/// these private-use characters in place of a mark that follows no
-/// consonant, the Windows ones first, then the Mac ones (`pua_shape` in
-/// `ot_shaper_thai.rs`, in 0.5.2).
+/// these private-use characters in place of a mark it moves, a mark
+/// that follows no consonant among them, or of a consonant whose tail a
+/// vowel under it would meet. It asks for the Windows ones first, then
+/// the Mac ones (`pua_shape` in `ot_shaper_thai.rs`, in 0.5.2).
 const THAI_PUA: [(u32, u32); 2] = [(0xF700, 0xF71A), (0xF884, 0xF89E)];
 
 /// harfrust's table for a Macintosh Roman subtable (`hb/charmap.rs` in
@@ -186,7 +187,7 @@ fn drawn_otherwise(c: char) -> bool {
 /// For each character under `PLAIN_FROM`, whether it stays out of the
 /// face: the shaper draws it from other glyphs, it is a part of a
 /// character some face holds, or the shaper asks for it in place of a
-/// Thai mark. Held by the face, such a character would end the search
+/// Thai character. Held by the face, such a character would end the search
 /// before a font that draws what the text holds: the shaper asks a face
 /// that lacks a character for its parts, so a face that held the jamo
 /// would draw a Korean syllable as two or three boxes, before the Korean
