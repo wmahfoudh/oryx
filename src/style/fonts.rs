@@ -294,7 +294,10 @@ impl FontStore {
     }
 
     /// Every selectable family: the bundled faces first, defaults then
-    /// the script faces, then system families sorted by name.
+    /// the script faces, then system families sorted by name. A family
+    /// whose name starts with a dot is a hidden system font of macOS,
+    /// such as LastResort, which draws each character as a placeholder,
+    /// and is not offered.
     pub fn families(&self) -> Vec<String> {
         let bundled = [
             CODE_FAMILY.to_string(),
@@ -307,7 +310,12 @@ impl FontStore {
             .db()
             .faces()
             .filter_map(|face| face.families.first().map(|(name, _)| name.clone()))
-            .filter(|name| !bundled.contains(name) && name != MATH_FAMILY && name != MISSING_FAMILY)
+            .filter(|name| {
+                !bundled.contains(name)
+                    && name != MATH_FAMILY
+                    && name != MISSING_FAMILY
+                    && !name.starts_with('.')
+            })
             .collect();
         system.sort();
         system.dedup();
@@ -375,6 +383,30 @@ mod tests {
         assert_eq!(families[1], BODY_FAMILY);
         assert_eq!(families[2], ARABIC_FAMILY);
         assert_eq!(families[3], HEBREW_FAMILY);
+    }
+
+    #[test]
+    fn the_list_leaves_out_a_family_whose_name_starts_with_a_dot() {
+        use cosmic_text::fontdb::{FaceInfo, Language, Source, Stretch, Style, ID};
+        let mut store = FontStore::new();
+        let data =
+            std::sync::Arc::new(include_bytes!("../../assets/fonts/DejaVuSans.ttf").to_vec());
+        for name in [".Hidden Test", "Shown Test"] {
+            store.font_system.db_mut().push_face_info(FaceInfo {
+                id: ID::dummy(),
+                source: Source::Binary(data.clone()),
+                index: 0,
+                families: vec![(name.to_string(), Language::English_UnitedStates)],
+                post_script_name: name.replace([' ', '.'], ""),
+                style: Style::Normal,
+                weight: Weight::NORMAL,
+                stretch: Stretch::Normal,
+                monospaced: false,
+            });
+        }
+        let families = store.families();
+        assert!(!families.contains(&".Hidden Test".to_string()));
+        assert!(families.contains(&"Shown Test".to_string()));
     }
 
     /// Segments mapped back onto the text they cover, for readable
