@@ -153,8 +153,8 @@ impl Sink {
 }
 
 /// A face the export needs, the glyphs it must carry, what they say and
-/// how wide they are. The widths come from the shaper rather than from
-/// the face, so the reader's pen lands where the shaper's did.
+/// how wide they are. The widths are the face's own advances, and
+/// `show` steps the pen wherever the shaper put a glyph elsewhere.
 struct FaceUse {
     remapper: GlyphRemapper,
     text: HashMap<u16, String>,
@@ -164,7 +164,8 @@ struct FaceUse {
 }
 
 /// One glyph to write: its code in the subset of its face, where it
-/// sits and how far it advances.
+/// sits, and how far the reader's pen moves after it, which is the
+/// width the font records for the code, not the width of this use.
 struct Shown {
     cid: u16,
     x: f32,
@@ -838,14 +839,20 @@ impl Builder {
                 if !says.is_empty() {
                     entry.text.entry(cid).or_insert(says);
                 }
-                entry
-                    .widths
-                    .entry(cid)
-                    .or_insert(glyph.width * GLYPH_UNITS / segment.size);
+                // The font records one width for a code, and the
+                // reader's pen moves by it at each use. It is the
+                // face's own advance, so a kerned pair is a small step
+                // back from it: a width taken from a use could be a
+                // kerned one, and the step forward at the next use
+                // reads as a space between two letters.
+                let recorded = *entry.widths.entry(cid).or_insert_with(|| {
+                    face_advance(fonts, face, glyph.id)
+                        .unwrap_or(glyph.width * GLYPH_UNITS / segment.size)
+                });
                 Shown {
                     cid,
                     x: glyph.x,
-                    width: glyph.width,
+                    width: recorded * segment.size / GLYPH_UNITS,
                 }
             })
             .collect()
@@ -1356,6 +1363,20 @@ fn shape_text(
     segments_from(shape_text_data(fonts, &job), size, color, baseline)
 }
 
+/// The advance the face records for a glyph, in thousandths of the
+/// size. None for a face that cannot be read or has no advance for it.
+fn face_advance(fonts: &FontStore, face: FaceId, glyph: u16) -> Option<f32> {
+    fonts
+        .font_system
+        .db()
+        .with_face_data(face, |data, index| {
+            let face = ttf_parser::Face::parse(data, index).ok()?;
+            let advance = face.glyph_hor_advance(ttf_parser::GlyphId(glyph))?;
+            Some(f32::from(advance) * GLYPH_UNITS / f32::from(face.units_per_em()))
+        })
+        .flatten()
+}
+
 /// The glyph a face's character map gives `c`, the one the shaper
 /// starts from before any substitution.
 fn nominal_glyph(fonts: &FontStore, face: FaceId, c: char) -> Option<u16> {
@@ -1407,6 +1428,24 @@ fn split(group: &str, ids: &[u16], mut nominal: impl FnMut(char) -> Option<u16>)
     says
 }
 
+/// How far the pen moves back before each glyph of a segment that
+/// starts at `start`, in thousandths of the size, as the array of `TJ`
+/// takes it. None where the pen is at the glyph's place already.
+fn adjustments(ids: &[Shown], start: f32, size: f32) -> Vec<Option<f32>> {
+    let mut pen = start;
+    ids.iter()
+        .map(|glyph| {
+            let back = ((glyph.x - pen).abs() > 0.001).then(|| {
+                let back = -(glyph.x - pen) * GLYPH_UNITS / size;
+                pen = glyph.x;
+                back
+            });
+            pen += glyph.width;
+            back
+        })
+        .collect()
+}
+
 /// Shows one segment. The glyphs are positioned by their shaped offsets
 /// rather than by the reader's idea of the advances, so a line lands
 /// where the layout put it whatever the font does with kerning.
@@ -1421,16 +1460,13 @@ fn show(content: &mut Content, segment: &Segment, ids: &[Shown], index: usize, b
     content.set_text_matrix([1.0, 0.0, 0.0, 1.0, segment.x, baseline]);
     let mut positioned = content.show_positioned();
     let mut items = positioned.items();
-    // The pen walks by the same advances the reader will use, so an
-    // adjustment appears only where shaping moved a glyph off them.
-    let mut pen = segment.x;
-    for glyph in ids {
-        if (glyph.x - pen).abs() > 0.001 {
-            items.adjust(-(glyph.x - pen) * GLYPH_UNITS / segment.size);
-            pen = glyph.x;
+    // The pen walks by the advances the reader will use, so a number
+    // appears only where shaping put a glyph elsewhere.
+    for (glyph, back) in ids.iter().zip(adjustments(ids, segment.x, segment.size)) {
+        if let Some(back) = back {
+            items.adjust(back);
         }
         items.show(Str(&glyph.cid.to_be_bytes()));
-        pen += glyph.width;
     }
     items.finish();
     positioned.finish();
@@ -1770,6 +1806,100 @@ mod tests {
             says("x\u{304}\u{304}", &[10, 11, 11]),
             ["x", "\u{304}", "\u{304}"]
         );
+    }
+
+    /// `text` shaped in `family` and recorded as a run of a page, then
+    /// drawn as a reader of the PDF draws it: the pen starts at the
+    /// segment's place, moves back by each number `show` writes
+    /// (`adjustments`), and moves on by the width the font records for
+    /// each glyph. For each glyph written: where the reader puts it,
+    /// where the layout put it, its code and the step back before it.
+    /// Beside them, whether the shaper gave one glyph two widths,
+    /// without which the places prove nothing.
+    #[allow(clippy::type_complexity)]
+    fn replayed(text: &str, family: &str) -> (Vec<(f32, f32, u16, Option<f32>)>, bool) {
+        let mut fonts = FontStore::new();
+        let mut builder = Builder::new();
+        let color = Rgba {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 255,
+        };
+        let segments = shape_text(
+            &mut fonts, text, family, 400, false, 11.0, 40.0, 0.0, 100.0, color,
+        );
+        let mut places = Vec::new();
+        let mut first: HashMap<(FaceId, u16), f32> = HashMap::new();
+        let mut varied = false;
+        for segment in &segments {
+            for glyph in &segment.glyphs {
+                let seen = *first.entry((segment.face, glyph.id)).or_insert(glyph.width);
+                varied |= (seen - glyph.width).abs() > 0.01;
+            }
+            let ids = builder.register(&fonts, segment, text);
+            let widths = &builder.faces[&segment.face].widths;
+            let mut pen = segment.x;
+            for (glyph, back) in ids.iter().zip(adjustments(&ids, segment.x, segment.size)) {
+                if let Some(back) = back {
+                    pen -= back * segment.size / GLYPH_UNITS;
+                }
+                places.push((pen, glyph.x, glyph.cid, back));
+                pen += widths[&glyph.cid] * segment.size / GLYPH_UNITS;
+            }
+        }
+        (places, varied)
+    }
+
+    /// Kerning gives one glyph several widths, and the font of the PDF
+    /// records one: each glyph is still drawn where the layout put it.
+    #[test]
+    fn kerned_letters_are_drawn_where_the_layout_put_them() {
+        let (places, varied) = replayed(
+            "AVAVA WAWA To Tour rare Type AVAVA",
+            crate::style::fonts::BODY_FAMILY,
+        );
+        assert!(varied, "no glyph of the text has two widths");
+        assert!(places.len() > 20, "{} glyphs", places.len());
+        for (reader, layout, cid, _) in &places {
+            assert!(
+                (reader - layout).abs() < 0.01,
+                "code {cid}: the reader draws it at {reader}, the layout put it at {layout}"
+            );
+        }
+    }
+
+    /// Inside a word no step goes forward by more than a tenth of the
+    /// size, which a reader takes for a space between two letters: the
+    /// width of a code is the face's advance, not a kerned one that a
+    /// first use left, and a kerned pair is a step back.
+    #[test]
+    fn a_kerned_pair_is_a_step_back_from_the_face_s_advance() {
+        let (places, varied) = replayed("ToTheTypeAVAWATrTh", crate::style::fonts::BODY_FAMILY);
+        assert!(varied, "no glyph of the text has two widths");
+        let steps: Vec<f32> = places.iter().filter_map(|place| place.3).collect();
+        assert!(!steps.is_empty(), "no kerned pair in the text");
+        for back in steps {
+            assert!(back > -100.0, "a step forward of {} thousandths", -back);
+        }
+    }
+
+    /// A thin space the face lacks is drawn with the glyph of the
+    /// space, at another width: whichever comes first, each is drawn
+    /// where the layout put it, with the glyphs after it.
+    #[test]
+    fn a_space_at_another_width_is_drawn_where_the_layout_put_it() {
+        for text in ["aa\u{2009}bb cc dd", "aa bb\u{2009}cc dd"] {
+            let (places, varied) = replayed(text, crate::style::fonts::CODE_FAMILY);
+            assert!(varied, "{text:?}: no glyph has two widths");
+            assert_eq!(places.len(), 11, "{text:?}");
+            for (reader, layout, cid, _) in &places {
+                assert!(
+                    (reader - layout).abs() < 0.01,
+                    "{text:?}, code {cid}: the reader draws it at {reader}, the layout put it at {layout}"
+                );
+            }
+        }
     }
 
     /// A height far down a huge file lands at its place on its page
