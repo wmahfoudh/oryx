@@ -626,6 +626,93 @@ fn a_character_no_font_has_embeds_the_face_of_its_box() {
     );
 }
 
+/// What a reader copies from the first page when it knows the map of
+/// each font and nothing else: lopdf reads no `/ActualText`.
+fn copied(source: &str) -> String {
+    let doc = markdown::parse(source);
+    let pdf = Pdf::load_mem(&export_to_bytes(&doc, PageSize::A4)).unwrap();
+    pdf.extract_text(&[1]).expect("text extracts")
+}
+
+/// The characters of `text` that `keep` accepts, in their order.
+fn only(text: &str, keep: impl Fn(char) -> bool) -> String {
+    text.chars().filter(|c| keep(*c)).collect()
+}
+
+/// A letter drawn with a separate mark is two glyphs for one group of
+/// characters: each glyph reads as its own character, so the pair is
+/// copied once and a later plain letter has no mark.
+#[test]
+fn a_letter_with_a_combining_mark_is_copied_once() {
+    let text = copied("x\u{304} first, then a plain x.");
+    let letters = only(&text, |c| !c.is_whitespace());
+    assert_eq!(letters, "x\u{304}first,thenaplainx.", "got {text:?}");
+}
+
+#[test]
+fn arabic_vowel_marks_are_copied_with_their_letters() {
+    let source = "\u{643}\u{64e}\u{62a}\u{64e}\u{628}\u{64e}\n\n\u{643}\u{62a}\u{628}\n\n\u{643}\u{64f}\u{62a}\u{650}\u{628}\u{64e}";
+    let arabic = |c: char| ('\u{600}'..='\u{6ff}').contains(&c);
+    let text = copied(source);
+    assert_eq!(only(&text, arabic), only(source, arabic), "got {text:?}");
+}
+
+/// Each letter is copied once, with its own points. Two points on one
+/// letter come in the order the shaper drew them, which is an
+/// equivalent text: the points of a letter are compared as a set.
+#[test]
+fn hebrew_points_are_copied_with_their_letters() {
+    let source = "\u{5e9}\u{5b8}\u{5c1}\u{5dc}\u{5d5}\u{5b9}\u{5dd}\n\n\u{5e9}\u{5dc}\u{5d5}\u{5dd}\n\n\u{5e9}\u{5b5}\u{5c1}\u{5dc}\u{5b4}\u{5dd}";
+    let hebrew = |c: char| ('\u{590}'..='\u{5ff}').contains(&c);
+    let letters = |text: &str| {
+        let mut groups: Vec<Vec<char>> = Vec::new();
+        for c in only(text, hebrew).chars() {
+            match groups.last_mut() {
+                Some(group) if !('\u{5d0}'..='\u{5ea}').contains(&c) => group.push(c),
+                _ => groups.push(vec![c]),
+            }
+        }
+        for group in &mut groups {
+            group[1..].sort_unstable();
+        }
+        groups
+    };
+    let text = copied(source);
+    assert_eq!(letters(&text), letters(source), "got {text:?}");
+}
+
+/// A tab is drawn as a space: it reads as one, and a tab that comes
+/// before the first space of a font does not turn each space into a tab.
+#[test]
+fn a_tab_before_the_first_space_leaves_each_space_a_space() {
+    let text = copied("```\n\tif x {\n\t\ty = 1 2 3;\n\t}\n```\n");
+    assert!(!text.contains('\t'), "got {text:?}");
+    assert!(text.contains("y = 1 2 3;"), "got {text:?}");
+}
+
+/// A soft hyphen is drawn as a space of no width: it is not written,
+/// whether it comes before the first space of a font or after it.
+#[test]
+fn a_soft_hyphen_is_not_copied_and_each_space_stays_a_space() {
+    for source in ["hy\u{ad}phen then a b c.", "a b c then hy\u{ad}phen."] {
+        let text = copied(source);
+        let wanted = source.replace('\u{ad}', "");
+        assert!(text.contains(&wanted), "{source:?} gave {text:?}");
+    }
+}
+
+/// The same for the zero-width non-joiner of a Persian word.
+#[test]
+fn a_zero_width_non_joiner_is_not_copied_and_each_space_stays_a_space() {
+    let source = "\u{645}\u{6cc}\u{200c}\u{62e}\u{648}\u{627}\u{647}\u{645} \u{6a9}\u{62a}\u{627}\u{628} \u{62e}\u{648}\u{628}";
+    let text = copied(source);
+    assert_eq!(
+        text.trim(),
+        only(source, |c| c != '\u{200c}'),
+        "got {text:?}"
+    );
+}
+
 /// A spec-conformant pairing for CFF faces: CIDFontType0 with FontFile3.
 /// The bundled defaults are TrueType, so the case only shows with an
 /// installed OpenType/CFF family; the test hunts for one and skips with

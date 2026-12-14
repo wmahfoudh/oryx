@@ -163,6 +163,14 @@ struct FaceUse {
     index: usize,
 }
 
+/// One glyph to write: its code in the subset of its face, where it
+/// sits and how far it advances.
+struct Shown {
+    cid: u16,
+    x: f32,
+    width: f32,
+}
+
 /// One shaped glyph: what to draw, where it sits, how far it advances,
 /// and the byte range of its text inside the run's.
 struct Glyph {
@@ -236,6 +244,9 @@ pub struct Builder {
     /// Math glyph advances in ems, read once per glyph from the math
     /// face's own metrics.
     math_widths: HashMap<u16, f32>,
+    /// The glyph a face's character map gives a character, asked once
+    /// per face and character (`nominal_glyph`).
+    nominal: HashMap<(FaceId, char), Option<u16>>,
     contents: Vec<PageContent>,
     /// The sliced face writing: first-use order, and how many are out.
     face_queue: Option<Vec<FaceId>>,
@@ -292,6 +303,7 @@ impl Builder {
             bitmap: HashMap::new(),
             glyph_images: HashMap::new(),
             math_widths: HashMap::new(),
+            nominal: HashMap::new(),
             contents: Vec::new(),
             face_queue: None,
             faces_written: 0,
@@ -450,7 +462,10 @@ impl Builder {
                 self.draw_bitmap_segment(content, &segment, top, geometry, fonts, images);
                 continue;
             }
-            let ids = self.register(&segment, &text);
+            let ids = self.register(fonts, &segment, &text);
+            if ids.is_empty() {
+                continue;
+            }
             if !used.contains(&segment.face) {
                 used.push(segment.face);
             }
@@ -506,14 +521,17 @@ impl Builder {
                 x: first.x,
                 baseline: first.y,
             };
-            let ids = self.register(&segment, &text);
+            let ids = self.register(fonts, &segment, &text);
+            i = j;
+            if ids.is_empty() {
+                continue;
+            }
             if !used.contains(&face) {
                 used.push(face);
             }
             let index = self.faces[&face].index;
             let baseline = device_y(segment.baseline, page.top, geometry);
             show(content, &segment, &ids, index, baseline);
-            i = j;
         }
     }
 
@@ -722,7 +740,10 @@ impl Builder {
                 );
                 continue;
             }
-            let ids = self.register(segment, &number.to_string());
+            let ids = self.register(fonts, segment, &number.to_string());
+            if ids.is_empty() {
+                continue;
+            }
             if !used.contains(&segment.face) {
                 used.push(segment.face);
             }
@@ -732,33 +753,100 @@ impl Builder {
     }
 
     /// Records a segment's glyphs against its face and returns the
-    /// subset ids to write, so the content stream and the embedded font
-    /// agree on what a code means. `text` is the shaped source the
-    /// glyph byte ranges slice; a cid seen before allocates nothing.
-    fn register(&mut self, segment: &Segment, text: &str) -> Vec<(u16, f32)> {
+    /// glyphs to write with their subset ids, so the content stream and
+    /// the embedded font agree on what a code means. `text` is the
+    /// run's source, which the glyph byte ranges slice. It is read as
+    /// the shaper read it (`fonts::shapable`), so a tab says the space
+    /// it is drawn as. A cid seen before allocates nothing, and a
+    /// segment with no glyph to write records no face.
+    ///
+    /// What a code says to a reader that copies or searches:
+    /// - a glyph alone for its characters says them;
+    /// - in a group of several glyphs each glyph says its own
+    ///   characters (`split`), or a letter and its mark would each say
+    ///   the pair;
+    /// - the glyph of the space says a space and the glyph of the
+    ///   hyphen-minus a hyphen-minus, whatever used them first: the
+    ///   shaper draws a space or a hyphen the face lacks with them;
+    /// - any other code keeps the first text it is used with, and a
+    ///   glyph that says nothing leaves its code free for a later use.
+    ///
+    /// A character the shaper drew as a space of no width (a soft
+    /// hyphen, a zero-width joiner or non-joiner, a direction mark) is
+    /// not written: its code is the space's.
+    fn register(&mut self, fonts: &FontStore, segment: &Segment, text: &str) -> Vec<Shown> {
+        let text = crate::style::fonts::shapable(text);
+        let face = segment.face;
+        let cache = &mut self.nominal;
+        let mut nominal = |c: char| {
+            *cache
+                .entry((face, c))
+                .or_insert_with(|| nominal_glyph(fonts, face, c))
+        };
+        let glyphs = &segment.glyphs;
+        // The glyphs to write, each with the characters it says.
+        let mut said: Vec<(usize, String)> = Vec::with_capacity(glyphs.len());
+        let mut at = 0;
+        while at < glyphs.len() {
+            let (start, end) = (glyphs[at].start, glyphs[at].end);
+            let mut to = at + 1;
+            while to < glyphs.len() && glyphs[to].start == start && glyphs[to].end == end {
+                to += 1;
+            }
+            let group = &text[start..end];
+            if to - at == 1 {
+                let glyph = &glyphs[at];
+                let unseen = glyph.width == 0.0
+                    && !group.is_empty()
+                    && !group.chars().all(char::is_whitespace)
+                    && nominal(' ') == Some(glyph.id);
+                if !unseen {
+                    said.push((at, group.to_string()));
+                }
+            } else {
+                let ids: Vec<u16> = glyphs[at..to].iter().map(|glyph| glyph.id).collect();
+                for (offset, own) in split(group, &ids, &mut nominal).into_iter().enumerate() {
+                    said.push((at + offset, own));
+                }
+            }
+            at = to;
+        }
+        if said.is_empty() {
+            return Vec::new();
+        }
+        let (space, hyphen) = (nominal(' '), nominal('-'));
         let count = self.faces.len();
         let alloc = &mut self.alloc;
-        let entry = self.faces.entry(segment.face).or_insert_with(|| FaceUse {
+        let entry = self.faces.entry(face).or_insert_with(|| FaceUse {
             remapper: GlyphRemapper::new(),
             text: HashMap::new(),
             widths: HashMap::new(),
             id: alloc.next(),
             index: count,
         });
-        segment
-            .glyphs
-            .iter()
-            .map(|glyph| {
+        said.into_iter()
+            .map(|(index, own)| {
+                let glyph = &glyphs[index];
                 let cid = entry.remapper.remap(glyph.id);
-                entry
-                    .text
-                    .entry(cid)
-                    .or_insert_with(|| text[glyph.start..glyph.end].to_string());
+                let says = if Some(glyph.id) == space {
+                    " ".to_string()
+                } else if Some(glyph.id) == hyphen {
+                    "-".to_string()
+                } else {
+                    own
+                };
+                if !says.is_empty() {
+                    entry.text.entry(cid).or_insert(says);
+                }
                 entry
                     .widths
                     .entry(cid)
                     .or_insert(glyph.width * GLYPH_UNITS / segment.size);
-                (cid, glyph.x)
+                Shown {
+                    cid,
+                    x: glyph.x,
+                    width: glyph.width,
+                }
             })
             .collect()
     }
@@ -896,6 +984,7 @@ fn finish(builder: Builder, job: &Job, fonts: &FontStore) -> Result<Option<Vec<u
         bitmap: _,
         glyph_images: _,
         math_widths: _,
+        nominal: _,
         catalog_id,
         tree_id,
         info_id,
@@ -1267,10 +1356,61 @@ fn shape_text(
     segments_from(shape_text_data(fonts, &job), size, color, baseline)
 }
 
+/// The glyph a face's character map gives `c`, the one the shaper
+/// starts from before any substitution.
+fn nominal_glyph(fonts: &FontStore, face: FaceId, c: char) -> Option<u16> {
+    fonts
+        .font_system
+        .db()
+        .with_face_data(face, |data, index| {
+            ttf_parser::Face::parse(data, index)
+                .ok()
+                .and_then(|face| face.glyph_index(c))
+                .map(|glyph| glyph.0)
+        })
+        .flatten()
+}
+
+/// The characters each glyph of a group says, for the glyphs `ids`
+/// drawn together for the characters of `group`. A glyph that the
+/// face's character map gives to a character of the group not yet
+/// taken says that character: a letter and its mark, each with its
+/// glyph. The first glyph left says the characters left, in their
+/// order: a letter in a form the shaper chose, with what joined it.
+/// Any other glyph says nothing, and characters left with no glyph are
+/// in no code.
+fn split(group: &str, ids: &[u16], mut nominal: impl FnMut(char) -> Option<u16>) -> Vec<String> {
+    let chars: Vec<char> = group.chars().collect();
+    let mut taken = vec![false; chars.len()];
+    let mut says = vec![String::new(); ids.len()];
+    let mut first_left = None;
+    for (index, id) in ids.iter().enumerate() {
+        let own = (0..chars.len()).find(|&at| !taken[at] && nominal(chars[at]) == Some(*id));
+        match own {
+            Some(at) => {
+                taken[at] = true;
+                says[index].push(chars[at]);
+            }
+            None => {
+                first_left.get_or_insert(index);
+            }
+        }
+    }
+    if let Some(index) = first_left {
+        says[index] = chars
+            .iter()
+            .zip(&taken)
+            .filter(|(_, taken)| !**taken)
+            .map(|(c, _)| *c)
+            .collect();
+    }
+    says
+}
+
 /// Shows one segment. The glyphs are positioned by their shaped offsets
 /// rather than by the reader's idea of the advances, so a line lands
 /// where the layout put it whatever the font does with kerning.
-fn show(content: &mut Content, segment: &Segment, ids: &[(u16, f32)], index: usize, baseline: f32) {
+fn show(content: &mut Content, segment: &Segment, ids: &[Shown], index: usize, baseline: f32) {
     if ids.is_empty() {
         return;
     }
@@ -1284,12 +1424,12 @@ fn show(content: &mut Content, segment: &Segment, ids: &[(u16, f32)], index: usi
     // The pen walks by the same advances the reader will use, so an
     // adjustment appears only where shaping moved a glyph off them.
     let mut pen = segment.x;
-    for ((cid, x), glyph) in ids.iter().zip(&segment.glyphs) {
-        if (x - pen).abs() > 0.001 {
-            items.adjust(-(x - pen) * GLYPH_UNITS / segment.size);
-            pen = *x;
+    for glyph in ids {
+        if (glyph.x - pen).abs() > 0.001 {
+            items.adjust(-(glyph.x - pen) * GLYPH_UNITS / segment.size);
+            pen = glyph.x;
         }
-        items.show(Str(&cid.to_be_bytes()));
+        items.show(Str(&glyph.cid.to_be_bytes()));
         pen += glyph.width;
     }
     items.finish();
@@ -1579,6 +1719,58 @@ fn deflate(data: &[u8]) -> Vec<u8> {
 mod tests {
     use super::*;
     use crate::export::{Orientation, PageSize};
+
+    /// `split` with a face whose character map gives `x` glyph 10, a
+    /// combining macron glyph 11, the Arabic fatha glyph 12, the
+    /// Devanagari letter ka glyph 13 and its vowel sign i glyph 14.
+    fn says(group: &str, ids: &[u16]) -> Vec<String> {
+        split(group, ids, |c| match c {
+            'x' => Some(10),
+            '\u{304}' => Some(11),
+            '\u{64e}' => Some(12),
+            '\u{915}' => Some(13),
+            '\u{93f}' => Some(14),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn a_letter_and_its_mark_each_say_their_character() {
+        assert_eq!(says("x\u{304}", &[10, 11]), ["x", "\u{304}"]);
+    }
+
+    /// The Arabic letter is drawn in a form the character map does not
+    /// name, glyph 90: it says what its mark leaves.
+    #[test]
+    fn a_letter_in_a_form_of_its_own_says_what_its_mark_leaves() {
+        assert_eq!(says("\u{643}\u{64e}", &[90, 12]), ["\u{643}", "\u{64e}"]);
+        assert_eq!(says("\u{643}\u{64e}", &[12, 90]), ["\u{64e}", "\u{643}"]);
+    }
+
+    /// The vowel sign is drawn before its letter: each glyph still says
+    /// its own character.
+    #[test]
+    fn glyphs_drawn_in_another_order_say_their_own_characters() {
+        assert_eq!(says("\u{915}\u{93f}", &[14, 13]), ["\u{93f}", "\u{915}"]);
+    }
+
+    #[test]
+    fn the_first_glyph_left_says_the_characters_left_and_the_others_nothing() {
+        assert_eq!(says("ab\u{304}", &[90, 91, 11]), ["ab", "", "\u{304}"]);
+    }
+
+    #[test]
+    fn a_character_with_no_glyph_left_is_in_no_code() {
+        assert_eq!(says("x\u{200d}\u{304}", &[10, 11]), ["x", "\u{304}"]);
+    }
+
+    #[test]
+    fn a_glyph_drawn_twice_says_one_character_each_time() {
+        assert_eq!(
+            says("x\u{304}\u{304}", &[10, 11, 11]),
+            ["x", "\u{304}", "\u{304}"]
+        );
+    }
 
     /// A height far down a huge file lands at its place on its page
     /// (Task 418).
