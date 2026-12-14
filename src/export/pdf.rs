@@ -1659,7 +1659,15 @@ fn adjustments(ids: &[Shown], start: f32, size: f32) -> Vec<Option<f32>> {
 /// 1.27, for a text that is not ASCII). A glyph whose code says
 /// nothing is never left out: a reader gives such a code as a
 /// character, the code read as one, and its actual text can be empty.
+///
+/// Codes that spell the group in its decomposed form need no span: a
+/// letter typed composed and drawn in parts is then copied decomposed,
+/// an equivalent text.
 fn span_of(says: &[&str], wanted: &str) -> Option<(std::ops::Range<usize>, String)> {
+    use unicode_normalization::UnicodeNormalization;
+    if says.iter().all(|says| !says.is_empty()) && says.concat().nfd().eq(wanted.nfd()) {
+        return None;
+    }
     let (mut from, mut to, mut rest) = (0, says.len(), wanted);
     while to > from && !says[to - 1].is_empty() && rest.ends_with(says[to - 1]) {
         rest = &rest[..rest.len() - says[to - 1].len()];
@@ -2289,6 +2297,24 @@ mod tests {
         // The same at the head of a group: with the glyph after.
         let head = builder.register(&fonts, &segment(&[w, z], 3), "xwz");
         assert_eq!(head.spans, [(0..1, "xw".to_string())]);
+    }
+
+    /// A letter typed composed and drawn in parts: its codes spell the
+    /// decomposed form, an equivalent text, and no span is written. A
+    /// span for the composed form would hold a last code that says the
+    /// last character, which MuPDF then gives twice.
+    #[test]
+    fn codes_that_spell_the_decomposed_form_need_no_span() {
+        // A Devanagari nnna and a sign below: the na, then the nukta
+        // and the sign drawn as one glyph.
+        assert_eq!(
+            span_of(&["\u{928}", "\u{93c}\u{956}"], "\u{929}\u{956}"),
+            None
+        );
+        // A glyph that says nothing still needs its span.
+        assert!(span_of(&["\u{928}", "\u{93c}", ""], "\u{929}").is_some());
+        // Another letter is not an equivalent text.
+        assert!(span_of(&["\u{928}", "\u{93c}"], "\u{92a}").is_some());
     }
 
     /// The pieces of a stretched arrow of a formula stand side by side
