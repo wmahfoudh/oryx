@@ -82,7 +82,8 @@ use winit::window::{CursorIcon, Window, WindowId};
 mod view;
 
 use view::{
-    click_on_picture, waiting_place, wanted_scroll, By, Page, Place, PressReads, View, Wanted,
+    click_on_picture, open_on_picture, waiting_place, wanted_scroll, By, ClickMark, Page, Place,
+    PressReads, View, Wanted,
 };
 // The tests of the plain parts of the view are in this file.
 #[cfg(test)]
@@ -2711,13 +2712,21 @@ impl App {
         // A jump to the end that still waits is the reader's last
         // movement, and opening the editor is not one.
         let end_waits = self.view.end_waits();
+        // The picture of the wait shows rows the layout does not hold:
+        // the caret is read on it, as a click there is.
+        let pictured = if sel.is_none() {
+            self.caret_on_picture(remembered, view_h)
+        } else {
+            None
+        };
         self.view.drop_waits_keep_steps();
-        let (offset, below, image_bottom) = match (waiting, self.layout.as_ref()) {
-            (Some(place), _) => {
+        let (offset, below, image_bottom) = match (pictured, waiting, self.layout.as_ref()) {
+            (Some((caret, mark)), ..) => (caret.offset, mark.place.below, None),
+            (None, Some(place), _) => {
                 let caret = waiting_caret(&self.document.source, place, remembered);
                 (caret::clamp(&self.document, caret), place.below, None)
             }
-            (None, Some(lay)) => {
+            (None, None, Some(lay)) => {
                 let offset = caret::landing(
                     lay,
                     &self.document,
@@ -2733,7 +2742,7 @@ impl App {
             }
             // The path a reload and a file switch take: the layout is
             // fresh and the file may have shrunk since the mark was set.
-            (None, None) => (
+            (None, None, None) => (
                 caret::clamp(&self.document, remembered.unwrap_or(0)),
                 0.0,
                 None,
@@ -2780,6 +2789,12 @@ impl App {
                 below,
                 line: false,
             });
+        } else if let Some((_, mark)) = pictured {
+            // The caret's row is seated where the picture shows it,
+            // and the picture stays until the measure reaches the row.
+            let (view, mut page) = self.page();
+            view.opened_on_picture(&mut page, mark);
+            self.after_scroll();
         } else if waiting.is_some() {
             // A code or text file keeps its document, and the landing
             // that waited is now the caret's.
@@ -2807,6 +2822,25 @@ impl App {
         self.move_ownership(PaneAct::Right);
         self.wake_caret();
         self.request_redraw();
+    }
+
+    /// The caret and the seat of its row when `Ctrl+E` is read on the
+    /// picture of the wait the last frame painted
+    /// (`View::opens_on_picture`, `open_on_picture`). `remembered` is
+    /// the caret the file was left with. None when the editor opens on
+    /// the layout or on a place that waits.
+    fn caret_on_picture(
+        &mut self,
+        remembered: Option<usize>,
+        view_h: f32,
+    ) -> Option<(Caret, ClickMark)> {
+        let painted = self.preview.as_ref().and_then(|frame| frame.painted);
+        let opens = {
+            let (view, page) = self.page();
+            view.opens_on_picture(&page, painted.is_some())
+        };
+        let (frame, (top, _)) = (self.preview.as_ref()?, painted.filter(|_| opens)?);
+        open_on_picture(&frame.preview, remembered, DocY::from_bits(top), view_h)
     }
 
     /// The state that belongs to a document rather than to the file,
@@ -6529,6 +6563,7 @@ impl App {
     fn apply_replacements(
         &mut self,
         edits: Vec<(std::ops::Range<usize>, String)>,
+        next: bool,
     ) -> Option<usize> {
         let count = edits.len();
         let source = self.document.source.clone();
@@ -6550,7 +6585,10 @@ impl App {
             self.seat_caret_after_edit(after);
         }
         if let Some(state) = self.search.as_mut() {
-            state.seek = Some(after);
+            state.seek = Some(search::Seek {
+                offset: after,
+                next,
+            });
             state.doc_intent = true;
         }
         self.request_redraw();
@@ -6561,7 +6599,7 @@ impl App {
     /// after the splice.
     fn replace_current(&mut self) {
         if let Some(edits) = self.replacement_edits(false) {
-            self.apply_replacements(edits);
+            self.apply_replacements(edits, true);
         }
     }
 
@@ -6570,7 +6608,7 @@ impl App {
     /// corner notice.
     fn replace_all(&mut self) {
         if let Some(edits) = self.replacement_edits(true) {
-            if let Some(count) = self.apply_replacements(edits) {
+            if let Some(count) = self.apply_replacements(edits, false) {
                 self.show_notice(&format!("{count} replaced"));
             }
         }
@@ -6845,10 +6883,11 @@ impl App {
     /// the reading position: the current match becomes the first at or
     /// below the viewport top. Runs inside redraw once layout exists, so
     /// query edits and relayouts from zoom, resize, or reload all land
-    /// here.
-    fn sync_search(&mut self) {
+    /// here. True when the current match is the one after a replace of
+    /// one match (`search::Seek::next`).
+    fn sync_search(&mut self) -> bool {
         if !self.search.as_ref().is_some_and(|s| s.stale) {
-            return;
+            return false;
         }
         // The picture of the wait says where the last view starts
         // while the end of the text waits.
@@ -6859,7 +6898,7 @@ impl App {
         };
         self.preview = picture;
         let Some(lay) = self.layout.as_ref() else {
-            return;
+            return false;
         };
         let scroll = self.view.scroll_y;
         let state = self.search.as_mut().expect("search open");
@@ -6876,7 +6915,10 @@ impl App {
         // A query the reader typed while a request waits for the layout
         // is looked for from the place that request names: the view has
         // not moved yet. The place of a replace comes first.
-        let seek = state.seek.take().or(waiting.filter(|_| asked));
+        let replaced = state.seek.take();
+        let seek = replaced
+            .map(|seek| seek.offset)
+            .or(waiting.filter(|_| asked));
         // When the recompute yields the same match (a recolor or layout
         // growth went stale, not the text or the query), the current one
         // keeps its identity and the view stays put. Otherwise a replace
@@ -6901,6 +6943,7 @@ impl App {
             self.scroll_match_into_view(asked);
         }
         self.refresh_search_rects();
+        replaced.is_some_and(|seek| seek.next)
     }
 
     /// Recomputes the highlight rects for the matches inside the band
@@ -10537,7 +10580,7 @@ impl App {
             }
         }
         let before_search = self.view.scroll_y;
-        self.sync_search();
+        let next_match = self.sync_search();
         self.settle_search_anchor();
         {
             let (view, page) = self.page_at(view_px as f32);
@@ -10550,8 +10593,16 @@ impl App {
         // landing uses. A landing that still waits comes first.
         if self.view.caret_snap && self.view.pending_row.is_none() {
             let (view, mut page) = self.page_at(view_px as f32);
-            view.caret_snap = !view.settle_caret(&mut page);
+            let paid = view.settle_caret(&mut page);
+            view.caret_snap = !paid;
             self.after_scroll();
+            // A replace left the caret at the replaced place, and its
+            // view came after the search's. The next match is shown
+            // again, so that the next Enter replaces what the window
+            // shows. Where both fit, this moves nothing.
+            if next_match && paid {
+                self.scroll_match_into_view(false);
+            }
         }
         // A search step that scrolled re-slides the window so this
         // frame paints the landing, not a cold viewport.

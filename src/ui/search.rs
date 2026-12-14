@@ -34,6 +34,17 @@ const ROW_H: f32 = 36.0;
 /// stand centered on the caret and the pill, level with the toggle.
 pub(crate) const TEXT_DROP: f32 = 2.0;
 
+/// Where the search goes on from after a replace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Seek {
+    /// The source offset the new text ends at.
+    pub offset: usize,
+    /// One match was replaced, and the next Enter replaces the match
+    /// after it: that match is to be in the view. After Replace All
+    /// the view is the caret's.
+    pub next: bool,
+}
+
 /// Live find session: the query as typed, its matches, and the cursor
 /// among them. `stale` marks the matches for recomputation against the
 /// current layout on the next frame; `rects` caches every match's
@@ -57,11 +68,11 @@ pub struct SearchState {
     /// dropped on leaving the editor. Focus lives inside the row, so a
     /// focused replace field without a row cannot exist.
     pub replace: Option<ReplaceRow>,
-    /// A replace happened at this source offset: once the matches
-    /// recompute, the current one seats on the first at or after it,
-    /// wrapping to the first. Consumed by the recompute, however many
-    /// frames the relayout takes to let it run.
-    pub seek: Option<usize>,
+    /// A replace happened: once the matches recompute, the current
+    /// one seats on the first at or after its place, wrapping to the
+    /// first. Consumed by the recompute, however many frames the
+    /// relayout takes to let it run.
+    pub seek: Option<Seek>,
     /// A replace just edited the document, so Ctrl+Z and Ctrl+Shift+Z
     /// pass through to it and take the replacement back. Any key the
     /// bar claims turns them back to the field. Clicks never set this:
