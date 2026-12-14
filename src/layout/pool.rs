@@ -116,6 +116,8 @@ pub(crate) struct GlyphData {
     pub width: f32,
     pub start: usize,
     pub end: usize,
+    /// The glyph is of a right-to-left run.
+    pub rtl: bool,
 }
 
 /// Shapes one text job the way layout shaped its run, splitting the
@@ -175,6 +177,7 @@ pub(crate) fn shape_text_data(
                 width: glyph.w,
                 start: glyph.start,
                 end: glyph.end,
+                rtl: glyph.level.is_rtl(),
             });
         }
     }

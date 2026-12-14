@@ -713,6 +713,61 @@ fn a_zero_width_non_joiner_is_not_copied_and_each_space_stays_a_space() {
     );
 }
 
+/// How many spans of the first page are written with their actual
+/// text, the way a reader that knows `/ActualText` gets the characters
+/// a code of the font cannot say.
+fn actual_texts(source: &str) -> usize {
+    let doc = markdown::parse(source);
+    let pdf = Pdf::load_mem(&export_to_bytes(&doc, PageSize::A4)).unwrap();
+    let page = *pdf.get_pages().get(&1).expect("a first page");
+    let content = pdf.get_page_content(page);
+    String::from_utf8_lossy(&content)
+        .matches("/ActualText")
+        .count()
+}
+
+/// Each character no font has is drawn with one glyph, the box, whose
+/// code says the first of them: the others are written with their
+/// actual text.
+#[test]
+fn a_second_character_no_font_has_is_written_with_its_actual_text() {
+    assert_eq!(actual_texts("One \u{378} two \u{378} three \u{378}."), 0);
+    assert_eq!(actual_texts("One \u{378} two \u{379} three \u{38b}."), 2);
+}
+
+/// A thin space the code font lacks is drawn with the glyph of the
+/// space, whose code says a space.
+#[test]
+fn a_space_the_face_lacks_is_written_with_its_actual_text() {
+    assert_eq!(actual_texts("`aa\u{2009}bb cc dd`"), 1);
+}
+
+/// Where each code says the characters it is drawn for, nothing more
+/// is written: plain text, a tab, a letter with its mark.
+#[test]
+fn text_its_codes_can_say_has_no_actual_text() {
+    for source in [
+        "Plain text, with a b c - d.",
+        "```\n\tif x {\n```\n",
+        "x\u{304} then x.",
+        "\u{643}\u{64e}\u{62a}\u{64e}\u{628}\u{64e} \u{643}\u{62a}\u{628}",
+    ] {
+        assert_eq!(actual_texts(source), 0, "{source:?}");
+    }
+}
+
+/// In right-to-left text nothing is written with an actual text:
+/// readers put the characters of such a span in reverse. Two
+/// characters no font has, of the Hebrew block, so that their boxes
+/// are in a right-to-left run.
+#[test]
+fn right_to_left_text_has_no_actual_text() {
+    assert_eq!(
+        actual_texts("\u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{5eb} \u{5ec} \u{5e9}"),
+        0
+    );
+}
+
 /// A spec-conformant pairing for CFF faces: CIDFontType0 with FontFile3.
 /// The bundled defaults are TrueType, so the case only shows with an
 /// installed OpenType/CFF family; the test hunts for one and skips with
