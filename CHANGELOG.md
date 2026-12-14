@@ -93,6 +93,9 @@
 #### PDF export
 
 - In a PDF, a table row of several lines now stays on one page. Before, when the last row of the table went to the next page, the row above it could be cut in two.
+- The text you copy from a PDF is now the text of the page. Before, a letter that the page also had with an accent or a vowel mark was copied with that mark, in Latin, Arabic and Hebrew, and a tab or a soft hyphen could change what the spaces were copied as.
+- Text in Bengali, Tamil, Hindi, Thai and other scripts with joined letters is now copied from a PDF as it is written, in the readers that support it, such as Okular. Before, the letters came out repeated or in another order.
+- In a PDF, a tab, a thin space and the words around a soft hyphen are now drawn at their place. Before, in a code block that starts with a tab, each space was as wide as a tab, and the words around a soft hyphen were glued.
 
 #### Dialogs
 
