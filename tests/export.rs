@@ -607,6 +607,133 @@ fn a_truetype_face_embeds_as_cidfonttype2_with_fontfile2() {
     }
 }
 
+/// The data of the upright face of a family of this machine, with its
+/// index in its file. None when the family is not installed: a test of
+/// a variable font then says so and checks nothing.
+fn installed_face(family: &str) -> Option<(Vec<u8>, u32)> {
+    let fonts = FontStore::new();
+    let db = fonts.font_system.db();
+    let id = db
+        .faces()
+        .find(|face| {
+            face.style == cosmic_text::fontdb::Style::Normal
+                && face.families.iter().any(|(name, _)| name == family)
+        })?
+        .id;
+    db.with_face_data(id, |data, index| (data.to_vec(), index))
+}
+
+/// The TrueType fonts a file embeds: each program, inflated, beside
+/// the widths the file gives its codes, in thousandths of the size.
+fn embedded_truetype(pdf: &Pdf) -> Vec<(Vec<u8>, Vec<f32>)> {
+    pdf.objects
+        .values()
+        .filter_map(|object| {
+            let dict = object.as_dict().ok()?;
+            if dict.get(b"Subtype").ok()?.as_name().ok()? != b"CIDFontType2" {
+                return None;
+            }
+            let widths = dict
+                .get(b"W")
+                .ok()?
+                .as_array()
+                .ok()?
+                .get(1)?
+                .as_array()
+                .ok()?;
+            let widths = widths.iter().filter_map(|w| w.as_float().ok()).collect();
+            let descriptor = dict.get(b"FontDescriptor").ok()?.as_reference().ok()?;
+            let descriptor = pdf.get_object(descriptor).ok()?.as_dict().ok()?;
+            let file = descriptor.get(b"FontFile2").ok()?.as_reference().ok()?;
+            let program = pdf.get_object(file).ok()?.as_stream().ok()?;
+            Some((program.decompressed_content().ok()?, widths))
+        })
+        .collect()
+}
+
+struct NoPen;
+
+impl ttf_parser::OutlineBuilder for NoPen {
+    fn move_to(&mut self, _: f32, _: f32) {}
+    fn line_to(&mut self, _: f32, _: f32) {}
+    fn quad_to(&mut self, _: f32, _: f32, _: f32, _: f32) {}
+    fn curve_to(&mut self, _: f32, _: f32, _: f32, _: f32, _: f32, _: f32) {}
+    fn close(&mut self) {}
+}
+
+/// Whether one of `programs` holds the H of the variable face `data`
+/// at `weight`: a glyph with its advance and the box of its outline,
+/// within a unit of the font, in a font that is no longer variable,
+/// whose width in the file is that advance, within a unit too.
+fn holds_the_h_at(programs: &[(Vec<u8>, Vec<f32>)], data: &[u8], index: u32, weight: f32) -> bool {
+    let mut source = ttf_parser::Face::parse(data, index).expect("the face parses");
+    source
+        .set_variation(ttf_parser::Tag::from_bytes(b"wght"), weight)
+        .expect("the face has a weight axis");
+    let h = source.glyph_index('H').expect("the face has an H");
+    let advance = i32::from(source.glyph_hor_advance(h).expect("an advance"));
+    let edges = |face: &ttf_parser::Face, glyph: ttf_parser::GlyphId| {
+        face.outline_glyph(glyph, &mut NoPen)
+            .map(|b| [b.x_min, b.y_min, b.x_max, b.y_max].map(i32::from))
+    };
+    let wanted = edges(&source, h).expect("the H has an outline");
+    let unit = 1000.0 / f32::from(source.units_per_em());
+    programs.iter().any(|(program, widths)| {
+        let Ok(face) = ttf_parser::Face::parse(program, 0) else {
+            return false;
+        };
+        !face.is_variable()
+            && (0..face.number_of_glyphs()).any(|code| {
+                let glyph = ttf_parser::GlyphId(code);
+                let near = |a: i32, b: i32| (a - b).abs() <= 1;
+                let same_advance = face
+                    .glyph_hor_advance(glyph)
+                    .is_some_and(|found| near(i32::from(found), advance));
+                let same_box = edges(&face, glyph)
+                    .is_some_and(|found| found.iter().zip(&wanted).all(|(a, b)| near(*a, *b)));
+                let same_width = widths
+                    .get(usize::from(code))
+                    .is_some_and(|width| (width - advance as f32 * unit).abs() <= unit + 0.01);
+                same_advance && same_box && same_width
+            })
+    })
+}
+
+/// A font with CFF2 outlines, which a PDF cannot hold as they are, is
+/// embedded as TrueType outlines, at the weight the layout draws it:
+/// the one its file declares, for the bold words too. The export gave
+/// no file for it.
+#[test]
+fn a_cff2_body_font_is_embedded_as_truetype() {
+    let family = "Cantarell";
+    let Some((data, index)) = installed_face(family) else {
+        eprintln!("{family} is not installed: nothing checked");
+        return;
+    };
+    let cff2 = ttf_parser::Face::parse(&data, index).is_ok_and(|face| face.tables().cff2.is_some());
+    assert!(cff2, "{family} has CFF2 outlines on this machine");
+    let doc = markdown::parse("HHH HHH\n\n**HHH HHH**");
+    let bytes = export_cfg(
+        &doc,
+        PageSize::A4,
+        Orientation::Portrait,
+        false,
+        Some(family),
+    );
+    let pdf = Pdf::load_mem(&bytes).unwrap();
+    for (subtype, file2, file3) in cid_fonts(&pdf) {
+        assert_eq!(subtype, "CIDFontType2");
+        assert!(file2 && !file3, "TrueType data rides FontFile2");
+    }
+    let programs = embedded_truetype(&pdf);
+    assert!(
+        holds_the_h_at(&programs, &data, index, 400.0),
+        "no font of the file holds the H of {family} at weight 400"
+    );
+    let text = pdf.extract_text(&[1]).expect("text extracts");
+    assert_eq!(text.matches("HHH").count(), 4, "got {text:?}");
+}
+
 /// A character no font holds (U+0378, unassigned) is drawn by the face
 /// of the missing characters, which the file embeds as its other faces.
 #[test]

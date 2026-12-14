@@ -10,7 +10,7 @@ use pdf_writer::types::{
     ActionType, AnnotationType, CidFontType, FontFlags, SystemInfo, UnicodeCmap,
 };
 use pdf_writer::{Chunk, Content, Filter, Finish, Name, Rect, Ref, Str, TextStr};
-use subsetter::GlyphRemapper;
+use subsetter::{GlyphRemapper, Tag};
 
 use crate::doc::images::MediaCache;
 use crate::doc::model::{BlockKind, Document};
@@ -152,7 +152,21 @@ impl Sink {
     }
 }
 
-/// A face the export needs, the glyphs it must carry, what they say and
+/// The axis a variable font changes its weight along.
+const WEIGHT: ttf_parser::Tag = ttf_parser::Tag::from_bytes(b"wght");
+
+/// A font of the PDF: a face, and for a face with a weight axis the
+/// weight its glyphs are drawn at, held inside the axis. The shaper
+/// sets a variable face at the weight the text asks, so two weights of
+/// one file are two fonts, each cut from the file at its weight. A
+/// face with no weight axis is one font whatever the text asks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct Embedded {
+    face: FaceId,
+    weight: Option<u16>,
+}
+
+/// A font the export needs, the glyphs it must carry, what they say and
 /// how wide they are. The widths are the face's own advances, and
 /// `show` steps the pen wherever the shaper put a glyph elsewhere.
 struct FaceUse {
@@ -172,10 +186,11 @@ struct Shown {
     width: f32,
 }
 
-/// The glyphs of a segment to write, and the groups among them that
-/// are written with their actual text: the glyphs of the group and
-/// its characters.
+/// The glyphs of a segment to write, the font they are of, and the
+/// groups among them that are written with their actual text: the
+/// glyphs of the group and its characters.
 struct Written {
+    font: Embedded,
     glyphs: Vec<Shown>,
     spans: Vec<(std::ops::Range<usize>, String)>,
 }
@@ -192,9 +207,11 @@ struct Glyph {
     rtl: bool,
 }
 
-/// One run of glyphs from a single face, ready to be shown.
+/// One run of glyphs from a single face, ready to be shown. `weight`
+/// is the weight the text asked of the shaper.
 struct Segment {
     face: FaceId,
+    weight: u16,
     glyphs: Vec<Glyph>,
     size: f32,
     color: Rgba,
@@ -226,7 +243,7 @@ struct Link {
 struct PageContent {
     id: Ref,
     top: DocY,
-    faces: Vec<FaceId>,
+    faces: Vec<Embedded>,
     alphas: Vec<u8>,
     images: Vec<(String, Ref)>,
     links: Vec<Link>,
@@ -241,7 +258,10 @@ pub struct Builder {
     catalog_id: Ref,
     tree_id: Ref,
     info_id: Ref,
-    faces: HashMap<FaceId, FaceUse>,
+    faces: HashMap<Embedded, FaceUse>,
+    /// The ends of the weight axis of a face, None for a face with
+    /// none, read once per face (`weight_axis`).
+    axes: HashMap<FaceId, Option<(u16, u16)>>,
     /// One XObject per source, so a logo repeated through a document is
     /// written once and drawn many times.
     images: HashMap<String, Ref>,
@@ -260,7 +280,7 @@ pub struct Builder {
     nominal: HashMap<(FaceId, char), Option<u16>>,
     contents: Vec<PageContent>,
     /// The sliced face writing: first-use order, and how many are out.
-    face_queue: Option<Vec<FaceId>>,
+    face_queue: Option<Vec<Embedded>>,
     faces_written: usize,
 }
 
@@ -310,6 +330,7 @@ impl Builder {
             tree_id,
             info_id,
             faces: HashMap::new(),
+            axes: HashMap::new(),
             images: HashMap::new(),
             bitmap: HashMap::new(),
             glyph_images: HashMap::new(),
@@ -326,20 +347,20 @@ impl Builder {
     /// after the last page, since glyph use accumulates until then.
     pub fn write_face_step(&mut self, fonts: &FontStore) -> Result<bool, String> {
         if self.face_queue.is_none() {
-            let mut ids: Vec<FaceId> = self.faces.keys().copied().collect();
-            ids.sort_by_key(|face| self.faces[face].index);
+            let mut ids: Vec<Embedded> = self.faces.keys().copied().collect();
+            ids.sort_by_key(|font| self.faces[font].index);
             self.face_queue = Some(ids);
         }
         let queue = self.face_queue.as_ref().expect("just built");
-        let Some(face) = queue.get(self.faces_written).copied() else {
+        let Some(font) = queue.get(self.faces_written).copied() else {
             return Ok(false);
         };
         write_face(
             &mut self.sink,
             &mut self.alloc,
             fonts,
-            &self.faces[&face],
-            face,
+            &self.faces[&font],
+            font,
         )?;
         self.faces_written += 1;
         Ok(true)
@@ -402,7 +423,7 @@ impl Builder {
             images.push((name, id));
         }
 
-        let mut used: Vec<FaceId> = Vec::new();
+        let mut used: Vec<Embedded> = Vec::new();
         let mut shaped = shaped.map(Vec::into_iter);
         for run in &job.layout.runs[page.runs.clone()] {
             let pre = shaped.as_mut().and_then(|it| it.next());
@@ -460,11 +481,11 @@ impl Builder {
         top: DocY,
         geometry: &PageGeometry,
         fonts: &mut FontStore,
-        used: &mut Vec<FaceId>,
+        used: &mut Vec<Embedded>,
         images: &mut Vec<(String, Ref)>,
     ) {
         let segments = match shaped {
-            Some(data) => segments_from(data, run.size, run.color, run.baseline),
+            Some(data) => segments_from(data, run.size, run.color, run.baseline, run.weight),
             None => shape(fonts, doc, lay, run),
         };
         let text = lay.run_text(doc, run).to_string();
@@ -477,10 +498,10 @@ impl Builder {
             if ids.glyphs.is_empty() {
                 continue;
             }
-            if !used.contains(&segment.face) {
-                used.push(segment.face);
+            if !used.contains(&ids.font) {
+                used.push(ids.font);
             }
-            let index = self.faces[&segment.face].index;
+            let index = self.faces[&ids.font].index;
             let baseline = device_y(segment.baseline, top, geometry);
             show(content, &segment, &ids, index, baseline);
         }
@@ -497,7 +518,7 @@ impl Builder {
         page: &Page,
         geometry: &PageGeometry,
         fonts: &FontStore,
-        used: &mut Vec<FaceId>,
+        used: &mut Vec<Embedded>,
     ) {
         let face = fonts.math_face;
         let mut i = 0;
@@ -527,6 +548,7 @@ impl Builder {
             }
             let segment = Segment {
                 face,
+                weight: 400,
                 glyphs,
                 size: first.size,
                 color: first.color,
@@ -538,10 +560,10 @@ impl Builder {
             if ids.glyphs.is_empty() {
                 continue;
             }
-            if !used.contains(&face) {
-                used.push(face);
+            if !used.contains(&ids.font) {
+                used.push(ids.font);
             }
-            let index = self.faces[&face].index;
+            let index = self.faces[&ids.font].index;
             let baseline = device_y(segment.baseline, page.top, geometry);
             show(content, &segment, &ids, index, baseline);
         }
@@ -711,7 +733,7 @@ impl Builder {
         job: &Job,
         number: usize,
         fonts: &mut FontStore,
-        used: &mut Vec<FaceId>,
+        used: &mut Vec<Embedded>,
         images: &mut Vec<(String, Ref)>,
     ) {
         let mut segments = shape_text(
@@ -756,10 +778,10 @@ impl Builder {
             if ids.glyphs.is_empty() {
                 continue;
             }
-            if !used.contains(&segment.face) {
-                used.push(segment.face);
+            if !used.contains(&ids.font) {
+                used.push(ids.font);
             }
-            let index = self.faces[&segment.face].index;
+            let index = self.faces[&ids.font].index;
             show(content, segment, &ids, index, baseline);
         }
     }
@@ -803,6 +825,7 @@ impl Builder {
             text = text.replace('\t', " ").into();
         }
         let face = segment.face;
+        let font = self.embedded(fonts, face, segment.weight);
         let cache = &mut self.nominal;
         let mut nominal = |c: char| {
             *cache
@@ -859,13 +882,14 @@ impl Builder {
         }
         if said.is_empty() {
             return Written {
+                font,
                 glyphs: Vec::new(),
                 spans: Vec::new(),
             };
         }
         let count = self.faces.len();
         let alloc = &mut self.alloc;
-        let entry = self.faces.entry(face).or_insert_with(|| FaceUse {
+        let entry = self.faces.entry(font).or_insert_with(|| FaceUse {
             remapper: GlyphRemapper::new(),
             text: HashMap::new(),
             widths: HashMap::new(),
@@ -902,7 +926,7 @@ impl Builder {
                 // kerned one, and the step forward at the next use
                 // reads as a space between two letters.
                 let recorded = *entry.widths.entry(cid).or_insert_with(|| {
-                    face_advance(fonts, face, glyph.id)
+                    face_advance(fonts, font, glyph.id)
                         .unwrap_or(glyph.width * GLYPH_UNITS / segment.size)
                 });
                 Shown {
@@ -927,8 +951,22 @@ impl Builder {
             })
             .collect();
         Written {
+            font,
             glyphs: shown,
             spans,
+        }
+    }
+
+    /// The font of the PDF a segment of `face` is drawn with, for a
+    /// text that asks `weight` (`Embedded`).
+    fn embedded(&mut self, fonts: &FontStore, face: FaceId, weight: u16) -> Embedded {
+        let axis = *self
+            .axes
+            .entry(face)
+            .or_insert_with(|| weight_axis(fonts, face));
+        Embedded {
+            face,
+            weight: axis.map(|(lightest, boldest)| weight.clamp(lightest, boldest)),
         }
     }
 
@@ -1066,6 +1104,7 @@ fn finish(builder: Builder, job: &Job, fonts: &FontStore) -> Result<Option<Vec<u
         glyph_images: _,
         math_widths: _,
         nominal: _,
+        axes: _,
         catalog_id,
         tree_id,
         info_id,
@@ -1081,12 +1120,12 @@ fn finish(builder: Builder, job: &Job, fonts: &FontStore) -> Result<Option<Vec<u
     // whatever the map's hashing did; a sliced finish already wrote a
     // prefix of them.
     let face_ids = face_queue.unwrap_or_else(|| {
-        let mut ids: Vec<FaceId> = faces.keys().copied().collect();
-        ids.sort_by_key(|face| faces[face].index);
+        let mut ids: Vec<Embedded> = faces.keys().copied().collect();
+        ids.sort_by_key(|font| faces[font].index);
         ids
     });
-    for face in face_ids.iter().skip(faces_written) {
-        write_face(&mut sink, &mut alloc, fonts, &faces[face], *face)?;
+    for font in face_ids.iter().skip(faces_written) {
+        write_face(&mut sink, &mut alloc, fonts, &faces[font], *font)?;
     }
 
     let page_ids: Vec<Ref> = contents.iter().map(|_| alloc.next()).collect();
@@ -1387,10 +1426,17 @@ fn shape(fonts: &mut FontStore, doc: &Document, lay: &LayoutDoc, run: &TextRun) 
 }
 
 /// Wraps pooled segment data into segments with the run's paint state.
-fn segments_from(data: Vec<SegmentData>, size: f32, color: Rgba, baseline: DocY) -> Vec<Segment> {
+fn segments_from(
+    data: Vec<SegmentData>,
+    size: f32,
+    color: Rgba,
+    baseline: DocY,
+    weight: u16,
+) -> Vec<Segment> {
     data.into_iter()
         .map(|segment| Segment {
             face: segment.face,
+            weight,
             x: segment.x,
             baseline,
             size,
@@ -1435,19 +1481,43 @@ fn shape_text(
         x,
         width,
     };
-    segments_from(shape_text_data(fonts, &job), size, color, baseline)
+    segments_from(shape_text_data(fonts, &job), size, color, baseline, weight)
 }
 
-/// The advance the face records for a glyph, in thousandths of the
-/// size. None for a face that cannot be read or has no advance for it.
-fn face_advance(fonts: &FontStore, face: FaceId, glyph: u16) -> Option<f32> {
+/// The advance the face records for a glyph, at the weight of the
+/// font, in thousandths of the size. None for a face that cannot be
+/// read or has no advance for it.
+fn face_advance(fonts: &FontStore, font: Embedded, glyph: u16) -> Option<f32> {
+    fonts
+        .font_system
+        .db()
+        .with_face_data(font.face, |data, index| {
+            let mut face = ttf_parser::Face::parse(data, index).ok()?;
+            if let Some(weight) = font.weight {
+                face.set_variation(WEIGHT, f32::from(weight))?;
+            }
+            let advance = face.glyph_hor_advance(ttf_parser::GlyphId(glyph))?;
+            Some(f32::from(advance) * GLYPH_UNITS / f32::from(face.units_per_em()))
+        })
+        .flatten()
+}
+
+/// The lightest and the boldest weight of a face with a weight axis,
+/// whole numbers inside the axis. None for a face with none, the fonts
+/// that are not variable among them.
+fn weight_axis(fonts: &FontStore, face: FaceId) -> Option<(u16, u16)> {
     fonts
         .font_system
         .db()
         .with_face_data(face, |data, index| {
             let face = ttf_parser::Face::parse(data, index).ok()?;
-            let advance = face.glyph_hor_advance(ttf_parser::GlyphId(glyph))?;
-            Some(f32::from(advance) * GLYPH_UNITS / f32::from(face.units_per_em()))
+            let axis = face
+                .variation_axes()
+                .into_iter()
+                .find(|axis| axis.tag == WEIGHT)?;
+            let (lightest, boldest) = (axis.min_value.ceil(), axis.max_value.floor());
+            (1.0 <= lightest && lightest <= boldest && boldest <= 1000.0)
+                .then_some((lightest as u16, boldest as u16))
         })
         .flatten()
 }
@@ -1833,7 +1903,31 @@ fn draw_rect(
     content.restore_state();
 }
 
-/// Subsets one face and writes the four objects a CID font needs. The
+/// The font program a PDF embeds for a face, with the glyphs of
+/// `remapper`. A PDF holds no variable font and no CFF2 outlines. A
+/// face that has axes is cut at `weight` on its weight axis, its other
+/// axes where the file opens, as the shaper set it, and CFF2 outlines
+/// come out as TrueType outlines. Any other face is subset as its file
+/// is.
+fn program(
+    data: &[u8],
+    index: u32,
+    weight: Option<u16>,
+    remapper: &GlyphRemapper,
+) -> Result<Vec<u8>, subsetter::Error> {
+    let cut = ttf_parser::Face::parse(data, index)
+        .is_ok_and(|face| face.is_variable() || face.tables().cff2.is_some());
+    if !cut {
+        return subsetter::subset(data, index, remapper);
+    }
+    let at: Vec<(Tag, f32)> = weight
+        .map(|weight| (Tag::new(b"wght"), f32::from(weight)))
+        .into_iter()
+        .collect();
+    subsetter::subset_with_variations(data, index, &at, remapper)
+}
+
+/// Subsets one font and writes the four objects a CID font needs. The
 /// embedded flavour follows the subset's own magic: TrueType outlines
 /// ride a CIDFontType2 with FontFile2, CFF outlines a CIDFontType0 with
 /// FontFile3, since a reader may reject the wrong pairing.
@@ -1842,8 +1936,9 @@ fn write_face(
     alloc: &mut Alloc,
     fonts: &FontStore,
     use_: &FaceUse,
-    face: FaceId,
+    font: Embedded,
 ) -> Result<(), String> {
+    let face = font.face;
     let system = SystemInfo {
         registry: Str(b"Adobe"),
         ordering: Str(b"Identity"),
@@ -1871,7 +1966,7 @@ fn write_face(
     let descriptor_id = alloc.next();
     let data_id = alloc.next();
     let cmap_id = alloc.next();
-    let subset = subsetter::subset(&data, index, &use_.remapper).map_err(|err| {
+    let subset = program(&data, index, font.weight, &use_.remapper).map_err(|err| {
         let family = fonts
             .font_system
             .db()
@@ -2182,8 +2277,9 @@ mod tests {
                 let seen = *first.entry((segment.face, glyph.id)).or_insert(glyph.width);
                 varied |= (seen - glyph.width).abs() > 0.01;
             }
-            let ids = builder.register(&fonts, segment, text).glyphs;
-            let widths = &builder.faces[&segment.face].widths;
+            let written = builder.register(&fonts, segment, text);
+            let ids = written.glyphs;
+            let widths = &builder.faces[&written.font].widths;
             let mut pen = segment.x;
             for (glyph, back) in ids.iter().zip(adjustments(&ids, segment.x, segment.size)) {
                 if let Some(back) = back {
@@ -2223,6 +2319,7 @@ mod tests {
         );
         let segment = |ids: &[u16]| Segment {
             face,
+            weight: 400,
             glyphs: ids
                 .iter()
                 .map(|id| Glyph {
@@ -2243,7 +2340,7 @@ mod tests {
         assert_eq!(first.spans, [(1..2, String::new())]);
         let second = builder.register(&fonts, &segment(&[z]), "z");
         assert_eq!(second.spans, [(0..1, "z".to_string())]);
-        let texts = &builder.faces[&face].text;
+        let texts = &builder.faces[&Embedded { face, weight: None }].text;
         assert_eq!(texts[&first.glyphs[0].cid], "q");
         assert_eq!(texts[&first.glyphs[1].cid], "");
     }
@@ -2272,6 +2369,7 @@ mod tests {
         let (w, k, z) = (ids[0], ids[1], ids[2]);
         let segment = |ids: &[u16], end: usize| Segment {
             face,
+            weight: 400,
             glyphs: ids
                 .iter()
                 .map(|id| Glyph {
@@ -2343,6 +2441,7 @@ mod tests {
         );
         let segment = |ids: &[u16], end: usize| Segment {
             face,
+            weight: 400,
             glyphs: ids
                 .iter()
                 .map(|id| Glyph {
@@ -2364,9 +2463,185 @@ mod tests {
         assert!(pieces.spans.is_empty(), "{:?}", pieces.spans);
         let typed = builder.register(&fonts, &segment(&[z], 1), "z");
         assert!(typed.spans.is_empty(), "{:?}", typed.spans);
-        let texts = &builder.faces[&face].text;
+        let texts = &builder.faces[&Embedded { face, weight: None }].text;
         assert_eq!(texts[&typed.glyphs[0].cid], "z");
         assert!(!texts.contains_key(&pieces.glyphs[0].cid));
+    }
+
+    /// A face of the database with a weight axis, where this machine
+    /// has `family`: the face and the weight its file declares.
+    fn variable_face(fonts: &FontStore, family: &str) -> Option<(FaceId, u16)> {
+        let found = fonts.font_system.db().faces().find(|face| {
+            face.style == cosmic_text::fontdb::Style::Normal
+                && face.families.iter().any(|(name, _)| name == family)
+        })?;
+        weight_axis(fonts, found.id).map(|_| (found.id, found.weight.0))
+    }
+
+    /// A face with no weight axis is one font of the PDF whatever
+    /// weight the text asks. The second segment has the weight of a
+    /// bold text that another family could not draw.
+    #[test]
+    fn a_face_with_no_weight_axis_is_one_font_at_each_weight() {
+        let mut fonts = FontStore::new();
+        let mut builder = Builder::new();
+        let color = Rgba {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 255,
+        };
+        let family = crate::style::fonts::BODY_FAMILY;
+        for weight in [400, 700] {
+            let mut segments = shape_text(
+                &mut fonts, "plain", family, 400, false, 11.0, 0.0, 0.0, 100.0, color,
+            );
+            assert_eq!(segments.len(), 1, "one face draws the word");
+            segments[0].weight = weight;
+            let written = builder.register(&fonts, &segments[0], "plain");
+            assert_eq!(written.font.weight, None);
+        }
+        assert_eq!(builder.faces.len(), 1);
+    }
+
+    /// A variable face is one font of the PDF per weight the shaper set
+    /// it at, a weight past the axis held at its end, and each font
+    /// records the advances of its weight. At the weight the file
+    /// declares, the one a text in the family asks, plain letters need
+    /// no step of the pen. The two other segments have the weight of a
+    /// bolder text that another family could not draw. Checked on
+    /// Montserrat where this machine has it: its axis ends at 900.
+    #[test]
+    fn a_variable_face_is_a_font_per_weight_with_the_advances_of_that_weight() {
+        let mut fonts = FontStore::new();
+        let family = "Montserrat";
+        let Some((face, declared)) = variable_face(&fonts, family) else {
+            eprintln!("{family} is not installed: nothing checked");
+            return;
+        };
+        let mut builder = Builder::new();
+        let color = Rgba {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 255,
+        };
+        let advance_at = |fonts: &FontStore, weight: u16, glyph: u16| {
+            let db = fonts.font_system.db();
+            db.with_face_data(face, |data, index| {
+                let mut read = ttf_parser::Face::parse(data, index).expect("the face parses");
+                read.set_variation(WEIGHT, f32::from(weight))
+                    .expect("a weight axis");
+                let advance = read.glyph_hor_advance(ttf_parser::GlyphId(glyph));
+                f32::from(advance.expect("an advance")) * GLYPH_UNITS
+                    / f32::from(read.units_per_em())
+            })
+            .expect("the data of the face")
+        };
+        let mut widths = Vec::new();
+        for (asked, kept) in [(declared, declared), (700, 700), (950, 900)] {
+            let mut segments = shape_text(
+                &mut fonts, "HHHHHH", family, declared, false, 11.0, 0.0, 0.0, 100.0, color,
+            );
+            assert_eq!(segments.len(), 1, "one face draws the word");
+            assert_eq!(segments[0].face, face, "the face of {family}");
+            segments[0].weight = asked;
+            let segment = &segments[0];
+            let written = builder.register(&fonts, segment, "HHHHHH");
+            assert_eq!(written.font.weight, Some(kept), "weight {asked}");
+            let recorded = builder.faces[&written.font].widths[&written.glyphs[0].cid];
+            let wanted = advance_at(&fonts, kept, segment.glyphs[0].id);
+            assert!(
+                (recorded - wanted).abs() < 0.001,
+                "weight {asked}: the width recorded is {recorded}, the face says {wanted}"
+            );
+            widths.push(recorded);
+            if asked == declared {
+                let backs = adjustments(&written.glyphs, segment.x, segment.size);
+                assert!(
+                    backs.iter().all(Option::is_none),
+                    "weight {asked}: the pen steps by {backs:?}"
+                );
+            }
+        }
+        assert_eq!(builder.faces.len(), 3, "a font per weight");
+        assert!(
+            widths[0] != widths[1] && widths[1] != widths[2],
+            "the H has one advance at each weight: {widths:?}"
+        );
+    }
+
+    /// The program embedded for a face with axes is a TrueType font
+    /// that is no longer variable, with the letter as the face draws
+    /// it at the weight: its advance and the box of its outline,
+    /// within a unit of the font. Cantarell has CFF2 outlines, which
+    /// the plain subset refuses. Checked where this machine has the
+    /// families.
+    #[test]
+    fn the_program_of_a_variable_face_is_cut_at_its_weight() {
+        struct NoPen;
+        impl ttf_parser::OutlineBuilder for NoPen {
+            fn move_to(&mut self, _: f32, _: f32) {}
+            fn line_to(&mut self, _: f32, _: f32) {}
+            fn quad_to(&mut self, _: f32, _: f32, _: f32, _: f32) {}
+            fn curve_to(&mut self, _: f32, _: f32, _: f32, _: f32, _: f32, _: f32) {}
+            fn close(&mut self) {}
+        }
+        let read = |face: &ttf_parser::Face, glyph: u16| {
+            let glyph = ttf_parser::GlyphId(glyph);
+            let edges = face.outline_glyph(glyph, &mut NoPen).expect("an outline");
+            let advance = face.glyph_hor_advance(glyph).expect("an advance");
+            [
+                advance as i32,
+                edges.x_min.into(),
+                edges.y_min.into(),
+                edges.x_max.into(),
+                edges.y_max.into(),
+            ]
+        };
+        let fonts = FontStore::new();
+        for family in ["Montserrat", "Cantarell"] {
+            let Some((face, _)) = variable_face(&fonts, family) else {
+                eprintln!("{family} is not installed: nothing checked");
+                continue;
+            };
+            let db = fonts.font_system.db();
+            let (data, index) = db
+                .with_face_data(face, |data, index| (data.to_vec(), index))
+                .expect("the data of the face");
+            let mut source = ttf_parser::Face::parse(&data, index).expect("the face parses");
+            let h = source.glyph_index('H').expect("an H").0;
+            let mut remapper = GlyphRemapper::new();
+            remapper.remap(0);
+            let code = remapper.remap(h);
+            let mut rights = Vec::new();
+            for weight in [400, 700] {
+                let made = program(&data, index, Some(weight), &remapper)
+                    .unwrap_or_else(|err| panic!("{family} at {weight}: {err}"));
+                assert!(
+                    made.starts_with(&[0, 1, 0, 0]),
+                    "{family}: TrueType outlines"
+                );
+                let cut = ttf_parser::Face::parse(&made, 0).expect("the program parses");
+                assert!(
+                    !cut.is_variable(),
+                    "{family} at {weight}: no longer variable"
+                );
+                source
+                    .set_variation(WEIGHT, f32::from(weight))
+                    .expect("a weight axis");
+                let (found, wanted) = (read(&cut, code), read(&source, h));
+                assert!(
+                    found.iter().zip(&wanted).all(|(a, b)| (a - b).abs() <= 1),
+                    "{family} at {weight}: the H is {found:?}, the face draws {wanted:?}"
+                );
+                rights.push(found[3]);
+            }
+            assert!(
+                rights[1] > rights[0],
+                "{family}: the bold H is wider, {rights:?}"
+            );
+        }
     }
 
     /// Kerning gives one glyph several widths, and the font of the PDF
