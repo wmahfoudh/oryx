@@ -779,14 +779,16 @@ impl Builder {
     ///   the pair;
     /// - the glyph of the space says a space and the glyph of the
     ///   hyphen-minus a hyphen-minus, whatever used them first: the
-    ///   shaper draws a space or a hyphen the face lacks with them;
-    /// - any other code keeps the first text it is used with, and a
-    ///   glyph that says nothing leaves its code free for a later use.
+    ///   shaper draws a space the face lacks with the space's glyph,
+    ///   and a face can give another space or hyphen the same glyph;
+    /// - any other code keeps what its first use says, nothing
+    ///   included; a glyph drawn for no character, a piece of a
+    ///   formula, leaves its code as it is.
     ///
-    /// A character the shaper drew as a space of no width (a soft
-    /// hyphen, a zero-width joiner or non-joiner, a direction mark, the
-    /// variation selector after a symbol) is not written: its code is
-    /// the space's.
+    /// A glyph drawn as a space of no width, for a soft hyphen, a
+    /// zero-width joiner or non-joiner, a direction mark or the
+    /// variation selector after a symbol, is not written, alone or in
+    /// a group: its code is the space's.
     ///
     /// Where the codes of a group cannot say its characters, the group
     /// is a span written with its actual text: a glyph whose code says
@@ -809,18 +811,14 @@ impl Builder {
         };
         let glyphs = &segment.glyphs;
         let (space, hyphen) = (nominal(' '), nominal('-'));
-        // A character the shaper drew as a space of no width.
-        let unseen = |glyph: &Glyph, own: &str| {
-            glyph.width == 0.0
-                && Some(glyph.id) == space
-                && !own.is_empty()
-                && !own.chars().all(char::is_whitespace)
-        };
-        // The glyphs to write, each with the characters it says, and
-        // the groups they are of: the first of its glyphs in `said`,
-        // their count, the characters its codes are to say, its
-        // direction.
-        let mut said: Vec<(usize, String)> = Vec::with_capacity(glyphs.len());
+        // A glyph drawn as a space of no width.
+        let hidden = |glyph: &Glyph| glyph.width == 0.0 && Some(glyph.id) == space;
+        // The glyphs to write, each with the characters it says, None
+        // for a glyph drawn for no character (a piece of a formula),
+        // and the groups they are of: the first of its glyphs in
+        // `said`, their count, the characters its codes are to say,
+        // its direction.
+        let mut said: Vec<(usize, Option<String>)> = Vec::with_capacity(glyphs.len());
         let mut groups: Vec<(usize, usize, String, bool)> = Vec::new();
         let mut at = 0;
         while at < glyphs.len() {
@@ -831,26 +829,28 @@ impl Builder {
             }
             let group = &text[start..end];
             let first = said.len();
-            let parts = if to - at == 1 {
-                vec![group.to_string()]
-            } else {
-                let ids: Vec<u16> = glyphs[at..to].iter().map(|glyph| glyph.id).collect();
-                split(group, &ids, &mut nominal)
-            };
-            // The codes of the group are to say its characters, but
-            // those of a glyph that is not written.
-            let mut wanted = group.to_string();
-            for (offset, own) in parts.into_iter().enumerate() {
-                if unseen(&glyphs[at + offset], &own) {
-                    for c in own.chars() {
-                        if let Some(index) = wanted.find(c) {
-                            wanted.remove(index);
-                        }
+            let wanted = if to - at > 1 {
+                let marked: Vec<(u16, bool)> = glyphs[at..to]
+                    .iter()
+                    .map(|glyph| (glyph.id, hidden(glyph)))
+                    .collect();
+                let (says, wanted) = split(group, &marked, &mut nominal);
+                for (offset, own) in says.into_iter().enumerate() {
+                    if !marked[offset].1 {
+                        said.push((at + offset, Some(own)));
                     }
-                } else {
-                    said.push((at + offset, own));
                 }
-            }
+                wanted
+            } else if hidden(&glyphs[at])
+                && !group.is_empty()
+                && !group.chars().all(char::is_whitespace)
+            {
+                // A character alone drawn as a space of no width.
+                String::new()
+            } else {
+                said.push((at, (!group.is_empty()).then(|| group.to_string())));
+                group.to_string()
+            };
             let rtl = glyphs[at..to].iter().any(|glyph| glyph.rtl);
             groups.push((first, said.len() - first, wanted, rtl));
             at = to;
@@ -876,13 +876,21 @@ impl Builder {
                 let glyph = &glyphs[index];
                 let cid = entry.remapper.remap(glyph.id);
                 let says = if Some(glyph.id) == space {
-                    " ".to_string()
+                    Some(" ".to_string())
                 } else if Some(glyph.id) == hyphen {
-                    "-".to_string()
+                    Some("-".to_string())
                 } else {
                     own
                 };
-                if !says.is_empty() {
+                // The first use decides, for a glyph of a group that
+                // has nothing to say too: a span is cut against what
+                // the codes say, and a reader that matches the codes
+                // of a span with its actual text reads a code filled
+                // later as a part of it. A glyph drawn for no
+                // character is of no group, and leaves its code to a
+                // use that has one: the bar of a formula drawn as a
+                // delimiter, then typed.
+                if let Some(says) = says {
                     entry.text.entry(cid).or_insert(says);
                 }
                 // The font records one width for a code, and the
@@ -908,13 +916,12 @@ impl Builder {
                 if rtl || count == 0 || wanted.is_empty() {
                     return None;
                 }
-                let range = first..first + count;
-                let read: String = shown[range.clone()]
+                let says: Vec<&str> = shown[first..first + count]
                     .iter()
-                    .filter_map(|glyph| entry.text.get(&glyph.cid))
-                    .map(String::as_str)
+                    .map(|glyph| entry.text.get(&glyph.cid).map_or("", String::as_str))
                     .collect();
-                (read != wanted).then_some((range, wanted))
+                let (range, text) = span_of(&says, &wanted)?;
+                Some((first + range.start..first + range.end, text))
             })
             .collect();
         Written {
@@ -1458,29 +1465,76 @@ fn nominal_glyph(fonts: &FontStore, face: FaceId, c: char) -> Option<u16> {
         .flatten()
 }
 
-/// A character the Thai and the Lao shapers draw as the glyphs of two
-/// other characters: sara am, as nikhahit and sara aa.
-const DRAWN_AS_TWO: [(char, [char; 2]); 2] = [
-    ('\u{e33}', ['\u{e4d}', '\u{e32}']),
-    ('\u{eb3}', ['\u{ecd}', '\u{eb2}']),
+/// The characters that are drawn as nothing (Default_Ignorable_Code_Point
+/// of Unicode 16): a soft hyphen, the joiners, the direction marks,
+/// the variation selectors. The shaper draws each as a space of no
+/// width.
+const INVISIBLE: [(u32, u32); 17] = [
+    (0xAD, 0xAD),
+    (0x34F, 0x34F),
+    (0x61C, 0x61C),
+    (0x115F, 0x1160),
+    (0x17B4, 0x17B5),
+    (0x180B, 0x180F),
+    (0x200B, 0x200F),
+    (0x202A, 0x202E),
+    (0x2060, 0x206F),
+    (0x3164, 0x3164),
+    (0xFE00, 0xFE0F),
+    (0xFEFF, 0xFEFF),
+    (0xFFA0, 0xFFA0),
+    (0xFFF0, 0xFFF8),
+    (0x1BCA0, 0x1BCA3),
+    (0x1D173, 0x1D17A),
+    (0xE0000, 0xE0FFF),
 ];
 
-/// The characters each glyph of a group says, for the glyphs `ids`
-/// drawn together for the characters of `group`. A glyph that the
-/// face's character map gives to a character of the group not yet
-/// taken says that character: a letter and its mark, each with its
-/// glyph. A character drawn as the glyphs of two others gives each of
-/// them its own (`DRAWN_AS_TWO`): the code of such a glyph says that
-/// character wherever else it is used. The first glyph left says the
-/// characters left, in their order: a letter in a form the shaper
-/// chose, with what joined it. Any other glyph says nothing, and
-/// characters left with no glyph are in no code.
-fn split(group: &str, ids: &[u16], mut nominal: impl FnMut(char) -> Option<u16>) -> Vec<String> {
-    let chars: Vec<char> = group.chars().collect();
+fn invisible(c: char) -> bool {
+    let c = u32::from(c);
+    INVISIBLE
+        .iter()
+        .any(|(first, last)| (*first..=*last).contains(&c))
+}
+
+/// The characters each glyph of a group says, for the glyphs drawn
+/// together for the characters of `group`, each with its id and
+/// whether it is hidden: a space of no width, drawn for an invisible
+/// character. Beside them, the characters the codes of the group are
+/// to say. The rule follows what the shaper did:
+///
+/// 1. A hidden glyph says nothing, and the invisible character it was
+///    drawn for is out of what the group is to say.
+/// 2. A glyph that the face's character map gives to a character of
+///    the group says that character: a letter and its mark, each with
+///    its glyph.
+/// 3. A character the shaper drew in parts gives each part its glyph
+///    (`drawn_in_parts`): a vowel sign of two pieces, a letter the face
+///    has without its accent. A part with no glyph of its own is left.
+/// 4. The first glyph left says the characters and the parts left, in
+///    their order: a letter in a form the shaper chose, with what
+///    joined it. Any other glyph says nothing, and characters left with
+///    no glyph are in no code.
+fn split(
+    group: &str,
+    glyphs: &[(u16, bool)],
+    mut nominal: impl FnMut(char) -> Option<u16>,
+) -> (Vec<String>, String) {
+    let mut hidden = glyphs.iter().filter(|(_, hidden)| *hidden).count();
+    let chars: Vec<char> = group
+        .chars()
+        .filter(|c| {
+            let out = hidden > 0 && invisible(*c);
+            hidden -= usize::from(out);
+            !out
+        })
+        .collect();
     let mut taken = vec![false; chars.len()];
-    let mut says = vec![String::new(); ids.len()];
+    let mut says = vec![String::new(); glyphs.len()];
     let mut left: Vec<usize> = Vec::new();
-    for (index, id) in ids.iter().enumerate() {
+    for (index, (id, hidden)) in glyphs.iter().enumerate() {
+        if *hidden {
+            continue;
+        }
         let own = (0..chars.len()).find(|&at| !taken[at] && nominal(chars[at]) == Some(*id));
         match own {
             Some(at) => {
@@ -1490,37 +1544,89 @@ fn split(group: &str, ids: &[u16], mut nominal: impl FnMut(char) -> Option<u16>)
             None => left.push(index),
         }
     }
-    for at in 0..chars.len() {
-        let parts = DRAWN_AS_TWO.iter().find(|(whole, _)| *whole == chars[at]);
-        let Some((_, [one, other])) = parts.filter(|_| !taken[at]) else {
-            continue;
-        };
-        let find = |part: char, left: &[usize], nominal: &mut dyn FnMut(char) -> Option<u16>| {
-            let glyph = nominal(part)?;
-            left.iter().position(|index| ids[*index] == glyph)
-        };
-        let Some(first) = find(*one, &left, &mut nominal) else {
-            continue;
-        };
-        let glyph = left.remove(first);
-        match find(*other, &left, &mut nominal) {
-            Some(second) => {
-                says[glyph].push(*one);
-                says[left.remove(second)].push(*other);
-                taken[at] = true;
+    // The characters left, in their order, a character the shaper drew
+    // in parts as the parts that found no glyph.
+    let mut rest: Vec<char> = Vec::new();
+    for at in (0..chars.len()).filter(|at| !taken[*at]) {
+        let ids: Vec<u16> = left.iter().map(|index| glyphs[*index].0).collect();
+        match drawn_in_parts(chars[at], &ids, &mut nominal) {
+            Some((mut found, lost)) => {
+                // From the last, so that a place in `left` stays true.
+                found.sort_unstable_by_key(|part| std::cmp::Reverse(part.0));
+                for (place, part) in found {
+                    says[left.remove(place)].push(part);
+                }
+                rest.extend(lost);
             }
-            None => left.insert(first, glyph),
+            None => rest.push(chars[at]),
         }
     }
     if let Some(&index) = left.first() {
-        says[index] = chars
-            .iter()
-            .zip(&taken)
-            .filter(|(_, taken)| !**taken)
-            .map(|(c, _)| *c)
-            .collect();
+        says[index] = rest.into_iter().collect();
     }
-    says
+    (says, chars.into_iter().collect())
+}
+
+/// How the shaper drew `c` in parts with the glyphs `ids`: the glyphs
+/// that the face's character map gives to a part, each with its part
+/// and as a place in `ids`, and the parts that have no such glyph. The
+/// shaper draws a character its face lacks, or that its script asks to
+/// split, as the glyphs of its decomposition, with the parts the face
+/// has whole kept whole: a Bengali vowel sign o as the signs e and aa,
+/// a Thai sara am as nikhahit and sara aa, a `u` with a diaeresis and
+/// a macron as the glyph of `u` with a diaeresis and a macron. A part
+/// can be drawn in a form of its own, as the sign e that opens a
+/// Bengali word: it is left for the glyph that has no character yet.
+/// None for a character with no parts, or when no part has its glyph.
+#[allow(clippy::type_complexity)]
+fn drawn_in_parts(
+    c: char,
+    ids: &[u16],
+    nominal: &mut impl FnMut(char) -> Option<u16>,
+) -> Option<(Vec<(usize, char)>, Vec<char>)> {
+    let mut parts: Vec<char> = Vec::new();
+    unicode_normalization::char::decompose_compatible(c, |part| parts.push(part));
+    if parts.len() < 2 {
+        return None;
+    }
+    let mut found: Vec<(usize, char)> = Vec::new();
+    let mut lost: Vec<char> = Vec::new();
+    let mut at = 0;
+    while at < parts.len() {
+        // The longest run of parts from here that the face has whole.
+        let mut whole = parts[at];
+        let mut best = None;
+        let mut end = at + 1;
+        loop {
+            let free = nominal(whole).and_then(|glyph| {
+                (0..ids.len()).find(|place| {
+                    ids[*place] == glyph && found.iter().all(|(used, _)| used != place)
+                })
+            });
+            if let Some(place) = free {
+                best = Some((place, whole, end));
+            }
+            let Some(joined) = parts
+                .get(end)
+                .and_then(|next| unicode_normalization::char::compose(whole, *next))
+            else {
+                break;
+            };
+            whole = joined;
+            end += 1;
+        }
+        match best {
+            Some((place, part, next)) => {
+                found.push((place, part));
+                at = next;
+            }
+            None => {
+                lost.push(parts[at]);
+                at += 1;
+            }
+        }
+    }
+    (!found.is_empty()).then_some((found, lost))
 }
 
 /// How far the pen moves back before each glyph of a segment that
@@ -1539,6 +1645,43 @@ fn adjustments(ids: &[Shown], start: f32, size: f32) -> Vec<Option<f32>> {
             back
         })
         .collect()
+}
+
+/// The glyphs of a group to write with an actual text, and that text:
+/// None when the codes spell what the group is to say. `says` is what
+/// the code of each glyph says, empty for a code that says nothing.
+///
+/// The glyphs at each end whose codes say their part are left out. A
+/// reader that matches the codes of a span with its actual text gives
+/// the last character twice when the last code says it too (MuPDF
+/// 1.27, for a text that is not ASCII). A glyph whose code says
+/// nothing is never left out: a reader gives such a code as a
+/// character, the code read as one, and its actual text can be empty.
+fn span_of(says: &[&str], wanted: &str) -> Option<(std::ops::Range<usize>, String)> {
+    let (mut from, mut to, mut rest) = (0, says.len(), wanted);
+    while to > from && !says[to - 1].is_empty() && rest.ends_with(says[to - 1]) {
+        rest = &rest[..rest.len() - says[to - 1].len()];
+        to -= 1;
+    }
+    while from < to && !says[from].is_empty() && rest.starts_with(says[from]) {
+        rest = &rest[says[from].len()..];
+        from += 1;
+    }
+    if from < to {
+        return Some((from..to, rest.to_string()));
+    }
+    if rest.is_empty() {
+        return None;
+    }
+    // Characters no glyph is left for go with the glyph before them,
+    // or with the one after at the head of the group.
+    if from > 0 {
+        Some((from - 1..from, format!("{}{rest}", says[from - 1])))
+    } else if to < says.len() {
+        Some((to..to + 1, format!("{rest}{}", says[to])))
+    } else {
+        None
+    }
 }
 
 /// Shows one segment. The glyphs are positioned by their shaped offsets
@@ -1733,8 +1876,8 @@ fn write_face(
         .as_ref()
         .map(|f| GLYPH_UNITS / f.units_per_em() as f32)
         .unwrap_or(1.0);
-    // Widths as the shaper measured them, so the pen the content stream
-    // walks and the pen the reader walks are the same pen.
+    // The width `register` recorded for each code, the face's own
+    // advance: `show` walked its pen by the same widths.
     let widths: Vec<f32> = (0..gids.len() as u16)
         .map(|cid| use_.widths.get(&cid).copied().unwrap_or(0.0))
         .collect();
@@ -1880,7 +2023,16 @@ mod tests {
     /// combining macron glyph 11, the Arabic fatha glyph 12, the
     /// Devanagari letter ka glyph 13 and its vowel sign i glyph 14.
     fn says(group: &str, ids: &[u16]) -> Vec<String> {
-        split(group, ids, |c| match c {
+        let shown: Vec<(u16, bool)> = ids.iter().map(|id| (*id, false)).collect();
+        says_with(group, &shown).0
+    }
+
+    /// As `says`, each glyph with whether it is hidden, and with what
+    /// the group is to say. The face also gives glyph 30 to the Bengali
+    /// letter ra, 31 to its sign aa, 32 to its sign e and 33 to the
+    /// Latin `u` with a diaeresis.
+    fn says_with(group: &str, glyphs: &[(u16, bool)]) -> (Vec<String>, String) {
+        split(group, glyphs, |c| match c {
             'x' => Some(10),
             '\u{304}' => Some(11),
             '\u{64e}' => Some(12),
@@ -1890,6 +2042,11 @@ mod tests {
             '\u{e4d}' => Some(21),
             '\u{e49}' => Some(22),
             '\u{e32}' => Some(23),
+            '\u{9b0}' => Some(30),
+            '\u{9be}' => Some(31),
+            '\u{9c7}' => Some(32),
+            '\u{fc}' => Some(33),
+            '\u{995}' => Some(34),
             _ => None,
         })
     }
@@ -1933,8 +2090,49 @@ mod tests {
             says("\u{e19}\u{e49}\u{e33}", &[20, 21, 22, 23]),
             ["\u{e19}", "\u{e4d}", "\u{e49}", "\u{e32}"]
         );
-        // With one of the two glyphs alone, the rule of the glyph left.
-        assert_eq!(says("\u{e19}\u{e33}", &[20, 23]), ["\u{e19}", "\u{e33}"]);
+        // With the glyph of one part alone, it says that part, as its
+        // code does elsewhere, and the other part is in no code.
+        assert_eq!(says("\u{e19}\u{e33}", &[20, 23]), ["\u{e19}", "\u{e32}"]);
+    }
+
+    /// A Bengali vowel sign o is drawn as the signs e and aa, around
+    /// its letter: each sign says its own character, as its code does
+    /// after any other letter. The sign e that opens a word is drawn in
+    /// a form of its own (glyph 93): it says the part that is left.
+    #[test]
+    fn a_vowel_sign_drawn_in_two_parts_gives_each_its_character() {
+        let wanted = ["\u{9c7}", "\u{995}", "\u{9be}"];
+        assert_eq!(says("\u{995}\u{9cb}", &[32, 34, 31]), wanted);
+        assert_eq!(says("\u{995}\u{9cb}", &[93, 34, 31]), wanted);
+        // No part has its glyph: the character stays whole.
+        assert_eq!(
+            says("\u{995}\u{9cb}", &[93, 34, 94]),
+            ["\u{9cb}", "\u{995}", ""]
+        );
+    }
+
+    /// A letter with two accents that the face lacks, drawn as the
+    /// letter with its first accent, which the face has, and the second.
+    #[test]
+    fn a_letter_drawn_as_a_part_the_face_has_whole_and_a_mark() {
+        assert_eq!(says("\u{1d6}", &[33, 11]), ["\u{fc}", "\u{304}"]);
+    }
+
+    /// A joiner inside a Bengali group is drawn as a hidden glyph: it
+    /// says nothing and takes nothing, wherever it is among the glyphs,
+    /// and the glyph of the form the joiner asked for (glyph 91) says
+    /// its two characters.
+    #[test]
+    fn a_hidden_glyph_takes_no_character_of_a_visible_one() {
+        let group = "\u{9b0}\u{200d}\u{9cd}\u{9af}\u{9be}";
+        let (says, wanted) = says_with(group, &[(30, false), (5, true), (91, false), (31, false)]);
+        assert_eq!(says, ["\u{9b0}", "", "\u{9cd}\u{9af}", "\u{9be}"]);
+        assert_eq!(wanted, "\u{9b0}\u{9cd}\u{9af}\u{9be}");
+        // The hidden glyph first, as in a right-to-left group of a
+        // left-to-right line.
+        let (says, wanted) = says_with("\u{644}\u{200d}", &[(5, true), (92, false)]);
+        assert_eq!(says, ["", "\u{644}"]);
+        assert_eq!(wanted, "\u{644}");
     }
 
     #[test]
@@ -1986,6 +2184,109 @@ mod tests {
             }
         }
         (places, varied)
+    }
+
+    /// Two glyphs drawn for one character that is neither's: the first
+    /// says it and the second has nothing to say, so the second is
+    /// written with an actual text, an empty one. What a code says is
+    /// decided at its first use, nothing included: used alone later
+    /// for its own character, the second is written with that
+    /// character as its actual text.
+    #[test]
+    fn a_glyph_that_says_nothing_has_an_empty_actual_text() {
+        let mut fonts = FontStore::new();
+        let mut builder = Builder::new();
+        let color = Rgba {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 255,
+        };
+        let family = crate::style::fonts::BODY_FAMILY;
+        let shaped = shape_text(
+            &mut fonts, "wz", family, 400, false, 11.0, 0.0, 0.0, 100.0, color,
+        );
+        let (face, w, z) = (
+            shaped[0].face,
+            shaped[0].glyphs[0].id,
+            shaped[0].glyphs[1].id,
+        );
+        let segment = |ids: &[u16]| Segment {
+            face,
+            glyphs: ids
+                .iter()
+                .map(|id| Glyph {
+                    id: *id,
+                    x: 0.0,
+                    width: 5.0,
+                    start: 0,
+                    end: 1,
+                    rtl: false,
+                })
+                .collect(),
+            size: 11.0,
+            color,
+            x: 0.0,
+            baseline: 100.0,
+        };
+        let first = builder.register(&fonts, &segment(&[w, z]), "q");
+        assert_eq!(first.spans, [(1..2, String::new())]);
+        let second = builder.register(&fonts, &segment(&[z]), "z");
+        assert_eq!(second.spans, [(0..1, "z".to_string())]);
+        let texts = &builder.faces[&face].text;
+        assert_eq!(texts[&first.glyphs[0].cid], "q");
+        assert_eq!(texts[&first.glyphs[1].cid], "");
+    }
+
+    /// A span holds the glyphs whose codes do not say their part, not
+    /// the group: a reader that matches the codes of a span with its
+    /// actual text gives the last character twice when the last code
+    /// says it too. Here the code of the middle glyph says "k" since
+    /// an earlier use, and the group is "wxz".
+    #[test]
+    fn a_span_leaves_out_the_glyphs_that_say_their_part() {
+        let mut fonts = FontStore::new();
+        let mut builder = Builder::new();
+        let color = Rgba {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 255,
+        };
+        let family = crate::style::fonts::BODY_FAMILY;
+        let shaped = shape_text(
+            &mut fonts, "wkz", family, 400, false, 11.0, 0.0, 0.0, 100.0, color,
+        );
+        let face = shaped[0].face;
+        let ids: Vec<u16> = shaped[0].glyphs.iter().map(|glyph| glyph.id).collect();
+        let (w, k, z) = (ids[0], ids[1], ids[2]);
+        let segment = |ids: &[u16], end: usize| Segment {
+            face,
+            glyphs: ids
+                .iter()
+                .map(|id| Glyph {
+                    id: *id,
+                    x: 0.0,
+                    width: 5.0,
+                    start: 0,
+                    end,
+                    rtl: false,
+                })
+                .collect(),
+            size: 11.0,
+            color,
+            x: 0.0,
+            baseline: 100.0,
+        };
+        builder.register(&fonts, &segment(&[k], 1), "k");
+        let middle = builder.register(&fonts, &segment(&[w, k, z], 3), "wxz");
+        assert_eq!(middle.spans, [(1..2, "x".to_string())]);
+        // A character no glyph is left for goes with the glyph before.
+        let lost = builder.register(&fonts, &segment(&[w, z], 3), "wxz");
+        assert_eq!(lost.spans, [(0..1, "wx".to_string())]);
+        // The same at the head of a group: with the glyph after.
+        let head = builder.register(&fonts, &segment(&[w, z], 3), "xwz");
+        assert_eq!(head.spans, [(0..1, "xw".to_string())]);
     }
 
     /// Kerning gives one glyph several widths, and the font of the PDF

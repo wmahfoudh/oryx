@@ -742,6 +742,17 @@ fn a_space_the_face_lacks_is_written_with_its_actual_text() {
     assert_eq!(actual_texts("`aa\u{2009}bb cc dd`"), 1);
 }
 
+/// A capital with a breve and an acute is drawn with two glyphs: the
+/// capital with its breve, and an acute for capitals that the character
+/// map gives to no character. The first glyph says the three
+/// characters and the second has nothing to say. A reader gives the
+/// code of such a glyph as a character, so the group is written with
+/// its actual text.
+#[test]
+fn a_glyph_that_says_nothing_is_written_with_its_actual_text() {
+    assert_eq!(actual_texts("tO\u{306}\u{301}t then a plain O."), 1);
+}
+
 /// Where each code says the characters it is drawn for, nothing more
 /// is written: plain text, a tab, a letter with its mark.
 #[test]
