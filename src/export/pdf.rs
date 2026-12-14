@@ -837,7 +837,9 @@ impl Builder {
                 let (says, wanted) = split(group, &marked, &mut nominal);
                 for (offset, own) in says.into_iter().enumerate() {
                     if !marked[offset].1 {
-                        said.push((at + offset, Some(own)));
+                        // The pieces of a stretched arrow of a formula
+                        // are several glyphs for no character.
+                        said.push((at + offset, (!group.is_empty()).then_some(own)));
                     }
                 }
                 wanted
@@ -2287,6 +2289,58 @@ mod tests {
         // The same at the head of a group: with the glyph after.
         let head = builder.register(&fonts, &segment(&[w, z], 3), "xwz");
         assert_eq!(head.spans, [(0..1, "xw".to_string())]);
+    }
+
+    /// The pieces of a stretched arrow of a formula stand side by side
+    /// with no character: they are glyphs drawn for no character, as
+    /// one alone is, and record nothing. The last piece of a stretched
+    /// double arrow is the glyph of the arrow itself, which says its
+    /// character when it is typed later.
+    #[test]
+    fn the_pieces_of_a_formula_leave_their_codes_free() {
+        let mut fonts = FontStore::new();
+        let mut builder = Builder::new();
+        let color = Rgba {
+            r: 0,
+            g: 0,
+            b: 0,
+            a: 255,
+        };
+        let family = crate::style::fonts::BODY_FAMILY;
+        let shaped = shape_text(
+            &mut fonts, "wz", family, 400, false, 11.0, 0.0, 0.0, 100.0, color,
+        );
+        let (face, w, z) = (
+            shaped[0].face,
+            shaped[0].glyphs[0].id,
+            shaped[0].glyphs[1].id,
+        );
+        let segment = |ids: &[u16], end: usize| Segment {
+            face,
+            glyphs: ids
+                .iter()
+                .map(|id| Glyph {
+                    id: *id,
+                    x: 0.0,
+                    width: 5.0,
+                    start: 0,
+                    end,
+                    rtl: false,
+                })
+                .collect(),
+            size: 11.0,
+            color,
+            x: 0.0,
+            baseline: 100.0,
+        };
+        let pieces = builder.register(&fonts, &segment(&[w, z], 0), "");
+        assert_eq!(pieces.glyphs.len(), 2);
+        assert!(pieces.spans.is_empty(), "{:?}", pieces.spans);
+        let typed = builder.register(&fonts, &segment(&[z], 1), "z");
+        assert!(typed.spans.is_empty(), "{:?}", typed.spans);
+        let texts = &builder.faces[&face].text;
+        assert_eq!(texts[&typed.glyphs[0].cid], "z");
+        assert!(!texts.contains_key(&pieces.glyphs[0].cid));
     }
 
     /// Kerning gives one glyph several widths, and the font of the PDF
