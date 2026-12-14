@@ -61,6 +61,7 @@
 - A flag set inside a group now ends with the group: `X(a(?i)b)c` no longer finds `XaBC`.
 - A search typed below a closed `<details>` section now starts from the match in the view. Before, it could select a match inside the closed section, and the page did not move.
 - A search typed on a page whose footnotes are written under their paragraphs now starts from the match in the view. Before, it could jump to a footnote at the end of the page.
+- After you replace a match with Enter, the next match is now shown in the window, even when it is far from the replaced one. Before, when it was more than a window away, the page stayed on the replaced text, and the next Enter replaced a match you could not see.
 
 #### Justified text
 
@@ -74,6 +75,7 @@
 - When you zoom in with the caret on the last line of the window, the caret's line now stays in view. Before, at some zoom levels, it ended under the window until the next key.
 - When you zoom or resize the window in the editor of a big text or code file, then leave the editor while the file is still being laid out, the page now stays at the same place. Before, it went back near the top of the file.
 - When you type in a big text or code file that is still being laid out, then zoom or resize the window, the line you typed in now stays where it was. Before, it moved to an edge of the window. If you left the editor, the page showed other lines, about 20,000 lines away in a file of 500,000 lines.
+- When you press `Ctrl+E` in a big text or code file that is still being laid out, after a zoom or after scrolling back up, the editor now opens on the lines the window shows. Before, the caret went near the top of the file, and the first letter you typed took the page there.
 
 #### Display
 
@@ -96,6 +98,7 @@
 - The text you copy from a PDF is now the text of the page. Before, a letter that the page also had with an accent or a vowel mark was copied with that mark, in Latin, Arabic and Hebrew, and a tab or a soft hyphen could change what the spaces were copied as.
 - Text in Bengali, Tamil, Hindi, Thai and other scripts with joined letters is now copied from a PDF as it is written, in the readers that support it, such as Okular. Before, the letters came out repeated or in another order.
 - In a PDF, a tab, a thin space and the words around a soft hyphen are now drawn at their place. Before, in a code block that starts with a tab, each space was as wide as a tab, and the words around a soft hyphen were glued.
+- A font such as Cantarell can now be the font of a PDF. Before, the export gave no file and showed `cannot embed the font Cantarell`.
 
 #### Dialogs
 
