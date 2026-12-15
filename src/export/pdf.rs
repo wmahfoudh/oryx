@@ -601,14 +601,7 @@ impl Builder {
         let bitmap = fonts
             .font_system
             .db()
-            .with_face_data(face, |data, index| {
-                ttf_parser::Face::parse(data, index)
-                    .map(|face| {
-                        let tables = face.tables();
-                        tables.glyf.is_none() && tables.cff.is_none() && tables.cff2.is_none()
-                    })
-                    .unwrap_or(false)
-            })
+            .with_face_data(face, lacks_outlines)
             .unwrap_or(false);
         self.bitmap.insert(face, bitmap);
         bitmap
@@ -1500,6 +1493,22 @@ fn face_advance(fonts: &FontStore, font: Embedded, glyph: u16) -> Option<f32> {
             Some(f32::from(advance) * GLYPH_UNITS / f32::from(face.units_per_em()))
         })
         .flatten()
+}
+
+/// Whether the font of index `index` in the file `data` has no table
+/// of outlines: no `glyf`, `CFF ` or `CFF2` in the file's table of
+/// tables. What ttf-parser could read of such a table is not asked:
+/// it reads no `glyf` of a font of 65,535 glyphs, whose `loca` has one
+/// entry more than the library counts. False for a file that cannot
+/// be read.
+fn lacks_outlines(data: &[u8], index: u32) -> bool {
+    ttf_parser::Face::parse(data, index).is_ok_and(|face| {
+        [b"glyf", b"CFF ", b"CFF2"].into_iter().all(|tag| {
+            face.raw_face()
+                .table(ttf_parser::Tag::from_bytes(tag))
+                .is_none()
+        })
+    })
 }
 
 /// The lightest and the boldest weight of a face with a weight axis,
@@ -2468,14 +2477,82 @@ mod tests {
         assert!(!texts.contains_key(&pieces.glyphs[0].cid));
     }
 
-    /// A face of the database with a weight axis, where this machine
-    /// has `family`: the face and the weight its file declares.
+    /// A font file with `glyphs` glyphs and no more than the tables a
+    /// reader needs to open it: `head`, with the long form of `loca`,
+    /// `hhea` and `maxp`, and with `outlines` a `loca` table of one
+    /// entry more than the glyphs and a `glyf` table. The table of
+    /// tables is in the order of the tags.
+    fn bare_font(glyphs: u16, outlines: bool) -> Vec<u8> {
+        let mut head = vec![0; 54];
+        head[18..20].copy_from_slice(&1000u16.to_be_bytes());
+        head[50..52].copy_from_slice(&1u16.to_be_bytes());
+        let mut maxp = vec![0, 0, 0x50, 0];
+        maxp.extend(glyphs.to_be_bytes());
+        let mut tables: Vec<(&[u8; 4], Vec<u8>)> = Vec::new();
+        if outlines {
+            tables.push((b"glyf", vec![0; 4]));
+        }
+        tables.push((b"head", head));
+        tables.push((b"hhea", vec![0; 36]));
+        if outlines {
+            tables.push((b"loca", vec![0; (usize::from(glyphs) + 1) * 4]));
+        }
+        tables.push((b"maxp", maxp));
+        let mut file = vec![0, 1, 0, 0];
+        file.extend((tables.len() as u16).to_be_bytes());
+        file.extend([0; 6]);
+        let mut at = file.len() + 16 * tables.len();
+        for (tag, data) in &tables {
+            file.extend(*tag);
+            file.extend([0; 4]);
+            file.extend((at as u32).to_be_bytes());
+            file.extend((data.len() as u32).to_be_bytes());
+            at += data.len();
+        }
+        for (_, data) in &tables {
+            file.extend(data);
+        }
+        file
+    }
+
+    /// A font of 65,535 glyphs, the most a font holds, has outlines.
+    /// Its `loca` table has 65,536 entries, one more than ttf-parser
+    /// counts, so the library reads no `glyf` of it: the export took
+    /// such a font for one of pictures and left its text out of the
+    /// file (Task 549). The font with one glyph fewer is the control,
+    /// and a font with no table of outlines is still one of pictures.
+    #[test]
+    fn a_font_of_65535_glyphs_has_outlines() {
+        for glyphs in [65_534, 65_535] {
+            let data = bare_font(glyphs, true);
+            let read = ttf_parser::Face::parse(&data, 0).expect("the font parses");
+            assert_eq!(read.number_of_glyphs(), glyphs);
+            assert!(
+                !lacks_outlines(&data, 0),
+                "{glyphs} glyphs: the file has a glyf table"
+            );
+        }
+        assert!(
+            lacks_outlines(&bare_font(65_535, false), 0),
+            "no table of outlines"
+        );
+        assert!(!lacks_outlines(&[0; 64], 0), "a file that cannot be read");
+    }
+
+    /// The upright face of `family` that has a weight axis, where
+    /// this machine has one: the face and the weight its file
+    /// declares. A machine can also hold the family in files that are
+    /// not variable, alone or beside the variable one.
     fn variable_face(fonts: &FontStore, family: &str) -> Option<(FaceId, u16)> {
-        let found = fonts.font_system.db().faces().find(|face| {
-            face.style == cosmic_text::fontdb::Style::Normal
-                && face.families.iter().any(|(name, _)| name == family)
-        })?;
-        weight_axis(fonts, found.id).map(|_| (found.id, found.weight.0))
+        fonts
+            .font_system
+            .db()
+            .faces()
+            .filter(|face| {
+                face.style == cosmic_text::fontdb::Style::Normal
+                    && face.families.iter().any(|(name, _)| name == family)
+            })
+            .find_map(|face| weight_axis(fonts, face.id).map(|_| (face.id, face.weight.0)))
     }
 
     /// A face with no weight axis is one font of the PDF whatever
@@ -2516,7 +2593,7 @@ mod tests {
         let mut fonts = FontStore::new();
         let family = "Montserrat";
         let Some((face, declared)) = variable_face(&fonts, family) else {
-            eprintln!("{family} is not installed: nothing checked");
+            eprintln!("no variable face of {family} on this machine: nothing checked");
             return;
         };
         let mut builder = Builder::new();
@@ -2544,7 +2621,10 @@ mod tests {
                 &mut fonts, "HHHHHH", family, declared, false, 11.0, 0.0, 0.0, 100.0, color,
             );
             assert_eq!(segments.len(), 1, "one face draws the word");
-            assert_eq!(segments[0].face, face, "the face of {family}");
+            if segments[0].face != face {
+                eprintln!("the shaper draws {family} in another face: nothing checked");
+                return;
+            }
             segments[0].weight = asked;
             let segment = &segments[0];
             let written = builder.register(&fonts, segment, "HHHHHH");
@@ -2602,7 +2682,7 @@ mod tests {
         let fonts = FontStore::new();
         for family in ["Montserrat", "Cantarell"] {
             let Some((face, _)) = variable_face(&fonts, family) else {
-                eprintln!("{family} is not installed: nothing checked");
+                eprintln!("no variable face of {family} on this machine: nothing checked");
                 continue;
             };
             let db = fonts.font_system.db();

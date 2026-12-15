@@ -607,20 +607,49 @@ fn a_truetype_face_embeds_as_cidfonttype2_with_fontfile2() {
     }
 }
 
-/// The data of the upright face of a family of this machine, with its
-/// index in its file. None when the family is not installed: a test of
-/// a variable font then says so and checks nothing.
-fn installed_face(family: &str) -> Option<(Vec<u8>, u32)> {
-    let fonts = FontStore::new();
+/// The face the shaper draws a word of `family` in, at the weight the
+/// layout asks the family for a text of weight `asked`.
+fn drawn_in(fonts: &mut FontStore, family: &str, asked: u16) -> Option<cosmic_text::fontdb::ID> {
+    use cosmic_text::{Attrs, Buffer, Family, Metrics, Shaping, Weight};
+    let weight = fonts.weight_for(family, Weight(asked));
+    let mut buffer = Buffer::new(&mut fonts.font_system, Metrics::new(11.0, 14.0));
+    buffer.set_size(&mut fonts.font_system, None, None);
+    let attrs = Attrs::new().family(Family::Name(family)).weight(weight);
+    buffer.set_text(
+        &mut fonts.font_system,
+        "HHH",
+        &attrs,
+        Shaping::Advanced,
+        None,
+    );
+    buffer.shape_until_scroll(&mut fonts.font_system, false);
+    let face = buffer.layout_runs().next()?.glyphs.first()?.font_id;
+    Some(face)
+}
+
+/// The face of `family` with CFF2 outlines, when the shaper draws the
+/// family's plain and bold words in it: its data and its index in its
+/// file. A machine can hold the family in files of other outlines,
+/// alone or beside that face, or not at all. None then: the test says
+/// so and checks nothing.
+fn cff2_face(family: &str) -> Option<(Vec<u8>, u32)> {
+    let mut fonts = FontStore::new();
+    let plain = drawn_in(&mut fonts, family, 400)?;
+    let bold = drawn_in(&mut fonts, family, 700)?;
     let db = fonts.font_system.db();
-    let id = db
-        .faces()
-        .find(|face| {
-            face.style == cosmic_text::fontdb::Style::Normal
-                && face.families.iter().any(|(name, _)| name == family)
-        })?
-        .id;
-    db.with_face_data(id, |data, index| (data.to_vec(), index))
+    let named = db
+        .face(plain)?
+        .families
+        .iter()
+        .any(|(name, _)| name == family);
+    if plain != bold || !named {
+        return None;
+    }
+    db.with_face_data(plain, |data, index| {
+        let cff2 =
+            ttf_parser::Face::parse(data, index).is_ok_and(|face| face.tables().cff2.is_some());
+        cff2.then(|| (data.to_vec(), index))
+    })?
 }
 
 /// The TrueType fonts a file embeds: each program, inflated, beside
@@ -706,12 +735,10 @@ fn holds_the_h_at(programs: &[(Vec<u8>, Vec<f32>)], data: &[u8], index: u32, wei
 #[test]
 fn a_cff2_body_font_is_embedded_as_truetype() {
     let family = "Cantarell";
-    let Some((data, index)) = installed_face(family) else {
-        eprintln!("{family} is not installed: nothing checked");
+    let Some((data, index)) = cff2_face(family) else {
+        eprintln!("no face with CFF2 outlines draws {family} on this machine: nothing checked");
         return;
     };
-    let cff2 = ttf_parser::Face::parse(&data, index).is_ok_and(|face| face.tables().cff2.is_some());
-    assert!(cff2, "{family} has CFF2 outlines on this machine");
     let doc = markdown::parse("HHH HHH\n\n**HHH HHH**");
     let bytes = export_cfg(
         &doc,
