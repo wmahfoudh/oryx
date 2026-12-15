@@ -82,8 +82,8 @@ use winit::window::{CursorIcon, Window, WindowId};
 mod view;
 
 use view::{
-    click_on_picture, open_on_picture, waiting_place, wanted_scroll, By, ClickMark, Page, Place,
-    PressReads, View, Wanted,
+    click_on_picture, match_after_caret, open_on_picture, waiting_place, wanted_scroll, By,
+    ClickMark, Page, Place, PressReads, View, Wanted,
 };
 // The tests of the plain parts of the view are in this file.
 #[cfg(test)]
@@ -10595,12 +10595,12 @@ impl App {
             let (view, mut page) = self.page_at(view_px as f32);
             let paid = view.settle_caret(&mut page);
             view.caret_snap = !paid;
+            let match_again = match_after_caret(&page, next_match, paid);
             self.after_scroll();
             // A replace left the caret at the replaced place, and its
-            // view came after the search's. The next match is shown
-            // again, so that the next Enter replaces what the window
-            // shows. Where both fit, this moves nothing.
-            if next_match && paid {
+            // view came after the search's. Where both fit, showing
+            // the match again moves nothing.
+            if match_again {
                 self.scroll_match_into_view(false);
             }
         }

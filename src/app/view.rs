@@ -1021,6 +1021,19 @@ pub(super) fn snap_still_owed(owed: bool, settled: bool) -> bool {
     owed || !settled
 }
 
+/// Whether the frame shows the search's current match again, after
+/// the caret's view. A replace of one match left the caret at the
+/// replaced place (`next`), and the view the caret was owed is paid
+/// in this frame (`paid`): the next match is shown again, so that
+/// the next Enter replaces what the window shows. Not while the
+/// layout owes places: the rows of a far match are then not placed,
+/// the scroll would stop at the end of the measured part, on lines
+/// that are neither the replaced place nor the match, and the caret
+/// keeps the view.
+pub(super) fn match_after_caret(page: &Page, next: bool, paid: bool) -> bool {
+    next && paid && !page.pending()
+}
+
 /// Whether the view can show the caret's row at the middle, for the
 /// scroll `target` that puts it there (`caret::centered`). While a
 /// pass runs, the scroll is held inside what is placed: a row near the
@@ -2496,9 +2509,9 @@ mod tests {
 
     use super::super::waiting_caret;
     use super::{
-        click_on_picture, open_on_picture, row_y, tail_start, waiting_place, wanted_scroll, By,
-        ClickMark, Kept, LinePlace, Page, Place, PressReads, Reload, Stood, View, Wanted,
-        WantedPlace,
+        click_on_picture, match_after_caret, open_on_picture, row_y, tail_start, waiting_place,
+        wanted_scroll, By, ClickMark, Kept, LinePlace, Page, Place, PressReads, Reload, Stood,
+        View, Wanted, WantedPlace,
     };
 
     /// A text file in the window's place, with no window: the document,
@@ -2792,9 +2805,8 @@ mod tests {
                 let (view, mut page) = self.page();
                 let paid = view.settle_caret(&mut page);
                 view.caret_snap = !paid;
-                // The next match after a replace is shown again, after
-                // the caret.
-                if let (true, true, Some((top, line_h))) = (next_match, paid, self.match_top()) {
+                let match_again = match_after_caret(&page, next_match, paid);
+                if let (true, Some((top, line_h))) = (match_again, self.match_top()) {
                     let (view, page) = self.page();
                     view.show_match(&page, top, line_h, false);
                 }
@@ -6464,12 +6476,19 @@ mod tests {
     }
 
     /// `Ctrl+E` while the frame shows the picture of the wait, after
-    /// `acts` made while reading a file still measured. The caret, and
-    /// the height of its row in the view at rest, are those of the
-    /// same file measured whole, opened on the place the picture
-    /// showed. A letter typed then stays there.
-    fn opens_on_the_picture_as_in_the_file_measured_whole(acts: &[Act], zoom: f32) {
-        let mut bench = Bench::new(numbered(LINES), false, 31);
+    /// `acts` made while reading `text`, a file still measured, opened
+    /// at the zoom `start`. The caret, and the height of its row in
+    /// the view at rest, are those of the same file measured whole,
+    /// opened on the place the picture showed. A letter typed then
+    /// stays there.
+    fn opens_on_the_picture_as_in_the_file_measured_whole(
+        said: &str,
+        text: &str,
+        start: f32,
+        acts: &[Act],
+    ) {
+        let mut bench = Bench::new(text.to_string(), false, 31);
+        bench.zoom(start);
         bench.frame();
         for act in acts {
             bench.act(*act);
@@ -6477,16 +6496,16 @@ mod tests {
         }
         let wanted = bench
             .wanted
-            .expect("the frame shows the picture of the wait");
-        assert!(bench.picture().is_some(), "a picture is built");
-        let mut whole = Bench::new(numbered(LINES), false, usize::MAX);
-        whole.zoom(zoom);
+            .unwrap_or_else(|| panic!("{said}: the frame shows no picture of the wait"));
+        assert!(bench.picture().is_some(), "{said}: a picture is built");
+        let mut whole = Bench::new(text.to_string(), false, usize::MAX);
+        whole.zoom(bench.cfg.zoom);
         whole.settle(REST);
         whole.remembered = bench.remembered;
         let row_h = whole.row_h();
         let lay = whole.lay.as_ref().expect("a layout");
         whole.view.scroll_y = wanted_scroll(&wanted, lay, &whole.doc, whole.view_h, row_h)
-            .expect("the place of the picture is in the file");
+            .unwrap_or_else(|| panic!("{said}: the place of the picture is not in the file"));
         whole.frame();
         let below = |bench: &mut Bench| {
             let lay = bench.lay.as_ref().expect("a layout");
@@ -6499,19 +6518,22 @@ mod tests {
                 bench.enter();
                 whole.enter();
             } else {
-                assert!(bench.letter() && whole.letter(), "a caret to type at");
+                assert!(
+                    bench.letter() && whole.letter(),
+                    "{said}: a caret to type at"
+                );
             }
             assert_eq!(
                 bench.caret.map(|caret| caret.offset),
                 whole.caret.map(|caret| caret.offset),
-                "{step}: the caret"
+                "{said}, {step}: the caret"
             );
             bench.settle(REST);
             whole.settle(REST);
             let (waited, measured) = (below(&mut bench), below(&mut whole));
             assert!(
                 (waited - measured).abs() <= 1.0,
-                "{step}: the caret's row is {waited} under the top of the view, \
+                "{said}, {step}: the caret's row is {waited} under the top of the view, \
                  {measured} in the file measured whole"
             );
         }
@@ -6519,20 +6541,37 @@ mod tests {
 
     /// While reading a file still measured, the wheel up onto lines
     /// the measure has passed, which the layout no longer holds, then
-    /// `Ctrl+E` (Task 543).
+    /// `Ctrl+E` (Task 543). At a zoom of 1.1 a row has a part of a
+    /// pixel, and in the second file each line wraps (Task 548).
     #[test]
     fn the_editor_opened_after_the_wheel_onto_passed_lines_opens_on_the_picture() {
         let acts = [Act::GoTo(77), Act::Frames(3), Act::Wheel(-4)];
-        opens_on_the_picture_as_in_the_file_measured_whole(&acts, 1.0);
+        for (said, text, start) in [
+            ("at 1", numbered(LINES), 1.0),
+            ("at 1.1", numbered(LINES), 1.1),
+            ("at 1.25", numbered(LINES), 1.25),
+            ("lines that wrap, at 1", wrapped(LINES), 1.0),
+            ("lines that wrap, at 1.1", wrapped(LINES), 1.1),
+        ] {
+            opens_on_the_picture_as_in_the_file_measured_whole(said, &text, start, &acts);
+        }
     }
 
     /// While reading a file still measured, a zoom step keeps the top
     /// of the view, and `Ctrl+E` comes before the measure is back
-    /// there (Task 543).
+    /// there (Task 543). The step to 1.1 gives rows with a part of a
+    /// pixel, and in the second file each line wraps (Task 548).
     #[test]
     fn the_editor_opened_during_the_wait_of_a_zoom_step_opens_on_the_picture() {
-        let acts = [Act::GoTo(120), Act::Frames(20), Act::Zoom(1)];
-        opens_on_the_picture_as_in_the_file_measured_whole(&acts, 1.25);
+        for (said, text, zoom) in [
+            ("to 1.25", numbered(LINES), 1),
+            ("to 1.1", numbered(LINES), 2),
+            ("lines that wrap, to 1.25", wrapped(LINES), 1),
+            ("lines that wrap, to 1.1", wrapped(LINES), 2),
+        ] {
+            let acts = [Act::GoTo(120), Act::Frames(20), Act::Zoom(zoom)];
+            opens_on_the_picture_as_in_the_file_measured_whole(said, &text, 1.0, &acts);
+        }
     }
 
     /// The case the deep run of `fuzz_view_wait` failed on with its act
@@ -7996,6 +8035,46 @@ mod tests {
             bench
                 .caret_row_shown(true)
                 .unwrap_or_else(|what| panic!("replace {step}: {what}"));
+        }
+    }
+
+    /// A replace while the file is still measured, with no view kept
+    /// for the edit: the replaced match is in the first view of the
+    /// file, or the wheel took the view away from it. The next match
+    /// is far down, on rows the measure has not placed, so a view
+    /// sent to it stops at the end of the measured part. The caret
+    /// keeps the view (Task 548).
+    #[test]
+    fn after_a_replace_in_a_file_still_measured_the_caret_keeps_the_view() {
+        let text: String = (1..=3000)
+            .map(|n| match n {
+                5 | 2500 => format!("line {n} zebra\n"),
+                _ => format!("line {n}\n"),
+            })
+            .collect();
+        for (pace, wheel, typewriter) in [
+            (40, 0.0, false),
+            (40, 0.0, true),
+            (40, 8.0, false),
+            (3, 0.0, false),
+        ] {
+            let said = format!("pace {pace}, wheel {wheel}, mode {typewriter}");
+            let mut bench = Bench::new(text.clone(), true, pace);
+            bench.typewriter = typewriter;
+            bench.settle(REST);
+            bench.query("zebra");
+            bench.settle(REST);
+            assert_eq!(bench.match_line(), Some(5), "{said}: the first match");
+            bench.wheel(wheel);
+            bench.frame();
+            assert!(bench.replace("zebra", "ok"), "{said}: a match to replace");
+            bench.frame();
+            assert!(bench.pass_active(), "{said}: the file is still measured");
+            bench.settle(REST);
+            assert_eq!(bench.match_line(), Some(2500), "{said}: the next match");
+            bench
+                .caret_row_shown(true)
+                .unwrap_or_else(|what| panic!("{said}: {what}"));
         }
     }
 
