@@ -99,6 +99,7 @@
 - Text in Bengali, Tamil, Hindi, Thai and other scripts with joined letters is now copied from a PDF as it is written, in the readers that support it, such as Okular. Before, the letters came out repeated or in another order.
 - In a PDF, a tab, a thin space and the words around a soft hyphen are now drawn at their place. Before, in a code block that starts with a tab, each space was as wide as a tab, and the words around a soft hyphen were glued.
 - A font such as Cantarell can now be the font of a PDF. Before, the export gave no file and showed `cannot embed the font Cantarell`.
+- Chinese, Japanese and Korean text drawn with the variable Noto Sans CJK font, in its TrueType form, is now in the PDF. Before, the PDF had none of that text, and no notice said so.
 
 #### Dialogs
 
