@@ -2571,7 +2571,17 @@ impl App {
                     self.scroll_by(self.line_step());
                 }
             }
-            Command::PaneLeft => self.move_ownership(PaneAct::Left),
+            Command::PaneLeft => {
+                self.move_ownership(PaneAct::Left);
+                // The keyboard's row comes into view: the sign that the
+                // keys are in the panel, beside the status bar's pill.
+                if self.sidebar_owns_keys() {
+                    if let Some(side) = self.sidebar.as_mut() {
+                        side.reveal_keys(&mut self.outline);
+                    }
+                    self.request_redraw();
+                }
+            }
             Command::PaneRight => self.move_ownership(PaneAct::Right),
             Command::SidebarTab => self.switch_sidebar_tab(),
             Command::PageUp => {
@@ -8710,7 +8720,10 @@ impl App {
 
     /// Shows a folder in the sidebar, opening the panel when it is
     /// closed and re-rooting it when it is open; the folder is
-    /// remembered as where the reader is browsing.
+    /// remembered as where the reader is browsing. When the folder lists
+    /// the open file, its row takes the selection and comes into view,
+    /// in a folder shown already too: the icon of the open document's
+    /// folder brings the file back.
     fn show_folder(&mut self, dir: &Path) {
         let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
         self.remember_dir(&dir);
@@ -8727,6 +8740,9 @@ impl App {
                 self.move_ownership(PaneAct::OpenSidebar);
                 self.save_sidebar_state();
             }
+        }
+        if let (Some(side), Some(_)) = (self.sidebar.as_mut(), self.path.as_ref()) {
+            side.reveal_current();
         }
         self.keep_view();
         self.layout = None;

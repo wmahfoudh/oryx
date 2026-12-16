@@ -111,7 +111,8 @@ pub enum Hover {
 /// the farthest.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum Place {
-    /// The folder of the open document.
+    /// The folder of the open document. Its icon shows the open file's
+    /// row there, selected.
     Here,
     /// The user's home folder.
     Home,
@@ -121,7 +122,7 @@ impl Place {
     /// The tooltip of the icon.
     pub fn name(self) -> &'static str {
         match self {
-            Place::Here => "Folder of the open document",
+            Place::Here => "Locate open file",
             Place::Home => "Home folder",
         }
     }
@@ -386,6 +387,10 @@ pub struct Sidebar {
     /// Whether the open document has a folder to show: the pinned row
     /// has its icon then.
     here: bool,
+    /// Whether the keyboard's row of the files tab is owed the view. The
+    /// next frame of that tab pays it, once the panel's height is known:
+    /// a panel just made has none. The reader's own scroll drops it.
+    reveal: bool,
     /// The cursor's offset from the thumb's top while the thumb is held.
     thumb_grab: Option<f32>,
     /// The modified time of every folder the tree shows, the root and
@@ -793,6 +798,7 @@ impl Sidebar {
             hover: None,
             bar: scrollbar::Bar::default(),
             here: false,
+            reveal: false,
             thumb_grab: None,
             stamps: Vec::new(),
             show_hidden: false,
@@ -1139,6 +1145,7 @@ impl Sidebar {
     pub fn activate(&mut self, index: usize) -> Option<PathBuf> {
         let entry = self.entries.get(index)?;
         self.selected = index;
+        self.reveal = false;
         if index == 0 && entry.name == ".." {
             match self.up_from(&self.root) {
                 Some(Up::Folder(parent)) => self.go_up(&parent),
@@ -1173,6 +1180,7 @@ impl Sidebar {
     }
 
     pub fn move_selection(&mut self, delta: i32) {
+        self.reveal = false;
         if self.entries.is_empty() {
             return;
         }
@@ -1212,21 +1220,81 @@ impl Sidebar {
         self.file_of(self.selected)
     }
 
-    /// Marks the file shown in the document area. A dot file kept out
-    /// by the toggle gets its row back, alone among the hidden entries,
-    /// so the open file always has one.
+    /// Marks the file shown in the document area and puts the keyboard's
+    /// selection on its row. A dot file kept out by the toggle gets its
+    /// row back, alone among the hidden entries, so the open file always
+    /// has one. A file written since its folder was read (Save As, a new
+    /// file) is looked for again when a shown folder changed.
+    ///
+    /// Another file than the open one, whose row the selection was not
+    /// on, owes its row the view: in a panel just made, and for a file
+    /// opened from outside the panel. A file opened from the panel has
+    /// the selection on its row already, where the reader acted. The same
+    /// file again (a reload, the return from the help page) leaves the
+    /// list where the reader left it.
     pub fn set_current(&mut self, path: &Path) {
+        let changed = self.current.as_deref() != Some(path);
         self.current = Some(path.to_path_buf());
         let listed = self.entries.iter().position(|e| e.path == path);
         let hidden_name = path
             .file_name()
             .and_then(|n| n.to_str())
             .is_some_and(|n| n.starts_with('.'));
-        if listed.is_none() && hidden_name && !self.show_hidden {
-            self.rebuild();
+        if listed.is_none() {
+            if hidden_name && !self.show_hidden {
+                self.rebuild();
+            } else {
+                self.refresh_if_changed();
+            }
         }
         if let Some(index) = self.entries.iter().position(|e| e.path == path) {
+            if changed && self.selected != index {
+                self.reveal = true;
+            }
             self.selected = index;
+        }
+    }
+
+    /// The icon of the open document's folder, or the folder shown
+    /// again: the selection goes back to the open file's row, which is
+    /// owed the view. An open file with no row moves nothing.
+    pub fn reveal_current(&mut self) {
+        let Some(current) = self.current.as_deref() else {
+            return;
+        };
+        if let Some(index) = self.entries.iter().position(|e| e.path == current) {
+            self.selected = index;
+            self.reveal = true;
+        }
+    }
+
+    /// The hover names a row by its place in the list, and a reveal
+    /// moved the list under the mouse: the next pointer move finds the
+    /// row under it again. The rows before `first` are pinned.
+    fn drop_moved_hover(&mut self, first: usize) {
+        if matches!(self.hover, Some(Hover::Row(index)) if index >= first) {
+            self.hover = None;
+        }
+    }
+
+    /// `Left` gave the panel the keys: the keyboard's row of the active
+    /// tab comes into view, so that the key shows where the keys went.
+    /// The files tab pays it at its next frame. The outline's row moves
+    /// now, in the height of the panel's last frame.
+    pub fn reveal_keys(&mut self, outline: &mut OutlineTree) {
+        match self.tab {
+            Tab::Files => self.reveal = true,
+            Tab::Outline => {
+                let rows = outline.rows().len();
+                if rows > 0 {
+                    let row = outline.selected.min(rows - 1);
+                    let before = outline.scroll;
+                    outline.scroll = reveal_scroll(row, rows, before, self.list_h());
+                    if outline.scroll != before {
+                        self.drop_moved_hover(0);
+                    }
+                }
+            }
         }
     }
 
@@ -1330,7 +1398,10 @@ impl Sidebar {
             list_h,
         ) as f32;
         match self.tab {
-            Tab::Files => self.scroll = scroll,
+            Tab::Files => {
+                self.scroll = scroll;
+                self.reveal = false;
+            }
             Tab::Outline => outline.scroll = scroll,
         }
         self.note_scroll();
@@ -1427,6 +1498,7 @@ impl Sidebar {
         match self.tab {
             Tab::Files => {
                 self.scroll = (self.scroll + lines * ROW_H).clamp(0.0, self.max_scroll());
+                self.reveal = false;
             }
             Tab::Outline => {
                 let max = (outline.rows().len() as f32 * ROW_H - self.list_h()).max(0.0);
@@ -1557,6 +1629,18 @@ impl Sidebar {
     fn file_lines(&mut self, ui: &Ui, owns_keys: bool, h: f32) -> Vec<Line> {
         let (fg, accent) = (ui.sidebar_fg, ui.sidebar_dir);
         self.scroll = self.scroll.clamp(0.0, self.max_scroll());
+        if std::mem::take(&mut self.reveal) {
+            // `..` is pinned and needs no scroll.
+            let first = self.pinned_entries();
+            if let Some(row) = self.selected.checked_sub(first) {
+                let rows = self.entries.len() - first;
+                let before = self.scroll;
+                self.scroll = reveal_scroll(row, rows, before, self.list_h());
+                if self.scroll != before {
+                    self.drop_moved_hover(first);
+                }
+            }
+        }
         let accent_dir = self.accent_dir();
         let top = self.list_top();
         let first = self.pinned_entries() + (self.scroll / ROW_H).floor() as usize;
@@ -1604,6 +1688,20 @@ impl Sidebar {
         }
         lines
     }
+}
+
+/// The scroll of a list of `rows` rows in a view `list_h` high that
+/// shows `row`. A row wholly in view keeps `scroll`. Another comes to the
+/// middle, the list moved by whole rows as the wheel moves it and held
+/// by its ends.
+fn reveal_scroll(row: usize, rows: usize, scroll: f32, list_h: f32) -> f32 {
+    let top = row as f32 * ROW_H;
+    if top >= scroll && top + ROW_H <= scroll + list_h {
+        return scroll;
+    }
+    let above = ((list_h / ROW_H - 1.0) / 2.0).floor().max(0.0);
+    let max = (rows as f32 * ROW_H - list_h).max(0.0);
+    ((row as f32 - above) * ROW_H).clamp(0.0, max)
 }
 
 /// The height of the rows pinned between the tabs and the list: the
@@ -3190,6 +3288,12 @@ mod tests {
         Canvas(usize),
         Light(bool),
         Grab(bool),
+        /// A file opened from outside the panel: a dialog, a link, Back.
+        Open(usize),
+        /// The icon of the open document's folder.
+        Show,
+        /// `Left` gave the panel the keys.
+        Reveal,
     }
 
     /// Windows of the tests: a width and a height in pixels, and a
@@ -3266,6 +3370,17 @@ mod tests {
                 Act::Canvas(which) => canvas = which,
                 Act::Light(on) => light = on,
                 Act::Grab(held) => side.thumb_grab = held.then_some(2.0),
+                Act::Open(entry) => {
+                    let file = side
+                        .entries
+                        .get(entry)
+                        .filter(|e| !e.is_dir && e.name != "..");
+                    if let Some(path) = file.map(|e| e.path.clone()) {
+                        side.set_current(&path);
+                    }
+                }
+                Act::Show => side.reveal_current(),
+                Act::Reveal => side.reveal_keys(&mut outline),
             }
             let (w, h, scale) = CANVASES[canvas];
             let theme = &themes[usize::from(light)];
@@ -3410,6 +3525,9 @@ mod tests {
                 1 => (0..CANVASES.len()).prop_map(Act::Canvas),
                 1 => any::<bool>().prop_map(Act::Light),
                 1 => any::<bool>().prop_map(Act::Grab),
+                1 => (0usize..40).prop_map(Act::Open),
+                1 => Just(Act::Show),
+                1 => Just(Act::Reveal),
             ]
         }
         let dir = session_tree("kept-fuzz");
@@ -3551,6 +3669,7 @@ mod tests {
         side.hover_at(home, y, &outline);
         assert_eq!(side.pointed_place(), Some(Place::Home));
         assert_eq!(Place::Home.name(), "Home folder");
+        assert_eq!(Place::Here.name(), "Locate open file");
         assert_eq!(
             side.root(),
             dir.as_path(),
@@ -3588,6 +3707,270 @@ mod tests {
             "a frame to hide it"
         );
         assert_eq!(side.bar_hides_at(), None, "no wake left");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The panel's height for a list of 216 px, as `long_side` has: seven
+    /// whole rows, so a row brought to the middle has three above it.
+    fn tall_216(side: &Sidebar) -> f32 {
+        216.0 + PAD + side.list_top()
+    }
+
+    /// A frame of the panel at `height`, which pays what the panel owes.
+    fn frame(side: &mut Sidebar, outline: &mut OutlineTree, height: f32) {
+        let theme = Theme::default_dark();
+        side.scene(&theme, outline, None, true, height, Instant::now());
+    }
+
+    fn index_of(side: &Sidebar, name: &str) -> usize {
+        side.entries.iter().position(|e| e.name == name).unwrap()
+    }
+
+    /// The scroll that shows the entry `index` with three whole rows above
+    /// it, held by the list's ends.
+    fn middle(side: &Sidebar, index: usize) -> f32 {
+        let row = (index - side.pinned_entries()) as f32;
+        ((row - 3.0) * ROW_H).clamp(0.0, side.max_scroll())
+    }
+
+    /// Whether the entry `index` is wholly inside the list's view.
+    fn in_view(side: &Sidebar, index: usize) -> bool {
+        let top = (index - side.pinned_entries()) as f32 * ROW_H;
+        top >= side.scroll && top + ROW_H <= side.scroll + side.list_h()
+    }
+
+    #[test]
+    fn a_new_panel_shows_the_open_file_at_the_middle() {
+        let (dir, _) = long_side("reveal-new");
+        let mut outline = OutlineTree::build(&markdown::parse(""));
+        let mut side = Sidebar::new(&dir);
+        let height = tall_216(&side);
+        side.set_current(&dir.join("f30.md"));
+        let f30 = index_of(&side, "f30.md");
+        assert_eq!(side.selected, f30, "the keyboard's row is the open file");
+        frame(&mut side, &mut outline, height);
+        assert_eq!(side.scroll, middle(&side, f30));
+        assert!(side.scroll > 0.0 && in_view(&side, f30));
+
+        let mut side = Sidebar::new(&dir);
+        let last = side.entries.len() - 1;
+        let path = side.entries[last].path.clone();
+        side.set_current(&path);
+        frame(&mut side, &mut outline, height);
+        assert_eq!(
+            side.scroll,
+            side.max_scroll(),
+            "the last file brings the end"
+        );
+        assert!(in_view(&side, last));
+
+        let mut side = Sidebar::new(&dir);
+        let first = side
+            .entries
+            .iter()
+            .position(|e| !e.is_dir && e.name != "..")
+            .unwrap();
+        let path = side.entries[first].path.clone();
+        side.set_current(&path);
+        frame(&mut side, &mut outline, height);
+        assert_eq!(side.scroll, 0.0, "a file in view keeps the top");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_list_stays_where_the_reader_left_it_or_acted() {
+        let (dir, mut side) = long_side("reveal-stay");
+        let mut outline = OutlineTree::build(&markdown::parse(""));
+        let height = side.panel_h;
+        side.set_current(&dir.join("f30.md"));
+        frame(&mut side, &mut outline, height);
+        side.wheel(-6.0, &mut outline);
+        frame(&mut side, &mut outline, height);
+        let left = side.scroll;
+        assert!(
+            !in_view(&side, index_of(&side, "f30.md")),
+            "the wheel took it away"
+        );
+        side.set_current(&dir.join("f30.md"));
+        frame(&mut side, &mut outline, height);
+        assert_eq!(side.scroll, left, "the same file again: a reload, F1 left");
+        side.selected = index_of(&side, "f02.md");
+        side.set_current(&dir.join("f30.md"));
+        frame(&mut side, &mut outline, height);
+        assert_eq!(
+            side.scroll, left,
+            "the same again, the keys moved meanwhile"
+        );
+
+        // A file opened from the list, the second row whole, then the
+        // first row cut by the top edge, another file: the list stays
+        // where the reader acted.
+        for (cut, y) in [(0.0, ROW_H + 1.0), (11.0, 1.0)] {
+            side.scroll = left + cut;
+            let index = side.entry_at(side.list_top() + y).unwrap();
+            assert_ne!(
+                side.current.as_deref(),
+                Some(side.entries[index].path.as_path())
+            );
+            let path = side.activate(index).expect("a file under the mouse");
+            side.set_current(&path);
+            frame(&mut side, &mut outline, height);
+            assert_eq!(side.scroll, left + cut, "{cut}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_opened_from_outside_the_panel_comes_into_view() {
+        let (dir, mut side) = long_side("reveal-outside");
+        let mut outline = OutlineTree::build(&markdown::parse(""));
+        let height = side.panel_h;
+        side.set_current(&dir.join("f30.md"));
+        let f30 = index_of(&side, "f30.md");
+        frame(&mut side, &mut outline, height);
+        assert_eq!(side.scroll, middle(&side, f30), "Ctrl+O, a link, Back");
+
+        let before = (side.scroll, side.selected);
+        side.set_current(&dir.join("sub/inner.md"));
+        frame(&mut side, &mut outline, height);
+        assert_eq!(
+            (side.scroll, side.selected),
+            before,
+            "a file with no row moves nothing"
+        );
+
+        side.scroll = 0.0;
+        side.set_current(&dir.join("f35.md"));
+        side.wheel(2.0, &mut outline);
+        frame(&mut side, &mut outline, height);
+        assert_eq!(side.scroll, 2.0 * ROW_H, "the wheel before the frame wins");
+
+        // Save As or a new file: written after the panel read its folder.
+        settle();
+        std::fs::write(dir.join("f99.md"), "x").unwrap();
+        side.scroll = 0.0;
+        side.set_current(&dir.join("f99.md"));
+        let f99 = index_of(&side, "f99.md");
+        assert_eq!(side.selected, f99);
+        frame(&mut side, &mut outline, height);
+        assert!(in_view(&side, f99));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_reveal_waits_for_the_files_tab() {
+        let (dir, mut side) = long_side("reveal-tab");
+        let mut outline = OutlineTree::build(&markdown::parse(""));
+        let height = side.panel_h;
+        side.set_tab(Tab::Outline);
+        side.set_current(&dir.join("f30.md"));
+        frame(&mut side, &mut outline, height);
+        assert_eq!(
+            side.scroll, 0.0,
+            "the outline's frame leaves the files list"
+        );
+        side.set_tab(Tab::Files);
+        frame(&mut side, &mut outline, height);
+        assert_eq!(side.scroll, middle(&side, index_of(&side, "f30.md")));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_icon_of_the_open_files_folder_brings_it_back_selected() {
+        let (dir, mut side) = long_side("reveal-icon");
+        let mut outline = OutlineTree::build(&markdown::parse(""));
+        let height = side.panel_h;
+        side.set_current(&dir.join("f30.md"));
+        frame(&mut side, &mut outline, height);
+        side.selected = index_of(&side, "f02.md");
+        side.wheel(-60.0, &mut outline);
+        frame(&mut side, &mut outline, height);
+        side.reveal_current();
+        frame(&mut side, &mut outline, height);
+        let f30 = index_of(&side, "f30.md");
+        assert_eq!(side.selected, f30);
+        assert_eq!(side.scroll, middle(&side, f30));
+
+        side.set_current(&dir.join("sub/inner.md"));
+        side.wheel(-60.0, &mut outline);
+        frame(&mut side, &mut outline, height);
+        side.reveal_current();
+        frame(&mut side, &mut outline, height);
+        assert_eq!(
+            (side.scroll, side.selected),
+            (0.0, f30),
+            "an open file with no row moves nothing"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn left_brings_the_keyboards_row_into_view_in_each_tab() {
+        let (dir, mut side) = long_side("reveal-keys");
+        let source: String = (0..30).map(|n| format!("# Heading {n}\n\n")).collect();
+        let mut outline = OutlineTree::build(&markdown::parse(source.as_str()));
+        let height = side.panel_h;
+        side.set_current(&dir.join("f30.md"));
+        frame(&mut side, &mut outline, height);
+        // The keyboard's row is not the open file: Up was pressed, or a
+        // folder clicked.
+        for name in ["f10.md", "sub"] {
+            side.selected = index_of(&side, name);
+            side.wheel(60.0, &mut outline);
+            frame(&mut side, &mut outline, height);
+            assert!(!in_view(&side, side.selected), "{name}");
+            side.reveal_keys(&mut outline);
+            frame(&mut side, &mut outline, height);
+            assert_eq!(side.selected, index_of(&side, name), "the keys stay");
+            assert_eq!(side.scroll, middle(&side, side.selected), "{name}");
+            assert!(in_view(&side, side.selected), "{name}");
+        }
+
+        side.set_tab(Tab::Outline);
+        frame(&mut side, &mut outline, height);
+        let list_h = side.list_h();
+        let above = ((list_h / ROW_H - 1.0) / 2.0).floor();
+        outline.selected = 15;
+        outline.scroll = 0.0;
+        side.reveal_keys(&mut outline);
+        assert_eq!(outline.scroll, (15.0 - above) * ROW_H);
+        let top = 15.0 * ROW_H;
+        assert!(top >= outline.scroll && top + ROW_H <= outline.scroll + list_h);
+        let kept = outline.scroll;
+        outline.selected = 14;
+        side.reveal_keys(&mut outline);
+        assert_eq!(outline.scroll, kept, "a heading in view moves nothing");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_reveal_under_the_mouse_drops_the_hover_of_the_moved_rows() {
+        let (dir, mut side) = long_side("reveal-hover");
+        let source: String = (0..30).map(|n| format!("# Heading {n}\n\n")).collect();
+        let mut outline = OutlineTree::build(&markdown::parse(source.as_str()));
+        let height = side.panel_h;
+        let row_y = side.list_top() + 2.5 * ROW_H;
+        side.hover_at(50.0, row_y, &outline);
+        assert!(matches!(side.hover, Some(Hover::Row(_))));
+        side.set_current(&dir.join("f30.md"));
+        frame(&mut side, &mut outline, height);
+        assert_eq!(side.hover, None, "the row under the mouse moved away");
+        side.hover_at(50.0, PAD + CAPTION_H + ROW_H / 2.0, &outline);
+        side.set_current(&dir.join("f05.md"));
+        frame(&mut side, &mut outline, height);
+        assert_eq!(side.hover, Some(Hover::Row(0)), "`..` is pinned and stays");
+        side.hover_at(50.0, row_y, &outline);
+        side.reveal_current();
+        frame(&mut side, &mut outline, height);
+        assert!(side.hover.is_some(), "a list that did not move keeps it");
+
+        side.set_tab(Tab::Outline);
+        frame(&mut side, &mut outline, height);
+        side.hover_at(50.0, row_y, &outline);
+        assert!(matches!(side.hover, Some(Hover::Row(_))));
+        outline.selected = 25;
+        side.reveal_keys(&mut outline);
+        assert_eq!(side.hover, None, "the outline's rows moved too");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

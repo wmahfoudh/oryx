@@ -107,7 +107,7 @@ Select all is instant whatever the size of the file. A selection stays when you 
 
 `Ctrl+Shift+B` shows and hides the sidebar. It has two tabs: the files in the folder around the open file, and an outline of the document's headings. The outline highlights the heading you are reading, folds its branches, and goes to a heading on a click. For a book, the outline is its table of contents. Both tabs work with the keyboard: `Left` and `Right` move between the sidebar and the document, and `Ctrl+Tab` switches tabs.
 
-The `..` line stays at the top of the files tab while the list scrolls. Its two icons show the folder of the open document and your home folder.
+The `..` line stays at the top of the files tab while the list scrolls. Its first icon locates the open file, and the second shows your home folder. The list shows the open file when the sidebar opens and when you open another file. `Left` scrolls the list to the selected line.
 
 The sidebar is open the first time you start Oryx, on your home folder. A file added, removed or renamed by another program shows the next time you come back to the window. Files and folders whose name starts with a dot are hidden. `Ctrl+Shift+H` shows them, and Oryx remembers the choice. A folder reached through a symbolic link is listed, and opening it moves the sidebar to the real folder. A folder Oryx cannot read shows one line that says so, under the `..` line, so you can go back up.
 
