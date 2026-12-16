@@ -1583,6 +1583,16 @@ fn copied_is_told(up: Option<&str>) -> bool {
     up.is_none_or(|text| text == COPIED)
 }
 
+/// Whether a place of the pointer, in the window's pixels, is inside
+/// a window of `size`. While a button is held, winit reports the moves
+/// outside the window too, on X11, Windows and macOS.
+fn inside(position: PhysicalPosition<f64>, size: PhysicalSize<u32>) -> bool {
+    position.x >= 0.0
+        && position.y >= 0.0
+        && position.x < f64::from(size.width)
+        && position.y < f64::from(size.height)
+}
+
 /// The pointer's height on the page, from its height in the window:
 /// less the margin above the page, and held on the page's rows, so
 /// that a press in a margin acts on the nearest row.
@@ -2180,7 +2190,9 @@ struct App {
     /// `about_to_wait` reads the hover again (`update_hover`).
     hover_stale: bool,
     /// Whether the pointer is in the window: the hover is read again
-    /// only there.
+    /// only there. Set by `CursorEntered` and by a move inside the
+    /// window, cleared by `CursorLeft` and by a move outside it
+    /// (`pointer_out`).
     pointer_in: bool,
     /// The page shows an open error's message, not the file's text.
     open_failed: bool,
@@ -2456,6 +2468,23 @@ impl App {
         self.page_scroll_asked.get_or_insert(self.view.scroll_y);
     }
 
+    /// The pointer left the window, or a move put it outside: no row
+    /// of the panel, no bar and no tooltip is pointed any longer.
+    fn pointer_out(&mut self) {
+        self.pointer_in = false;
+        if let Some(side) = self.sidebar.as_mut() {
+            if side.clear_hover() {
+                self.request_redraw();
+            }
+        }
+        if self.page_bar.point(false, false) {
+            self.request_redraw();
+        }
+        if self.tooltip.take().is_some() {
+            self.request_redraw();
+        }
+    }
+
     /// Whether nothing holds the mouse: no dialog, no drag and no
     /// selection, the conditions under which a move of the mouse reads
     /// the hover (`CursorMoved`).
@@ -2480,7 +2509,9 @@ impl App {
         if !std::mem::take(&mut self.view.moved) {
             return;
         }
-        if self.drag.is_none() {
+        // Out of the window, the pointer's last place in it is under
+        // nothing: read there, the page's bar would stay pointed.
+        if self.drag.is_none() && self.pointer_in {
             self.update_hover();
         }
         if let Some(gfx) = self.gfx.as_ref() {
@@ -11511,13 +11542,14 @@ impl ApplicationHandler for App {
         // would read it and show the bar. The held steps, the fling and
         // the edge's scroll below write notes of their own.
         self.page_scroll_asked = None;
-        self.make_held_steps();
         // What a still pointer is over changed (`hover_stale`): it is
         // read again as a move of the mouse reads it, after the frame
-        // that paid the change.
+        // that paid the change. The held steps come after the read: a
+        // step that opens another file is read after its own frame.
         if std::mem::take(&mut self.hover_stale) && self.pointer_in && self.hover_free() {
             self.update_hover();
         }
+        self.make_held_steps();
         let mut wake = Wake::default();
         // A scrollbar shown for a scroll goes `scrollbar::STAYS` after
         // it, in a frame of its own.
@@ -12015,22 +12047,16 @@ impl ApplicationHandler for App {
             // a folder opens the sidebar on it.
             WindowEvent::DroppedFile(path) => self.drop_path(&path),
             WindowEvent::CursorEntered { .. } => self.pointer_in = true,
-            WindowEvent::CursorLeft { .. } => {
-                self.pointer_in = false;
-                if let Some(side) = self.sidebar.as_mut() {
-                    if side.clear_hover() {
-                        self.request_redraw();
-                    }
-                }
-                if self.page_bar.point(false, false) {
-                    self.request_redraw();
-                }
-                if self.tooltip.take().is_some() {
-                    self.request_redraw();
-                }
-            }
+            WindowEvent::CursorLeft { .. } => self.pointer_out(),
             WindowEvent::CursorMoved { position, .. } => {
-                self.pointer_in = true;
+                // A held button reports moves outside the window too:
+                // the pointer is out there, and points at nothing.
+                let within = self.window_size().is_none_or(|size| inside(position, size));
+                if within {
+                    self.pointer_in = true;
+                } else if self.pointer_in {
+                    self.pointer_out();
+                }
                 if self.mouse_muted() {
                     return;
                 }
@@ -12075,7 +12101,7 @@ impl ApplicationHandler for App {
                         Instant::now(),
                     );
                     self.extend_selection();
-                } else {
+                } else if within {
                     self.update_hover();
                 }
             }
@@ -14630,6 +14656,25 @@ mod tests {
         ] {
             assert!(!copied_is_told(Some(up)), "{up:?} stays up");
         }
+    }
+
+    /// A move outside the window, which a held button reports, is not
+    /// in it: past the right and the bottom edges, and left of and
+    /// above the window. The last pixel row and column are in it.
+    #[test]
+    fn a_move_outside_the_window_is_not_in_it() {
+        use super::inside;
+        use winit::dpi::{PhysicalPosition, PhysicalSize};
+        let size = PhysicalSize::new(1000, 600);
+        let at = |x: f64, y: f64| inside(PhysicalPosition::new(x, y), size);
+        assert!(at(0.0, 0.0), "the top-left pixel");
+        assert!(at(999.5, 599.5), "the last pixel");
+        assert!(at(500.0, 300.0));
+        assert!(!at(1000.0, 300.0), "past the right edge");
+        assert!(!at(500.0, 600.0), "past the bottom edge");
+        assert!(!at(-1.0, 300.0), "left of the window");
+        assert!(!at(500.0, -0.5), "above the window");
+        assert!(!at(1100.0, 300.0), "a drag let go outside");
     }
 
     /// The status bar shows the size the disk gave at the last look,
