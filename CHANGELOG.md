@@ -69,6 +69,7 @@
 - A search typed below a closed `<details>` section now starts from the match in the view. Before, it could select a match inside the closed section, and the page did not move.
 - A search typed on a page whose footnotes are written under their paragraphs now starts from the match in the view. Before, it could jump to a footnote at the end of the page.
 - After you replace a match with Enter, the next match is now shown in the window, even when it is far from the replaced one. Before, when it was more than a window away, the page stayed on the replaced text, and the next Enter replaced a match you could not see.
+- When you press Enter in the search bar and the next match is inside a closed `<details>` section, the page now goes to the match. Before, the section opened and the page did not move.
 
 #### Justified text
 
@@ -96,6 +97,7 @@
 - The tooltip of an abbreviation now goes away when the page moves under a still mouse, for example after `Ctrl+Shift+B`. Before, it stayed on screen until the mouse moved.
 - When you press `Ctrl+E` with the mouse on an abbreviation, its tooltip now goes away. Before, it stayed over the editor until the mouse moved.
 - When a selection ends on an abbreviation, its tooltip now shows. Before, it showed only after another move of the mouse.
+- The tooltip of an abbreviation no longer follows the mouse while you select text. Before, it stayed next to the mouse until you released the button.
 - On Linux with X11, moving the mouse, turning the wheel and typing no longer ask the display for the size of the window each time. Ten wheel steps now make 11 such requests and ten keys 24, one per frame. Before, they made 70 and 179.
 - Oryx now opens a file with characters that no installed font has in about a second, and shows each of them as a box. Before, it looked for each of them in each font of the computer: a file of rare Chinese characters took 14 s and 830 MB on a computer with 850 fonts.
 
@@ -115,12 +117,14 @@
 #### Dialogs
 
 - Oryx no longer crashes when a dialog is open in a very small window, under 80 px wide or under 36 px high. Before, it crashed as the dialog opened.
+- In the question about unsaved changes, a button is no longer highlighted once the mouse leaves the window. Before, it stayed highlighted until the mouse came back.
 
 #### Sidebar
 
 - A click in the small gap above or under the list of the sidebar now does nothing. Before, it opened the file of a row hidden there.
 - The sidebar now shows the open file when it opens, and when you open another file. Before, the file could be further down the list, out of view.
 - `Left` now scrolls the sidebar to the selected line. Before, only the status bar showed that the keys had moved.
+- In the outline, the arrow keys now start from the heading you are reading. Before, they started from the first heading of the file.
 
 #### Settings
 
