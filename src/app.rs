@@ -471,7 +471,9 @@ pub fn run(
         busy: Busy::default(),
         busy_shown: false,
         page_bar: scrollbar::Bar::default(),
-        page_scroll_seen: None,
+        page_scroll_asked: None,
+        hover_stale: false,
+        pointer_in: false,
         open_failed: refused_at_start,
         gutter_measured: None,
         column_measured: None,
@@ -2165,9 +2167,20 @@ struct App {
     /// When the page's scrollbar shows and how wide: the pointer over
     /// the page and over the bar's strip, and the page's last scroll.
     page_bar: scrollbar::Bar,
-    /// The page's scroll in the last frame drawn: a frame at another
-    /// scroll counts as a scroll for the bar.
-    page_scroll_seen: Option<DocY>,
+    /// The page's scroll when the reader last asked for a scroll
+    /// (`reader_scrolls`), until the next frame takes it: the bar's
+    /// time starts there when the scroll then differs. Another file, a
+    /// zoom step, a landing and the view that follows typing show no
+    /// bar.
+    page_scroll_asked: Option<DocY>,
+    /// What is under the pointer changed while the pointer stood
+    /// still: the panel opened or closed, a tab switched, the panel's
+    /// list moved, another page, a drag ended, a new size.
+    /// `about_to_wait` reads the hover again (`update_hover`).
+    hover_stale: bool,
+    /// Whether the pointer is in the window: the hover is read again
+    /// only there.
+    pointer_in: bool,
     /// The page shows an open error's message, not the file's text.
     open_failed: bool,
     /// The room the line numbers were last measured to need, with what
@@ -2435,6 +2448,25 @@ impl App {
         }
     }
 
+    /// Notes a scroll the reader asked for, from the scroll the page
+    /// stands at: the next frame shows the page's bar when the view
+    /// moved (`page_scroll_asked`).
+    fn reader_scrolls(&mut self) {
+        self.page_scroll_asked.get_or_insert(self.view.scroll_y);
+    }
+
+    /// Whether nothing holds the mouse: no dialog, no drag and no
+    /// selection, the conditions under which a move of the mouse reads
+    /// the hover (`CursorMoved`).
+    fn hover_free(&self) -> bool {
+        !self.mouse_muted()
+            && self.confirm.is_none()
+            && self.overlay.is_none()
+            && !self.search_drag
+            && self.drag.is_none()
+            && !self.selecting()
+    }
+
     fn scroll_to(&mut self, y: DocY) {
         let (view, page) = self.page();
         view.scroll_to(&page, y);
@@ -2500,6 +2532,7 @@ impl App {
     }
 
     fn scroll_by(&mut self, delta: f32) {
+        self.reader_scrolls();
         // A sideways step of the wheel or of a touchpad comes as a step
         // of zero: the view does not move, and the band stays.
         if delta != 0.0 {
@@ -2605,6 +2638,7 @@ impl App {
                     if let Some(side) = self.sidebar.as_mut() {
                         side.reveal_keys(&mut self.outline);
                     }
+                    self.hover_stale = true;
                     self.request_redraw();
                 }
             }
@@ -2628,12 +2662,14 @@ impl App {
             Command::Forward => self.step_history(true),
             Command::Top => {
                 self.push_jump();
+                self.reader_scrolls();
                 let (view, page) = self.page();
                 view.go_top(&page);
                 self.after_scroll();
             }
             Command::Bottom => {
                 self.push_jump();
+                self.reader_scrolls();
                 let (view, page) = self.page();
                 view.go_bottom(&page);
                 self.after_scroll();
@@ -5783,6 +5819,7 @@ impl App {
     /// otherwise collapsing it, plain Left and Right to its edges the
     /// way every editor does.
     fn move_caret(&mut self, motion: Motion, shift: bool) {
+        self.reader_scrolls();
         if shift {
             let anchor = self
                 .selection_anchor_offset()
@@ -6432,6 +6469,7 @@ impl App {
                 let target = self.goto.as_ref().and_then(GotoState::target);
                 self.close_goto();
                 if let Some(target) = target {
+                    self.reader_scrolls();
                     self.go_to(target);
                 }
                 true
@@ -7095,6 +7133,9 @@ impl App {
     /// the layout does not hold is placed by the block table, and
     /// `settle_search_anchor` centers it once its rows are drawn.
     fn scroll_match_into_view(&mut self, asked: bool) {
+        if asked {
+            self.reader_scrolls();
+        }
         let Some((top, size, exact)) = self.match_top() else {
             return;
         };
@@ -7195,6 +7236,7 @@ impl App {
     }
 
     fn drag_to(&mut self, cursor_y: f32) {
+        self.reader_scrolls();
         let (Some(Drag::Scrollbar(grab)), Some((_, thumb_h))) = (self.drag, self.thumb()) else {
             return;
         };
@@ -7538,6 +7580,7 @@ impl App {
             if drag_is_edge(drag) {
                 self.save_sidebar_state();
             }
+            self.hover_stale = true;
             if let Some(side) = self.sidebar.as_mut() {
                 side.release();
             }
@@ -8301,6 +8344,7 @@ impl App {
             }
             sidebar::SideClick::None => {}
         }
+        self.hover_stale = true;
         self.request_redraw();
     }
 
@@ -8319,6 +8363,7 @@ impl App {
         self.config.sidebar_tab = tab;
         config::save(&self.config);
         self.move_ownership(PaneAct::SwitchTab);
+        self.hover_stale = true;
         self.request_redraw();
     }
 
@@ -8338,6 +8383,7 @@ impl App {
                 }
             }
         }
+        self.hover_stale = true;
         self.request_redraw();
     }
 
@@ -8414,6 +8460,7 @@ impl App {
         };
         if target.file == self.path {
             self.history.step(forward, here);
+            self.reader_scrolls();
             self.land_on(&target);
             return;
         }
@@ -8500,6 +8547,7 @@ impl App {
     /// Scrolls to a heading block: a placed anchor jumps now; a folded
     /// or unplaced one reveals and lands through the pending target.
     fn jump_to_heading(&mut self, block: usize) {
+        self.reader_scrolls();
         // While the source is on screen the outline still describes the
         // page parked behind it: the entry resolves against that model,
         // and the edits since the park place its offset in the current
@@ -8620,6 +8668,7 @@ impl App {
                 self.open_file(&path, false);
             }
         }
+        self.hover_stale = true;
         self.request_redraw();
     }
 
@@ -8707,6 +8756,7 @@ impl App {
         self.keep_view();
         self.layout = None;
         self.band = None;
+        self.hover_stale = true;
         self.request_redraw();
     }
 
@@ -8776,6 +8826,7 @@ impl App {
             self.layout = None;
             self.band = None;
         }
+        self.hover_stale = true;
         self.request_redraw();
     }
 
@@ -8783,6 +8834,7 @@ impl App {
     /// message instead and the app stays up. Dialog opens re-root the
     /// sidebar; sidebar clicks keep the tree in place.
     fn open_file(&mut self, path: &Path, reroot: bool) {
+        self.hover_stale = true;
         // A path asked for the outgoing document would name the incoming
         // one: the field goes with the swap, as the export does.
         self.close_path_ask();
@@ -9215,6 +9267,7 @@ impl App {
         // The help page is another document under the field, which would
         // save or export it under the file's name.
         self.close_path_ask();
+        self.hover_stale = true;
         if self.help_stash.is_some() {
             self.help_return();
             return;
@@ -9519,6 +9572,7 @@ impl App {
     /// the snap in the strip. Past the last page top, down means the
     /// end of the book.
     fn comic_page_step(&mut self, dir: i32) {
+        self.reader_scrolls();
         let Some(lay) = self.layout.as_ref() else {
             return;
         };
@@ -10003,6 +10057,7 @@ impl App {
         };
         if let Some(anchor) = lay.anchor_y(&target) {
             self.push_jump();
+            self.reader_scrolls();
             let (view, page) = self.page();
             view.jump_to(&page, anchor);
             self.after_scroll();
@@ -11034,11 +11089,10 @@ impl App {
                 );
             }
         }
-        if self.page_scroll_seen != Some(self.view.scroll_y) {
-            if self.page_scroll_seen.is_some() {
+        if let Some(asked) = self.page_scroll_asked.take() {
+            if self.view.scroll_y != asked {
                 self.page_bar.scrolled(Instant::now());
             }
-            self.page_scroll_seen = Some(self.view.scroll_y);
         }
         let held = matches!(self.drag, Some(Drag::Scrollbar(_)));
         if let Some(thumb) = thumb.filter(|_| self.page_bar.shown(held, Instant::now())) {
@@ -11445,6 +11499,12 @@ impl ApplicationHandler for App {
             return;
         }
         self.make_held_steps();
+        // What a still pointer is over changed (`hover_stale`): it is
+        // read again as a move of the mouse reads it, after the frame
+        // that paid the change.
+        if std::mem::take(&mut self.hover_stale) && self.pointer_in && self.hover_free() {
+            self.update_hover();
+        }
         let mut wake = Wake::default();
         // A scrollbar shown for a scroll goes `scrollbar::STAYS` after
         // it, in a frame of its own.
@@ -11941,7 +12001,9 @@ impl ApplicationHandler for App {
             // A drop opens the way the dialog does, unsaved edits guarded;
             // a folder opens the sidebar on it.
             WindowEvent::DroppedFile(path) => self.drop_path(&path),
+            WindowEvent::CursorEntered { .. } => self.pointer_in = true,
             WindowEvent::CursorLeft { .. } => {
+                self.pointer_in = false;
                 if let Some(side) = self.sidebar.as_mut() {
                     if side.clear_hover() {
                         self.request_redraw();
@@ -11955,6 +12017,7 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
+                self.pointer_in = true;
                 if self.mouse_muted() {
                     return;
                 }
@@ -12091,6 +12154,7 @@ impl ApplicationHandler for App {
                 }
             },
             WindowEvent::Resized(size) => {
+                self.hover_stale = true;
                 // A drag delivers a width per frame. When a full pass
                 // outlasts a slice, restarting it on each one would strand
                 // the reader at the top for the whole drag, so the current

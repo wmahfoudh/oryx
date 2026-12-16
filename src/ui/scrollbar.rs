@@ -43,10 +43,6 @@ impl Bar {
         changed
     }
 
-    pub fn over(&self) -> bool {
-        self.over
-    }
-
     /// Notes a scroll at `now`: the bar stays `STAYS` from here.
     pub fn scrolled(&mut self, now: Instant) {
         self.scrolled_at = Some(now);

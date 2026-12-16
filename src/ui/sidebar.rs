@@ -34,7 +34,7 @@ pub const MIN_WIDTH: f32 = 160.0;
 pub const MAX_WIDTH: f32 = 640.0;
 /// Document area a sidebar drag may never squeeze below.
 const MIN_DOC: f32 = 240.0;
-/// Half-width of the grab zone straddling the right edge.
+/// How far the grab zone of the right edge reaches past the panel.
 pub const GRAB: f32 = 4.0;
 
 pub const ROW_H: f32 = 30.0;
@@ -213,9 +213,12 @@ pub fn clamp_width(want: f32, window_w: f32) -> f32 {
     want.clamp(MIN_WIDTH, max)
 }
 
-/// Whether `x` falls in the drag zone straddling the panel's right edge.
+/// Whether `x` falls in the drag zone of the panel's right edge: from
+/// right of the list's thumb, which ends one inset short of the
+/// divider, to `GRAB` past the edge. Inside the panel the thumb's
+/// columns are the thumb's.
 pub fn on_edge(width: f32, x: f32) -> bool {
-    (x - width).abs() <= GRAB
+    x >= width - 1.0 - scrollbar::INSET && x <= width + GRAB
 }
 
 /// Which shape marks a file in the list.
@@ -971,7 +974,6 @@ impl Sidebar {
         self.tab = tab;
     }
 
-    /// Visible list height below the caption row, from the last draw.
     /// The list's top in the panel, under the tabs and the files tab's
     /// pinned row.
     fn list_top(&self) -> f32 {
@@ -2226,8 +2228,12 @@ mod tests {
     #[test]
     fn the_grab_zone_answers_for_the_edge_alone() {
         let w = 260.0;
+        // The thumb ends one inset short of the divider, the panel's
+        // last column: its columns are the list's.
+        let thumb_end = w - 1.0 - scrollbar::INSET;
         assert!(on_edge(w, 260.0), "on it");
-        assert!(on_edge(w, 260.0 - GRAB), "just inside");
+        assert!(on_edge(w, thumb_end), "just inside, right of the thumb");
+        assert!(!on_edge(w, thumb_end - 0.5), "the thumb's last column");
         assert!(on_edge(w, 260.0 + GRAB), "just outside");
         assert!(!on_edge(w, 260.0 - GRAB - 1.0), "the list");
         assert!(!on_edge(w, 260.0 + GRAB + 1.0), "the document");
@@ -3615,11 +3621,13 @@ mod tests {
     #[test]
     fn up_and_down_go_through_the_pinned_row() {
         let (dir, mut side) = long_side("keys");
+        // The list scrolled by half a row: the first row of the list is
+        // cut at the top, and `..` above it stays whole.
         side.selected = 1;
-        side.scroll = 0.0;
+        side.scroll = ROW_H / 2.0;
         side.move_selection(-1);
         assert_eq!(side.selected, 0, "Up reaches `..`");
-        assert_eq!(side.scroll, 0.0, "the pinned row needs no scroll");
+        assert_eq!(side.scroll, ROW_H / 2.0, "the pinned row needs no scroll");
         side.move_selection(1);
         assert_eq!(side.selected, 1);
         side.selected = side.entries.len() - 1;
