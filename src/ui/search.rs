@@ -91,8 +91,9 @@ pub struct SearchState {
     /// computed: the run that follows is a request of theirs, as a step
     /// of the search is.
     pub asked: bool,
-    /// The current match landed on its recorded block top because its
-    /// region was cold; the exact anchor still owes a centering.
+    /// The view goes to the current match by a recorded top, its rows
+    /// not drawn yet: they were out of the view's reach, or inside a
+    /// closed details group. The exact row still owes a centering.
     pub settle: bool,
 }
 

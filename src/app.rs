@@ -82,8 +82,8 @@ use winit::window::{CursorIcon, Window, WindowId};
 mod view;
 
 use view::{
-    click_on_picture, match_after_caret, open_on_picture, waiting_place, wanted_scroll, By,
-    ClickMark, Page, Place, PressReads, View, Wanted,
+    click_on_picture, match_after_caret, match_place, open_on_picture, waiting_place,
+    wanted_scroll, By, ClickMark, Page, Place, PressReads, View, Wanted,
 };
 // The tests of the plain parts of the view are in this file.
 #[cfg(test)]
@@ -6787,21 +6787,24 @@ impl App {
             return;
         }
         state.current = search::step(state.current, state.matches.len(), forward);
-        let block = state.matches[state.current].ordered().0.block;
+        let found = state.matches[state.current];
         // The first hit taken leaves the place the search began at; the
         // hits after it are steps of the search, not places.
         if let Some(origin) = self.search_origin.take() {
             self.history.jump(origin);
         }
         self.band = None;
-        if self.document.reveal(block) {
-            // The match sits inside a folded details group: open the
-            // chain, restart the pass, and let the settle path center it
-            // once the region is placed.
+        if self.document.reveal(found.ordered().0.block) {
+            // The match is inside a closed details group, which opens.
+            // The view lands on it once the new pass places it, as a
+            // link into a closed group does.
+            self.reader_scrolls();
             if let Some(state) = self.search.as_mut() {
                 state.settle = true;
             }
+            let place = match_place(&self.document, &found, self.viewport_h(), self.row_h());
             self.restart_layout();
+            self.view.land_at(place);
         } else {
             // A step of the search is the reader's movement, whether
             // or not the match is already in view. A match that the
@@ -7198,6 +7201,19 @@ impl App {
             return;
         };
         let Some((top, size)) = selection::match_anchor(lay, &self.document, m) else {
+            // The rows of the match are drawn once the view is at it.
+            // With nothing that waits and the view elsewhere, the reader
+            // has moved on, and the match is not to pull the view back
+            // when they come near it.
+            let pos = m.ordered().0;
+            let near = lay
+                .approx_top_at(pos.block, pos.span, pos.byte)
+                .is_some_and(|top| {
+                    (top - self.view.scroll_y).abs() <= DocY::from(self.viewport_h())
+                });
+            if !near && !self.view.waits() {
+                self.search.as_mut().expect("search open").settle = false;
+            }
             return;
         };
         self.search.as_mut().expect("search open").settle = false;

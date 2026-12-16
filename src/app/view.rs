@@ -11,7 +11,7 @@ use oryx::paint::scroll;
 use oryx::style::fonts::FontStore;
 use oryx::style::highlight::LONG_LINE;
 use oryx::style::theme::Theme;
-use oryx::ui::selection::{self, ModelPos};
+use oryx::ui::selection::{self, ModelPos, Selection};
 
 use super::row_height;
 
@@ -801,6 +801,19 @@ pub(super) fn in_source_piece(lay: &LayoutDoc, doc: &Document, offset: usize) ->
     (doc.code_file || doc.plain_file)
         && doc.is_one_code_block()
         && scroll::offset_piece(lay, doc, offset).is_some()
+}
+
+/// Where the view lands for a match of the search inside a closed
+/// details group that a step has opened: the layout has no place for
+/// the match yet. The top of its block, or of its line in a block of
+/// code, comes to the middle of the view. A match lower in a tall
+/// paragraph is then centered once its rows are drawn
+/// (`App::settle_search_anchor`).
+pub(super) fn match_place(doc: &Document, found: &Selection, view_h: f32, row_h: f32) -> Place {
+    let start = found.ordered().0;
+    let offset =
+        caret::model_offset(doc, &start).unwrap_or_else(|| doc.blocks[start.block].range.start);
+    Place::centered(offset, view_h, row_h)
 }
 
 /// The scroll that shows the source line at `offset` with its row
@@ -2509,9 +2522,9 @@ mod tests {
 
     use super::super::waiting_caret;
     use super::{
-        click_on_picture, match_after_caret, open_on_picture, row_y, tail_start, waiting_place,
-        wanted_scroll, By, ClickMark, Kept, LinePlace, Page, Place, PressReads, Reload, Stood,
-        View, Wanted, WantedPlace,
+        click_on_picture, match_after_caret, match_place, open_on_picture, row_y, tail_start,
+        waiting_place, wanted_scroll, By, ClickMark, Kept, LinePlace, Page, Place, PressReads,
+        Reload, Stood, View, Wanted, WantedPlace,
     };
 
     /// A text file in the window's place, with no window: the document,
@@ -3269,7 +3282,15 @@ mod tests {
                 return;
             }
             self.current = search::step(self.current, self.matches.len(), true);
-            self.scroll_match_into_view();
+            let found = self.matches[self.current];
+            if self.doc.reveal(found.ordered().0.block) {
+                let row_h = self.row_h();
+                let place = match_place(&self.doc, &found, self.view_h, row_h);
+                self.lay = None;
+                self.view.land_at(place);
+            } else {
+                self.scroll_match_into_view();
+            }
         }
 
         /// Enter in the replace row: `App::replace_current`. The
@@ -7970,6 +7991,46 @@ mod tests {
                 ends.push(scrolls);
             }
             assert_eq!(ends[0], ends[1], "pace {pace}: the mode off, then on");
+        }
+    }
+
+    /// Enter on a match inside a closed details group opens the group
+    /// and the match comes to the view, in a paragraph far down and in
+    /// the middle of a long code block, whatever the pass has placed in
+    /// the first frame.
+    #[test]
+    fn a_step_of_the_search_into_a_closed_group_shows_the_match() {
+        let filler: String = (1..=80)
+            .map(|n| format!("Line {n} of the filler.\n\n"))
+            .collect();
+        let code: String = (1..=300)
+            .map(|n| format!("row {n}{}\n", if n == 150 { " zebra" } else { "" }))
+            .collect();
+        let inside = [
+            "The zebra inside the group.\n\n".to_string(),
+            format!("```\n{code}```\n\n"),
+        ];
+        for body in &inside {
+            for pace in [3, 40, usize::MAX] {
+                let mut bench = Bench::new(String::new(), false, pace);
+                bench.help();
+                bench.text = format!(
+                    "# Details\n\nA zebra at the top.\n\n{filler}<details>\n<summary>More</summary>\n\n{body}</details>\n\n{filler}"
+                );
+                bench.doc = oryx::doc::markdown::parse(bench.text.clone());
+                bench.settle(REST);
+                bench.query("zebra");
+                assert_eq!((bench.matches.len(), bench.current), (2, 0));
+                bench.search_step();
+                bench.settle(REST);
+                assert!(!bench.view.waits());
+                let (top, line_h) = bench.match_top().expect("the group is open");
+                let scroll = bench.view.scroll_y;
+                assert!(
+                    top >= scroll && top + DocY::from(line_h) <= scroll + DocY::from(bench.view_h),
+                    "pace {pace}: the match at {top} is out of the view at {scroll}"
+                );
+            }
         }
     }
 
