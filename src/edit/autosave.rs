@@ -110,11 +110,11 @@ impl Pause {
     }
 }
 
-/// The settings row's value: "off" at 0, whole minutes in minutes, any
+/// The settings row's value: "Off" at 0, whole minutes in minutes, any
 /// other number in seconds.
 pub fn pause_label(seconds: u32) -> String {
     match seconds {
-        0 => "off".to_string(),
+        0 => "Off".to_string(),
         1 => "1 second".to_string(),
         60 => "1 minute".to_string(),
         n if n % 60 == 0 => format!("{} minutes", n / 60),
@@ -338,7 +338,7 @@ mod tests {
 
     #[test]
     fn the_row_reads_off_seconds_or_minutes() {
-        assert_eq!(pause_label(0), "off");
+        assert_eq!(pause_label(0), "Off");
         assert_eq!(pause_label(5), "5 seconds");
         assert_eq!(pause_label(60), "1 minute");
         assert_eq!(pause_label(900), "15 minutes");

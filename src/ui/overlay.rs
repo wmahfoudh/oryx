@@ -291,6 +291,13 @@ pub trait Overlay {
     }
     /// Left button released.
     fn release(&mut self) {}
+    /// Where the pointer is in window coordinates, None out of the
+    /// window. Answers whether what is under it changed, so the app
+    /// paints again only then. Each frame tells it before `draw`, which
+    /// works out what is under it from where the panel then is.
+    fn point(&mut self, _at: Option<(f32, f32)>) -> bool {
+        false
+    }
     /// Mouse wheel, positive scrolling down.
     fn scroll(&mut self, _lines: f32) -> OverlayResult {
         OverlayResult::Open

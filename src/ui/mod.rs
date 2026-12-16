@@ -10,6 +10,7 @@ pub mod notice;
 pub mod occurrences;
 pub mod outline;
 pub mod overlay;
+pub mod parts;
 pub mod pathfield;
 pub mod scrollbar;
 pub mod search;

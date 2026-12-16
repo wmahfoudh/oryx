@@ -10155,10 +10155,10 @@ impl App {
 
     /// Reads what is under the pointer: the row or the icon of the
     /// sidebar, the two scrollbars, the tooltip, the button of the
-    /// confirm, and the pointer's shape. Answers whether what a frame
-    /// paints changed. Each frame calls it once the layout, the scroll
-    /// and the sidebar's list are settled, so a change of any of them
-    /// needs no call of its own.
+    /// confirm, the row of a dialog, and the pointer's shape. Answers
+    /// whether what a frame paints changed. Each frame calls it once
+    /// the layout, the scroll and the sidebar's list are settled, so a
+    /// change of any of them needs no call of its own.
     ///
     /// While something holds the mouse, no row, no icon and no tooltip
     /// is pointed, and the bars and the shape stay as they were.
@@ -10169,6 +10169,13 @@ impl App {
             .confirm
             .as_mut()
             .is_some_and(|confirm| confirm.hover_at(at));
+        // A dialog holds the mouse, and what is under the pointer is its
+        // own. A touch points at nothing.
+        let on_dialog = at.filter(|_| !self.mouse_muted());
+        changed |= self
+            .overlay
+            .as_mut()
+            .is_some_and(|overlay| overlay.point(on_dialog));
         if !self.pointer_in {
             changed |= self.sidebar.as_mut().is_some_and(Sidebar::clear_hover);
             changed |= self.page_bar.point(false, false);

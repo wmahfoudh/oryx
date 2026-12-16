@@ -130,7 +130,16 @@ impl FrontMatterLook {
         FrontMatterLook::Hidden,
     ];
 
-    /// The word of the settings file and of the dialogs.
+    /// The word of the settings dialog.
+    pub fn label(self) -> &'static str {
+        match self {
+            FrontMatterLook::Table => "Table",
+            FrontMatterLook::Text => "Text",
+            FrontMatterLook::Hidden => "Hidden",
+        }
+    }
+
+    /// The word of the settings file.
     pub fn name(self) -> &'static str {
         match self {
             FrontMatterLook::Table => "table",

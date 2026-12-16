@@ -14,36 +14,27 @@ use crate::export::ExportSettings;
 use crate::layout::FrontMatterLook;
 use crate::paint::painter::Painter;
 use crate::style::fonts::BODY_FAMILY;
-use crate::style::theme::{self, Theme};
-use crate::ui::overlay::{self, Action, Overlay, OverlayResult, PanelDrag};
+use crate::style::theme::{self, Rgba, Theme};
+use crate::ui::overlay::{self, secondary, with_alpha, HEADER_H};
+use crate::ui::overlay::{Action, Overlay, OverlayResult, PanelDrag};
+use crate::ui::parts::{self, ChipColors, Hint, Pill, MARGIN, PANEL_W, ROW_H, TABS_H, TAB_GAP};
 
-const ROW_H: f32 = 40.0;
-const LIST_ROW_H: f32 = 28.0;
-const PAD: f32 = 14.0;
-const HEADER_H: f32 = 44.0;
-/// The row of tabs, under the header.
-const TABS_H: f32 = 36.0;
-/// The line under the font list.
-const FOOTER_H: f32 = 30.0;
-/// The two lines under the rows: what the selected row applies to,
-/// then the keys of that row.
-const LINES_H: f32 = 48.0;
-/// The size of the lines under the rows and under the font list.
-const LINE_TEXT: f32 = 12.0;
-const TAB_TEXT: f32 = 14.0;
-/// The room between the labels of two tabs. A click on a tab counts
-/// from half of it before the label to half of it after.
-const TAB_GAP: f32 = 22.0;
-
-// The list's rows are drawn whole and the panel's own color is painted
-// back over what reaches past the list; the bands above and below the
-// list must be at least a row tall for the cover to be complete.
-const _: () = assert!(HEADER_H + PAD / 2.0 >= LIST_ROW_H && FOOTER_H + PAD / 2.0 >= LIST_ROW_H);
-const PANEL_W: f32 = 420.0;
-/// Where the values start, as a share of the panel's width: past the
-/// longest label in bold, "Save on focus loss", with air between.
-const VALUE_COLUMN: f32 = 0.46;
-const RADIUS: f32 = 8.0;
+/// The air above and below the rows, and above and below a list.
+const GAP: f32 = 8.0;
+/// The footer, from its line to the panel's end: the air above the
+/// help text, the place of the keys under the line, with the help text
+/// and without it, and the air under the keys.
+const HELP_Y: f32 = 9.0;
+const KEYS_Y: f32 = 32.0;
+const KEYS_ALONE_Y: f32 = 12.0;
+const FOOT_AIR: f32 = 12.0;
+/// The room of the right arrow, between the values and the margin.
+const SLOT_W: f32 = 18.0;
+/// From a value to the left arrow's center.
+const ARROW_GAP: f32 = 11.0;
+/// A click this close to the left of a switch or of a name counts as a
+/// click on it.
+const CLICK_AIR: f32 = 8.0;
 
 /// A tab of the dialog. General has what is not about the text: the
 /// window, typing, the editor's saves. Text has how the text looks on
@@ -180,40 +171,40 @@ impl Row {
         }
     }
 
-    /// The first line under the rows: what the row applies to, or what
-    /// it is for.
+    /// The help text of the footer: what the row applies to, or what it
+    /// is for.
     fn applies_to(self) -> &'static str {
         match self {
-            Row::BodyFont | Row::BodySize => "markdown pages, books and text files",
-            Row::CodeFont | Row::CodeSize => "code files, code in a page and the markdown editor",
-            Row::InterfaceScale => "the page, the sidebar and the dialogs",
-            Row::MarkdownSpacing => "markdown pages, books and the help page",
+            Row::BodyFont | Row::BodySize => "Markdown pages, books and text files",
+            Row::CodeFont | Row::CodeSize => "Code files, code in a page and the markdown editor",
+            Row::InterfaceScale => "The page, the sidebar and the dialogs",
+            Row::MarkdownSpacing => "Markdown pages, books and the help page",
             Row::LineNumbers | Row::CodeTextSpacing => {
-                "code files, text files and the markdown editor"
+                "Code files, text files and the markdown editor"
             }
-            Row::StatusBar => "the path, the caret and the count, at the bottom",
-            Row::InputMethod => "to type Chinese, Japanese or Korean",
-            Row::CopyOnRightClick => "a right click on the page copies the selection",
-            Row::TypewriterMode => "in the editor, the line you write stays in the middle",
-            Row::FocusMode => "in the editor, dims the text around the line you write",
-            Row::TextWidth => "characters per line, in markdown and text files",
-            Row::FrontMatter => "the keys at the top of a markdown page",
-            Row::SaveOnFocusLoss => "saves the file when you switch to another window",
-            Row::SaveAfterPause => "saves the file once you stop typing",
+            Row::StatusBar => "The path, the caret and the count, at the bottom",
+            Row::InputMethod => "To type Chinese, Japanese or Korean",
+            Row::CopyOnRightClick => "A right click on the page copies the selection",
+            Row::TypewriterMode => "In the editor, the line you write stays in the middle",
+            Row::FocusMode => "In the editor, dims the text around the line you write",
+            Row::TextWidth => "Characters per line, in markdown and text files",
+            Row::FrontMatter => "The keys at the top of a markdown page",
+            Row::SaveOnFocusLoss => "Saves the file when you switch to another window",
+            Row::SaveAfterPause => "Saves the file once you stop typing",
             // The first row of the tab says which key exports: the
             // dialog has no row that does.
             Row::PdfTheme if cfg!(target_os = "macos") => {
-                "the colors of the PDF that Cmd+P exports"
+                "The colors of the PDF that Cmd+P exports"
             }
-            Row::PdfTheme => "the colors of the PDF that Ctrl+P exports",
-            Row::PdfBodyFont | Row::PdfBodySize => "markdown, books and text files, in the PDF",
-            Row::PdfCodeFont | Row::PdfCodeSize => "code files and code in a page, in the PDF",
-            Row::PdfLineSpacing => "the space between the lines of the PDF",
-            Row::PdfPage => "the size of the PDF's pages",
-            Row::PdfOrientation => "tall pages or wide pages",
-            Row::PdfPageNumbers => "a number at the bottom of each page",
-            Row::PdfFrontMatter => "the keys at the top of a markdown file, in the PDF",
-            Row::PdfJustify => "markdown files and books, in the PDF",
+            Row::PdfTheme => "The colors of the PDF that Ctrl+P exports",
+            Row::PdfBodyFont | Row::PdfBodySize => "Markdown, books and text files, in the PDF",
+            Row::PdfCodeFont | Row::PdfCodeSize => "Code files and code in a page, in the PDF",
+            Row::PdfLineSpacing => "The space between the lines of the PDF",
+            Row::PdfPage => "The size of the PDF's pages",
+            Row::PdfOrientation => "Tall pages or wide pages",
+            Row::PdfPageNumbers => "A number at the bottom of each page",
+            Row::PdfFrontMatter => "The keys at the top of a markdown file, in the PDF",
+            Row::PdfJustify => "Markdown files and books, in the PDF",
         }
     }
 
@@ -231,16 +222,61 @@ impl Row {
         self.is_font() || self == Row::PdfTheme
     }
 
-    /// The second line under the rows: the keys that act on the row.
-    fn keys(self) -> &'static str {
-        if self == Row::PdfTheme {
-            "enter: change theme \u{00B7} tab: next tab \u{00B7} esc: close"
-        } else if self.is_font() {
-            "enter: change font \u{00B7} tab: next tab \u{00B7} esc: close"
-        } else {
-            "\u{2190}/\u{2192}: adjust \u{00B7} tab: next tab \u{00B7} esc: close"
+    /// The widest value the arrows of the row step to, empty for a row
+    /// with no left arrow.
+    fn widest(self) -> &'static str {
+        match self {
+            Row::BodySize | Row::CodeSize | Row::PdfBodySize | Row::PdfCodeSize => "32",
+            Row::InterfaceScale => "+100%",
+            Row::MarkdownSpacing | Row::CodeTextSpacing | Row::PdfLineSpacing => "200%",
+            Row::TextWidth => "1000",
+            Row::FocusMode => "9 lines",
+            Row::SaveAfterPause => "15 seconds",
+            Row::FrontMatter | Row::PdfFrontMatter => "Hidden",
+            Row::PdfPage => "6 x 9 in",
+            Row::PdfOrientation => "Landscape",
+            Row::BodyFont
+            | Row::CodeFont
+            | Row::LineNumbers
+            | Row::StatusBar
+            | Row::InputMethod
+            | Row::CopyOnRightClick
+            | Row::TypewriterMode
+            | Row::SaveOnFocusLoss
+            | Row::PdfTheme
+            | Row::PdfBodyFont
+            | Row::PdfCodeFont
+            | Row::PdfPageNumbers
+            | Row::PdfJustify => "",
         }
     }
+
+    /// The keys of the footer: the one that acts on the row, `on` being
+    /// the state of a row of two states, then those of the dialog.
+    fn hints(self, on: Option<bool>) -> [Hint; 3] {
+        let act = match on {
+            Some(true) => ("Enter", "Turn off"),
+            Some(false) => ("Enter", "Turn on"),
+            None if self == Row::PdfTheme => ("Enter", "Change theme"),
+            None if self.is_font() => ("Enter", "Change font"),
+            None => ("\u{2190} \u{2192}", "Adjust"),
+        };
+        [act, ("Tab", "Next tab"), ("Esc", "Close")]
+    }
+}
+
+/// The keys of the footer while a list is open.
+const PICK_HINTS: [Hint; 2] = [("Enter", "Choose"), ("Esc", "Back")];
+
+/// The most lines the keys of a row take in a `room`, so that the panel
+/// is as high on each row.
+fn most_hint_lines(painter: &mut Painter, room: f32) -> usize {
+    TABS.iter()
+        .flat_map(|tab| tab.rows())
+        .flat_map(|row| [None, Some(false), Some(true)].map(|on| row.hints(on)))
+        .map(|hints| parts::hint_lines(painter, &hints, room))
+        .max()
+        .unwrap_or(1)
 }
 
 /// The most rows a tab has.
@@ -250,21 +286,13 @@ fn most_rows() -> usize {
 
 /// The height of the panel while it shows the rows: sized for the tab
 /// with the most rows, so that the panel is the same on each tab.
-fn rows_panel_h() -> f32 {
-    HEADER_H + TABS_H + PAD + most_rows() as f32 * ROW_H + PAD + LINES_H
+fn rows_panel_h(hint_lines: usize) -> f32 {
+    HEADER_H + TABS_H + GAP + most_rows() as f32 * ROW_H + GAP + foot_h(KEYS_Y, hint_lines)
 }
 
-/// Where the label of each tab starts and ends, from the left
-/// edge of the first one. `widths` has each label's width in bold, the
-/// widest it gets, so that no label moves when another tab is selected.
-fn tab_spans(left: f32, widths: &[f32]) -> [(f32, f32); TABS.len()] {
-    let mut spans = [(0.0, 0.0); TABS.len()];
-    let mut x = left;
-    for (span, width) in spans.iter_mut().zip(widths) {
-        *span = (x, x + width);
-        x += width + TAB_GAP;
-    }
-    spans
+/// The height of a footer whose keys start `keys_y` under its line.
+fn foot_h(keys_y: f32, hint_lines: usize) -> f32 {
+    keys_y + parts::hints_h(hint_lines) + FOOT_AIR
 }
 
 /// Font size bounds for both families.
@@ -313,10 +341,10 @@ pub const WIDTH_MIN: u32 = 40;
 pub const WIDTH_MOST: u32 = 1000;
 pub const WIDTH_STEP: u32 = 5;
 
-/// What the "Text width" row shows: `max` for the page's width, else
+/// What the "Text width" row shows: `Max` for the page's width, else
 /// the characters.
 pub fn width_label(chars: Option<u32>) -> String {
-    chars.map_or("max".to_string(), |chars| chars.to_string())
+    chars.map_or("Max".to_string(), |chars| chars.to_string())
 }
 
 /// One step of the "Text width" row. `chars` is the row's value, None
@@ -394,6 +422,8 @@ enum Shown {
     Named(String),
     /// A value between two arrows.
     Stepped(String),
+    /// One of two states, a switch.
+    Switch(bool),
 }
 
 /// Where the name of a theme starts in its list, past the room of its
@@ -405,12 +435,37 @@ struct Geometry {
     panel: (f32, f32, f32, f32),
     center: (f32, f32),
     tabs_top: f32,
-    /// The label of each tab, in the order of `TABS`.
-    tab_spans: [(f32, f32); TABS.len()],
+    /// The cell of each tab, in the order of `TABS`.
+    cells: [(f32, f32); TABS.len()],
     rows_top: f32,
-    value_x: f32,
+    /// Where the values end: the right arrow is past it.
+    values_end: f32,
+    /// The line above the footer.
+    foot_top: f32,
     list_top: f32,
     list_h: f32,
+}
+
+/// The value of a row, counted to the left from where the values end.
+#[derive(Debug, Default, Clone, Copy)]
+struct ValueSeat {
+    /// The value as painted, the theme's chip included.
+    width: f32,
+    /// How far the left arrow can be, beside the widest value of the
+    /// row. A click there steps down, so that a second click at the
+    /// same place does too once the value got narrower.
+    reach: f32,
+}
+
+impl ValueSeat {
+    /// The seat of a value of `row` painted `width` wide.
+    fn of(painter: &mut Painter, row: Row, width: f32) -> ValueSeat {
+        let widest = painter.measure(row.widest(), BODY_FAMILY, parts::TEXT, 400);
+        ValueSeat {
+            width,
+            reach: width.max(widest) + 2.0 * ARROW_GAP,
+        }
+    }
 }
 
 pub struct Settings {
@@ -453,6 +508,14 @@ pub struct Settings {
     pick: Option<Pick>,
     drag: PanelDrag,
     geometry: Geometry,
+    /// The value of each row of the tab as the last frame painted it.
+    /// Empty once another tab is open, until its first frame.
+    value_seats: Vec<ValueSeat>,
+    /// Where the pointer is, None out of the window.
+    pointer: Option<(f32, f32)>,
+    /// The colors of the PDF's theme by its name, read from its file
+    /// once. None for a theme that no longer has a file.
+    chip: Option<(String, Option<ChipColors>)>,
 }
 
 /// What the dialog opens on: the settings as the app holds them.
@@ -545,6 +608,9 @@ impl Settings {
             pick: None,
             drag: PanelDrag::default(),
             geometry: Geometry::default(),
+            value_seats: Vec::new(),
+            pointer: None,
+            chip: None,
         }
     }
 
@@ -559,6 +625,7 @@ impl Settings {
         if tab != self.tab {
             self.tab = tab;
             self.row = 0;
+            self.value_seats.clear();
         }
     }
 
@@ -571,7 +638,8 @@ impl Settings {
         self.select_tab(TABS[next]);
     }
 
-    /// The tab whose label a point of the row of tabs is on.
+    /// The tab whose cell a point of the row of tabs is on. The gap
+    /// between two cells is shared between them.
     fn tab_at(&self, x: f32, y: f32) -> Option<Tab> {
         let top = self.geometry.tabs_top;
         if !(top..top + TABS_H).contains(&y) {
@@ -579,9 +647,44 @@ impl Settings {
         }
         let half = TAB_GAP / 2.0;
         TABS.iter()
-            .zip(self.geometry.tab_spans)
+            .zip(self.geometry.cells)
             .find(|(_, (x0, x1))| x1 > x0 && (x0 - half..x1 + half).contains(&x))
             .map(|(tab, _)| *tab)
+    }
+
+    /// The place of the row a point is on among the rows of the tab.
+    /// None on another part of the panel, under the last row of a tab
+    /// shorter than the panel, and while a list is open.
+    fn row_at(&self, x: f32, y: f32) -> Option<usize> {
+        let (px, _, pw, _) = self.geometry.panel;
+        if self.pick.is_some() || x < px || x > px + pw {
+            return None;
+        }
+        let index = ((y - self.geometry.rows_top) / ROW_H).floor();
+        let rows = self.tab.rows().len();
+        (index >= 0.0 && (index as usize) < rows).then_some(index as usize)
+    }
+
+    /// The place of the row under the pointer.
+    fn pointed(&self) -> Option<usize> {
+        self.pointer.and_then(|(x, y)| self.row_at(x, y))
+    }
+
+    /// The colors of the PDF's theme, for its chip.
+    fn chip_colors(&mut self) -> Option<ChipColors> {
+        let name = self.pdf().theme.clone();
+        if let Some((read, colors)) = &self.chip {
+            if *read == name {
+                return *colors;
+            }
+        }
+        let colors = theme::find(&self.theme_dirs, &name).map(|theme| ChipColors {
+            background: theme.surface.background,
+            foreground: theme.surface.foreground,
+            heading: theme.headings.h1,
+        });
+        self.chip = Some((name, colors));
+        colors
     }
 
     /// What an export renders with: the saved table, or the values
@@ -650,24 +753,23 @@ impl Settings {
     }
 
     fn shown(&self, row: Row) -> Shown {
-        let on_off = |on: bool| Shown::Stepped(if on { "on" } else { "off" }.to_string());
         match row {
             Row::BodyFont => Shown::Family(self.body_family.clone()),
             Row::CodeFont => Shown::Family(self.code_family.clone()),
             Row::BodySize => Shown::Stepped(format!("{}", self.body_size as i32)),
             Row::CodeSize => Shown::Stepped(format!("{}", self.code_size as i32)),
             Row::InterfaceScale => Shown::Stepped(format!("{}%", ui_scale_label(self.ui_scale))),
-            Row::LineNumbers => on_off(self.line_numbers),
-            Row::StatusBar => on_off(self.status_bar),
-            Row::InputMethod => on_off(self.input_method),
-            Row::CopyOnRightClick => on_off(self.copy_on_right_click),
-            Row::TypewriterMode => on_off(self.typewriter_mode),
+            Row::LineNumbers => Shown::Switch(self.line_numbers),
+            Row::StatusBar => Shown::Switch(self.status_bar),
+            Row::InputMethod => Shown::Switch(self.input_method),
+            Row::CopyOnRightClick => Shown::Switch(self.copy_on_right_click),
+            Row::TypewriterMode => Shown::Switch(self.typewriter_mode),
             Row::FocusMode => Shown::Stepped(focus::label(self.focus_mode, self.focus_lines)),
             Row::MarkdownSpacing => Shown::Stepped(format!("{}%", self.markdown_spacing)),
             Row::CodeTextSpacing => Shown::Stepped(format!("{}%", self.code_text_spacing)),
             Row::TextWidth => Shown::Stepped(width_label(self.text_width)),
-            Row::FrontMatter => Shown::Stepped(self.front_matter.name().to_string()),
-            Row::SaveOnFocusLoss => on_off(self.save_on_focus_loss),
+            Row::FrontMatter => Shown::Stepped(self.front_matter.label().to_string()),
+            Row::SaveOnFocusLoss => Shown::Switch(self.save_on_focus_loss),
             Row::SaveAfterPause => Shown::Stepped(autosave::pause_label(self.save_after_pause)),
             Row::PdfTheme => Shown::Named(self.pdf().theme.clone()),
             Row::PdfBodyFont => Shown::Family(self.pdf().body_family.clone()),
@@ -677,9 +779,9 @@ impl Settings {
             Row::PdfLineSpacing => Shown::Stepped(format!("{}%", self.pdf().line_spacing)),
             Row::PdfPage => Shown::Stepped(self.pdf().page.label().to_string()),
             Row::PdfOrientation => Shown::Stepped(self.pdf().orientation.label().to_string()),
-            Row::PdfPageNumbers => on_off(self.pdf().page_numbers),
-            Row::PdfFrontMatter => Shown::Stepped(self.pdf().front_matter.name().to_string()),
-            Row::PdfJustify => on_off(self.pdf().justify),
+            Row::PdfPageNumbers => Shown::Switch(self.pdf().page_numbers),
+            Row::PdfFrontMatter => Shown::Stepped(self.pdf().front_matter.label().to_string()),
+            Row::PdfJustify => Shown::Switch(self.pdf().justify),
         }
     }
 
@@ -716,7 +818,7 @@ impl Settings {
         self.pick = Some(Pick {
             row,
             selected,
-            scroll: selected as f32 * LIST_ROW_H,
+            scroll: selected as f32 * ROW_H,
         });
     }
 
@@ -884,7 +986,7 @@ impl Settings {
                 pick.selected = (pick.selected + 1).min(count.saturating_sub(1));
                 pick.scroll = overlay::scroll_into_view(
                     pick.selected,
-                    LIST_ROW_H,
+                    ROW_H,
                     pick.scroll,
                     self.geometry.list_h,
                 );
@@ -893,7 +995,7 @@ impl Settings {
                 pick.selected = pick.selected.saturating_sub(1);
                 pick.scroll = overlay::scroll_into_view(
                     pick.selected,
-                    LIST_ROW_H,
+                    ROW_H,
                     pick.scroll,
                     self.geometry.list_h,
                 );
@@ -909,30 +1011,37 @@ impl Settings {
 
     fn max_list_scroll(&self) -> f32 {
         let count = self.pick.as_ref().map_or(0, |pick| self.options(pick.row));
-        (count as f32 * LIST_ROW_H - self.geometry.list_h).max(0.0)
+        (count as f32 * ROW_H - self.geometry.list_h).max(0.0)
     }
 
     /// Places the panel in a window of `w` by `h` and records where
     /// its parts are, for the frame and for the clicks after it.
-    /// `widths` has the width in bold of the label of each tab.
-    fn seat(&mut self, w: f32, h: f32, widths: &[f32]) {
+    /// `hint_lines` is how many lines the keys of the footer take.
+    fn seat(&mut self, w: f32, h: f32, hint_lines: usize) {
         let panel_w = PANEL_W.min(w - 40.0);
-        let panel_h = match &self.pick {
-            Some(_) => (h * 0.7).max(HEADER_H + 4.0 * LIST_ROW_H + FOOTER_H),
-            None => rows_panel_h(),
+        let (panel_h, foot) = match &self.pick {
+            Some(_) => {
+                let foot = foot_h(KEYS_ALONE_Y, hint_lines);
+                let least = HEADER_H + 4.0 * ROW_H + 2.0 * GAP + foot;
+                ((h * 0.7).floor().max(least), foot)
+            }
+            None => (rows_panel_h(hint_lines), foot_h(KEYS_Y, hint_lines)),
         };
         let center = (((w - panel_w) / 2.0).floor(), ((h - panel_h) / 2.0).floor());
         let (px, py) = self.drag.place(center, panel_w, w, h);
         let tabs_top = py + HEADER_H;
+        let foot_top = py + panel_h - foot;
+        let list_top = py + HEADER_H;
         self.geometry = Geometry {
             panel: (px, py, panel_w, panel_h),
             center,
             tabs_top,
-            tab_spans: tab_spans(px + PAD, widths),
-            rows_top: tabs_top + TABS_H + PAD,
-            value_x: px + panel_w * VALUE_COLUMN,
-            list_top: py + HEADER_H + PAD / 2.0,
-            list_h: panel_h - HEADER_H - FOOTER_H - PAD,
+            cells: parts::cells(px, panel_w),
+            rows_top: tabs_top + TABS_H + GAP,
+            values_end: px + panel_w - MARGIN - SLOT_W,
+            foot_top,
+            list_top,
+            list_h: foot_top - GAP - list_top,
         };
         // A list opened on a name of its last screen asks for a scroll
         // past its end. The scroll is held here, once the list has its
@@ -942,243 +1051,209 @@ impl Settings {
             pick.scroll = pick.scroll.clamp(0.0, most);
         }
     }
+
+    /// Draws the list of a row: its names in the order of the list, the
+    /// selected one marked.
+    fn draw_list(&self, painter: &mut Painter, theme: &Theme, pick: &Pick) {
+        let (px, _, panel_w, _) = self.geometry.panel;
+        let (list_top, list_h) = (self.geometry.list_top, self.geometry.list_h);
+        let ui = &theme.ui;
+        painter.clip(Some((px, list_top, panel_w, list_h)));
+        let first = (pick.scroll / ROW_H).floor() as usize;
+        let offset = first as f32 * ROW_H - pick.scroll;
+        for index in first..self.options(pick.row) {
+            let ry = list_top + offset + (index - first) as f32 * ROW_H;
+            let Some(name) = self
+                .option(pick.row, index)
+                .filter(|_| ry < list_top + list_h)
+            else {
+                break;
+            };
+            let selected = index == pick.selected;
+            if selected {
+                let pill = Pill::Current(ui.sidebar_dir);
+                parts::pill(painter, px, ry, panel_w, pill);
+            }
+            // A family is drawn in itself, as its own preview. A theme
+            // is drawn after its two colors, and the names of a list of
+            // themes start at one place, with or without colors.
+            let (name_x, family) = if pick.row.is_font() {
+                (px + MARGIN, name)
+            } else {
+                let colors = self.themes.as_ref().and_then(|themes| themes.get(index));
+                if let Some((_, Some((background, heading)))) = colors {
+                    let top = ry + (ROW_H - 14.0) / 2.0;
+                    painter.fill(px + MARGIN, top, 14.0, 14.0, 3.0, *background);
+                    painter.fill(px + MARGIN + 17.0, top, 14.0, 14.0, 3.0, *heading);
+                }
+                (px + MARGIN + SWATCHES_W, BODY_FAMILY)
+            };
+            let text = parts::truncated(painter, name, family, px + panel_w - MARGIN - name_x);
+            let color = if selected {
+                parts::current_text(ui.sidebar_dir, ui.overlay_fg, ui.overlay_bg)
+            } else {
+                ui.overlay_fg
+            };
+            draw_value(painter, name_x, ry, &text, family, color);
+        }
+        painter.clip(None);
+    }
+
+    /// Draws the tabs, the rows of the open one and the help text of the
+    /// selected row. The width each row gave its value is kept for the
+    /// clicks.
+    fn draw_rows(&mut self, painter: &mut Painter, theme: &Theme) {
+        let Geometry {
+            panel: (px, _, panel_w, _),
+            tabs_top,
+            cells,
+            rows_top,
+            values_end,
+            foot_top,
+            ..
+        } = self.geometry;
+        let ui = &theme.ui;
+        let (fg, accent) = (ui.overlay_fg, ui.sidebar_dir);
+        let current_color = parts::current_text(accent, fg, ui.overlay_bg);
+        for (tab, cell) in TABS.iter().zip(cells) {
+            let active = *tab == self.tab;
+            parts::tab(painter, tab.label(), cell, tabs_top, active, fg, accent);
+        }
+        let pointed = self.pointed();
+        self.value_seats.clear();
+        for (index, row) in self.tab.rows().iter().enumerate() {
+            let ry = rows_top + index as f32 * ROW_H;
+            let current = index == self.row;
+            if current {
+                parts::pill(painter, px, ry, panel_w, Pill::Current(accent));
+            } else if pointed == Some(index) {
+                parts::pill(painter, px, ry, panel_w, Pill::Pointed(fg));
+            }
+            let label_x = px + MARGIN;
+            let label_color = if current { current_color } else { fg };
+            let label_w = painter.text(
+                label_x,
+                ry + parts::ROW_TEXT_Y,
+                row.label(),
+                BODY_FAMILY,
+                parts::TEXT,
+                400,
+                label_color,
+            );
+            let color = if current { fg } else { with_alpha(fg, 0.8) };
+            let arrows = current || pointed == Some(index);
+            // The label is whole, and the value has what is left of the
+            // row, less the room of the left arrow.
+            let room = values_end - (label_x + label_w) - 2.0 * ARROW_GAP;
+            let width = match self.shown(*row) {
+                Shown::Switch(on) => {
+                    let right = px + panel_w - MARGIN;
+                    parts::switch(painter, theme, right, ry, on);
+                    parts::SWITCH_W
+                }
+                Shown::Family(name) => {
+                    let text = parts::truncated(painter, &name, &name, room);
+                    let text_w = painter.measure(&text, &name, parts::TEXT, 400);
+                    draw_value(painter, values_end - text_w, ry, &text, &name, color);
+                    text_w
+                }
+                Shown::Named(name) => {
+                    let chip = self.chip_colors();
+                    let chip_w = chip.map_or(0.0, |_| parts::CHIP_ROOM);
+                    let text = parts::truncated(painter, &name, BODY_FAMILY, room - chip_w);
+                    let text_w = painter.measure(&text, BODY_FAMILY, parts::TEXT, 400);
+                    let left = values_end - text_w - chip_w;
+                    if let Some(colors) = chip {
+                        parts::theme_chip(painter, theme, left, ry, colors);
+                    }
+                    draw_value(painter, left + chip_w, ry, &text, BODY_FAMILY, color);
+                    text_w + chip_w
+                }
+                Shown::Stepped(value) => {
+                    let text_w = painter.measure(&value, BODY_FAMILY, parts::TEXT, 400);
+                    draw_value(painter, values_end - text_w, ry, &value, BODY_FAMILY, color);
+                    if arrows {
+                        let left = values_end - text_w - ARROW_GAP;
+                        parts::arrow(painter, theme, left, ry, true);
+                        parts::arrow(painter, theme, values_end + ARROW_GAP, ry, false);
+                    }
+                    text_w
+                }
+            };
+            if arrows && row.is_list() {
+                parts::arrow(painter, theme, values_end + ARROW_GAP, ry, false);
+            }
+            self.value_seats.push(ValueSeat::of(painter, *row, width));
+        }
+        if let Some(row) = self.current() {
+            let room = panel_w - 2.0 * MARGIN;
+            let help = parts::fit(row.applies_to(), room, |text| {
+                painter.advances(text, BODY_FAMILY, parts::LINE_TEXT, 400)
+            });
+            painter.text(
+                px + MARGIN,
+                foot_top + HELP_Y,
+                &help,
+                BODY_FAMILY,
+                parts::LINE_TEXT,
+                400,
+                secondary(fg),
+            );
+        }
+    }
+
+    /// The state of the selected row when it has two, for the footer.
+    fn current_state(&self) -> Option<bool> {
+        match self.shown(self.current()?) {
+            Shown::Switch(on) => Some(on),
+            _ => None,
+        }
+    }
+}
+
+/// Draws a value of a row in its own face, on the baseline of the
+/// label.
+fn draw_value(painter: &mut Painter, x: f32, ry: f32, text: &str, family: &str, color: Rgba) {
+    let (_, label) = painter.cap_bounds(BODY_FAMILY, parts::TEXT, 400);
+    let (_, value) = painter.cap_bounds(family, parts::TEXT, 400);
+    let top = ry + parts::ROW_TEXT_Y + label - value;
+    painter.text(x, top, text, family, parts::TEXT, 400, color);
 }
 
 impl Overlay for Settings {
     fn draw(&mut self, painter: &mut Painter, theme: &Theme, _caret_lit: bool) {
         let (w, h) = (painter.width(), painter.height());
-        let ui = &theme.ui;
-        let widths = TABS.map(|tab| painter.measure(tab.label(), BODY_FAMILY, TAB_TEXT, 700));
-        self.seat(w, h, &widths);
+        let room = PANEL_W.min(w - 40.0) - 2.0 * MARGIN;
+        let lines = match &self.pick {
+            Some(_) => parts::hint_lines(painter, &PICK_HINTS, room),
+            None => most_hint_lines(painter, room),
+        };
+        self.seat(w, h, lines);
         let Geometry {
-            panel: (px, py, panel_w, panel_h),
-            tabs_top,
-            tab_spans,
-            rows_top,
-            value_x,
-            list_top,
-            list_h,
+            panel: (px, py, panel_w, _),
+            foot_top,
             ..
         } = self.geometry;
-
-        overlay::panel_shadow(painter, px, py, panel_w, panel_h, RADIUS);
-        painter.fill(px, py, panel_w, panel_h, RADIUS, ui.overlay_bg);
-        overlay::panel_header(painter, px, py, panel_w, HEADER_H, RADIUS, theme);
-
+        let fg = theme.ui.overlay_fg;
+        parts::frame(painter, theme, self.geometry.panel);
+        parts::rule(painter, theme, px, foot_top, panel_w);
         match &self.pick {
             Some(pick) => {
-                let scroll = pick.scroll;
-                let first = (scroll / LIST_ROW_H).floor() as usize;
-                let offset = -(scroll - first as f32 * LIST_ROW_H);
-                let list_bottom = list_top + list_h;
-                let mut slot = 0usize;
-                loop {
-                    let index = first + slot;
-                    let ry = list_top + offset + slot as f32 * LIST_ROW_H;
-                    let Some(name) = self.option(pick.row, index) else {
-                        break;
-                    };
-                    if ry > list_bottom {
-                        break;
-                    }
-                    slot += 1;
-                    if index == pick.selected {
-                        painter.fill(
-                            px + PAD / 2.0,
-                            ry,
-                            panel_w - PAD,
-                            LIST_ROW_H - 2.0,
-                            5.0,
-                            overlay::row_highlight(theme),
-                        );
-                    }
-                    // A family is drawn in itself, as its own preview.
-                    // A theme is drawn after its two colors, and the
-                    // names of a list of themes start at one place,
-                    // with or without colors.
-                    let (name_x, family) = if pick.row.is_font() {
-                        (px + PAD, name)
-                    } else {
-                        let colors = self.themes.as_ref().and_then(|themes| themes.get(index));
-                        if let Some((_, Some((background, heading)))) = colors {
-                            painter.fill(px + PAD, ry + 6.0, 14.0, 14.0, 3.0, *background);
-                            painter.fill(px + PAD + 17.0, ry + 6.0, 14.0, 14.0, 3.0, *heading);
-                        }
-                        (px + PAD + SWATCHES_W, BODY_FAMILY)
-                    };
-                    painter.text(
-                        name_x,
-                        ry + 4.0,
-                        name,
-                        family,
-                        15.0,
-                        if index == pick.selected { 700 } else { 400 },
-                        ui.overlay_fg,
-                    );
-                }
-                painter.fill(px, py, panel_w, list_top - py, RADIUS, ui.overlay_bg);
-                painter.fill(
-                    px,
-                    list_bottom,
-                    panel_w,
-                    panel_h - (list_bottom - py),
-                    RADIUS,
-                    ui.overlay_bg,
-                );
-                overlay::panel_header(painter, px, py, panel_w, HEADER_H, RADIUS, theme);
-                let title = pick.row.label();
-                let title_w = painter.measure(title, BODY_FAMILY, 17.0, 700);
-                painter.text(
-                    px + (panel_w - title_w) / 2.0,
-                    py + 13.0,
-                    title,
-                    BODY_FAMILY,
-                    17.0,
-                    700,
-                    ui.overlay_fg,
-                );
-                painter.text(
-                    px + PAD,
-                    py + panel_h - FOOTER_H + 6.0,
-                    "enter: choose \u{00B7} esc: back",
-                    BODY_FAMILY,
-                    LINE_TEXT,
-                    400,
-                    theme.blocks.frontmatter_fg,
-                );
+                self.draw_list(painter, theme, pick);
+                parts::title(painter, theme, px, py, pick.row.label());
+                let keys_y = foot_top + KEYS_ALONE_Y;
+                parts::hints(painter, px + MARGIN, keys_y, room, &PICK_HINTS, fg);
             }
             None => {
-                let title = "Settings";
-                let title_w = painter.measure(title, BODY_FAMILY, 17.0, 700);
-                painter.text(
-                    px + (panel_w - title_w) / 2.0,
-                    py + 13.0,
-                    title,
-                    BODY_FAMILY,
-                    17.0,
-                    700,
-                    ui.overlay_fg,
-                );
-                // The row of tabs, in the look of the sidebar's
-                // captions: the selected one in bold over a line.
-                painter.fill(
-                    px,
-                    tabs_top + TABS_H - 1.0,
-                    panel_w,
-                    1.0,
-                    0.0,
-                    overlay::guide(ui.overlay_fg),
-                );
-                for (tab, (x0, x1)) in TABS.iter().zip(tab_spans) {
-                    let selected = *tab == self.tab;
-                    let (weight, color) = if selected {
-                        (700, ui.overlay_fg)
-                    } else {
-                        (400, overlay::dim(ui.overlay_fg))
-                    };
-                    painter.text(
-                        x0,
-                        tabs_top + 9.0,
-                        tab.label(),
-                        BODY_FAMILY,
-                        TAB_TEXT,
-                        weight,
-                        color,
-                    );
-                    if selected {
-                        painter.fill(
-                            x0,
-                            tabs_top + TABS_H - 2.0,
-                            x1 - x0,
-                            2.0,
-                            1.0,
-                            ui.overlay_fg,
-                        );
-                    }
-                }
-                for (index, row) in self.tab.rows().iter().enumerate() {
-                    let ry = rows_top + index as f32 * ROW_H;
-                    if index == self.row {
-                        painter.fill(
-                            px + PAD / 2.0,
-                            ry,
-                            panel_w - PAD,
-                            ROW_H - 6.0,
-                            6.0,
-                            overlay::row_highlight(theme),
-                        );
-                    }
-                    painter.text(
-                        px + PAD,
-                        ry + 8.0,
-                        row.label(),
-                        BODY_FAMILY,
-                        15.0,
-                        if index == self.row { 700 } else { 400 },
-                        ui.overlay_fg,
-                    );
-                    match self.shown(*row) {
-                        Shown::Family(family) => {
-                            painter.text(
-                                value_x,
-                                ry + 8.0,
-                                &family,
-                                &family,
-                                15.0,
-                                400,
-                                ui.overlay_fg,
-                            );
-                        }
-                        Shown::Named(name) => {
-                            painter.text(
-                                value_x,
-                                ry + 8.0,
-                                &name,
-                                BODY_FAMILY,
-                                15.0,
-                                400,
-                                ui.overlay_fg,
-                            );
-                        }
-                        Shown::Stepped(value) => {
-                            let text = format!("\u{2039}  {value}  \u{203A}");
-                            painter.text(
-                                value_x,
-                                ry + 8.0,
-                                &text,
-                                BODY_FAMILY,
-                                15.0,
-                                400,
-                                ui.overlay_fg,
-                            );
-                        }
-                    }
-                }
+                parts::title(painter, theme, px, py, "Settings");
+                self.draw_rows(painter, theme);
                 if let Some(row) = self.current() {
-                    let lines = [(LINES_H, row.applies_to()), (FOOTER_H, row.keys())];
-                    for (from_bottom, line) in lines {
-                        painter.text(
-                            px + PAD,
-                            py + panel_h - from_bottom + 6.0,
-                            line,
-                            BODY_FAMILY,
-                            LINE_TEXT,
-                            400,
-                            theme.blocks.frontmatter_fg,
-                        );
-                    }
+                    let hints = row.hints(self.current_state());
+                    let keys_y = foot_top + KEYS_Y;
+                    parts::hints(painter, px + MARGIN, keys_y, room, &hints, fg);
                 }
             }
         }
-        painter.stroke(
-            px,
-            py,
-            panel_w,
-            panel_h,
-            RADIUS,
-            1.0,
-            theme.blocks.table_border,
-        );
     }
 
     fn key(&mut self, key: &Key, ctrl: bool, shift: bool) -> OverlayResult {
@@ -1226,7 +1301,7 @@ impl Overlay for Settings {
                 return OverlayResult::Open;
             }
             let (row, scroll) = (pick.row, pick.scroll);
-            let index = ((y - list_top + scroll) / LIST_ROW_H).floor() as usize;
+            let index = ((y - list_top + scroll) / ROW_H).floor() as usize;
             if index < self.options(row) {
                 return self.choose(index);
             }
@@ -1236,27 +1311,29 @@ impl Overlay for Settings {
             self.select_tab(tab);
             return OverlayResult::Open;
         }
-        // The panel is sized for the tab with the most rows: under the
-        // last row of a shorter tab there is no row.
-        let rows = self.tab.rows();
-        let index = ((y - self.geometry.rows_top) / ROW_H).floor();
-        if index < 0.0 || index as usize >= rows.len() {
+        let Some(index) = self.row_at(x, y) else {
+            return OverlayResult::Open;
+        };
+        self.row = index;
+        let row = self.tab.rows()[index];
+        let seat = self.value_seats.get(index).copied().unwrap_or_default();
+        let end = self.geometry.values_end;
+        // Left of its value a row is selected, and nothing else.
+        let value = match self.shown(row) {
+            Shown::Switch(_) => px + pw - MARGIN - parts::SWITCH_W - CLICK_AIR,
+            Shown::Stepped(_) => end - seat.reach,
+            Shown::Family(_) | Shown::Named(_) => end - seat.width - CLICK_AIR,
+        };
+        if x < value {
             return OverlayResult::Open;
         }
-        self.row = index as usize;
-        if x < self.geometry.value_x {
-            return OverlayResult::Open;
-        }
-        if rows[self.row].is_list() {
+        if row.is_list() {
             self.open_pick();
             return OverlayResult::Open;
         }
-        let delta = if x < self.geometry.value_x + 30.0 {
-            -1.0
-        } else {
-            1.0
-        };
-        self.step_row(delta)
+        // The left half of a value and what is left of it step down.
+        let down = x < end - seat.width / 2.0;
+        self.step_row(if down { -1.0 } else { 1.0 })
     }
 
     fn drag(&mut self, x: f32, y: f32) -> OverlayResult {
@@ -1268,10 +1345,16 @@ impl Overlay for Settings {
         self.drag.release();
     }
 
+    fn point(&mut self, at: Option<(f32, f32)>) -> bool {
+        let before = self.pointed();
+        self.pointer = at;
+        self.pointed() != before
+    }
+
     fn scroll(&mut self, lines: f32) -> OverlayResult {
         let max = self.max_list_scroll();
         if let Some(pick) = self.pick.as_mut() {
-            pick.scroll = (pick.scroll + lines * LIST_ROW_H).clamp(0.0, max);
+            pick.scroll = (pick.scroll + lines * ROW_H).clamp(0.0, max);
         }
         OverlayResult::Open
     }
@@ -1440,10 +1523,10 @@ mod tests {
         assert_eq!(s.current(), Some(row));
     }
 
-    /// Places the dialog in a window of 1000 by 600, each tab's label
-    /// 60 wide, as a frame does before a click.
+    /// Places the dialog in a window of 1000 by 600, as a frame does
+    /// before a click.
     fn seated(s: &mut Settings) {
-        s.seat(1000.0, 600.0, &[60.0; TABS.len()]);
+        s.seat(1000.0, 600.0, 1);
     }
 
     /// The values the dialog holds.
@@ -1781,7 +1864,7 @@ mod tests {
     fn the_front_matter_row_goes_around_its_three_looks() {
         let mut s = settings();
         select(&mut s, Row::FrontMatter);
-        assert!(matches!(s.shown(Row::FrontMatter), Shown::Stepped(text) if text == "table"));
+        assert!(matches!(s.shown(Row::FrontMatter), Shown::Stepped(text) if text == "Table"));
         let mut seen = Vec::new();
         for key in [
             NamedKey::ArrowRight,
@@ -1795,10 +1878,10 @@ mod tests {
             seen.push(look.name());
         }
         assert_eq!(seen, ["text", "hidden", "table", "hidden"]);
-        assert!(matches!(s.shown(Row::FrontMatter), Shown::Stepped(text) if text == "hidden"));
+        assert!(matches!(s.shown(Row::FrontMatter), Shown::Stepped(text) if text == "Hidden"));
         assert_eq!(
             Row::FrontMatter.applies_to(),
-            "the keys at the top of a markdown page"
+            "The keys at the top of a markdown page"
         );
     }
 
@@ -1922,8 +2005,8 @@ mod tests {
         assert!(matches!(s.shown(Row::PdfBodySize), Shown::Stepped(text) if text == "11"));
         assert!(matches!(s.shown(Row::BodySize), Shown::Stepped(text) if text == "22"));
         assert!(matches!(s.shown(Row::PdfPage), Shown::Stepped(text) if text == "A4"));
-        assert!(matches!(s.shown(Row::PdfOrientation), Shown::Stepped(text) if text == "portrait"));
-        assert!(matches!(s.shown(Row::PdfJustify), Shown::Stepped(text) if text == "on"));
+        assert!(matches!(s.shown(Row::PdfOrientation), Shown::Stepped(text) if text == "Portrait"));
+        assert!(matches!(s.shown(Row::PdfJustify), Shown::Switch(true)));
     }
 
     /// A step that changes nothing gives no action and keeps no table:
@@ -2064,7 +2147,7 @@ mod tests {
         );
         select(&mut s, Row::PdfFrontMatter);
         assert!(
-            matches!(s.shown(Row::PdfFrontMatter), Shown::Stepped(text) if text == "table"),
+            matches!(s.shown(Row::PdfFrontMatter), Shown::Stepped(text) if text == "Table"),
             "the table with no key"
         );
         let mut looks = Vec::new();
@@ -2121,7 +2204,7 @@ mod tests {
     fn the_theme_row_of_the_pdf_opens_its_list_and_sets_its_theme() {
         let mut s = settings_with_table();
         select(&mut s, Row::PdfTheme);
-        assert_eq!(Row::PdfTheme.keys().split(' ').nth(2), Some("theme"));
+        assert_eq!(Row::PdfTheme.hints(None)[0], ("Enter", "Change theme"));
         press(&mut s, NamedKey::Enter);
         let pick = s.pick.as_ref().expect("the list of themes is open");
         assert_eq!(pick.row, Row::PdfTheme);
@@ -2225,7 +2308,7 @@ mod tests {
         let top = |s: &Settings| {
             let pick = s.pick.as_ref().expect("the list is open");
             let scroll = pick.scroll.clamp(0.0, s.max_list_scroll());
-            ((scroll / LIST_ROW_H).floor() as usize, scroll)
+            ((scroll / ROW_H).floor() as usize, scroll)
         };
         // The list of a row, open on the name at `held`, after a frame.
         let open = |row: Row, held: usize| {
@@ -2254,8 +2337,8 @@ mod tests {
                 // A click on the third name the frame paints.
                 let mut s = open(row, held);
                 let (first, scroll) = top(&s);
-                let offset = first as f32 * LIST_ROW_H - scroll;
-                let y = s.geometry.list_top + offset + 2.5 * LIST_ROW_H;
+                let offset = first as f32 * ROW_H - scroll;
+                let y = s.geometry.list_top + offset + 2.5 * ROW_H;
                 s.click(s.geometry.panel.0 + 100.0, y);
                 assert!(s.pick.is_none(), "{row:?} on {held}: the click chooses");
                 assert_eq!(
@@ -2299,9 +2382,9 @@ mod tests {
             if row == Row::PdfTheme {
                 let g = s.geometry;
                 let at = |x: f32, slot: usize| {
-                    let y = g.list_top + slot as f32 * LIST_ROW_H + 13.0;
+                    let y = g.list_top + slot as f32 * ROW_H + 13.0;
                     let pixel = pixmap
-                        .pixel((g.panel.0 + PAD + x) as u32, y as u32)
+                        .pixel((g.panel.0 + MARGIN + x) as u32, y as u32)
                         .unwrap();
                     (pixel.red(), pixel.green(), pixel.blue())
                 };
@@ -2507,7 +2590,7 @@ mod tests {
     fn the_focus_row_steps_from_off_through_its_numbers() {
         let mut s = settings();
         select(&mut s, Row::FocusMode);
-        assert!(matches!(s.shown(Row::FocusMode), Shown::Stepped(text) if text == "off"));
+        assert!(matches!(s.shown(Row::FocusMode), Shown::Stepped(text) if text == "Off"));
         let mut seen = Vec::new();
         let keys = [NamedKey::ArrowLeft]
             .into_iter()
@@ -2534,7 +2617,7 @@ mod tests {
             seen.push((on, lines, text));
         }
         let wanted = [
-            (false, 3, "off"),
+            (false, 3, "Off"),
             (true, 1, "1 line"),
             (true, 3, "3 lines"),
             (true, 5, "5 lines"),
@@ -2545,8 +2628,8 @@ mod tests {
             (true, 5, "5 lines"),
             (true, 3, "3 lines"),
             (true, 1, "1 line"),
-            (false, 1, "off"),
-            (false, 1, "off"),
+            (false, 1, "Off"),
+            (false, 1, "Off"),
         ];
         let seen: Vec<(bool, u32, &str)> = seen
             .iter()
@@ -2559,7 +2642,7 @@ mod tests {
         );
         assert_eq!(
             Row::FocusMode.applies_to(),
-            "in the editor, dims the text around the line you write"
+            "In the editor, dims the text around the line you write"
         );
     }
 
@@ -2616,7 +2699,7 @@ mod tests {
             }
         }
         assert_eq!(step_width(None, f32::INFINITY, -1), Some(1000));
-        assert_eq!(width_label(None), "max");
+        assert_eq!(width_label(None), "Max");
         assert_eq!(width_label(Some(70)), "70");
     }
 
@@ -2723,7 +2806,7 @@ mod tests {
     fn the_text_width_row_walks_from_max_to_its_least_value_and_back() {
         let mut s = settings();
         select(&mut s, Row::TextWidth);
-        assert!(matches!(s.shown(Row::TextWidth), Shown::Stepped(text) if text == "max"));
+        assert!(matches!(s.shown(Row::TextWidth), Shown::Stepped(text) if text == "Max"));
         let step = |s: &mut Settings, key| {
             let OverlayResult::Apply(Action::SetTextWidth(chars)) = press(s, key) else {
                 panic!("{key:?} steps the row");
@@ -2780,27 +2863,23 @@ mod tests {
     }
 
     #[test]
-    fn a_click_on_a_tab_selects_it_and_a_click_beside_the_labels_does_not() {
+    fn a_click_on_a_tab_selects_it() {
         let mut s = settings();
         press(&mut s, NamedKey::ArrowDown);
         seated(&mut s);
         let g = s.geometry;
         let y = g.tabs_top + TABS_H / 2.0;
-        let middle = |slot: usize| (g.tab_spans[slot].0 + g.tab_spans[slot].1) / 2.0;
+        let middle = |slot: usize| (g.cells[slot].0 + g.cells[slot].1) / 2.0;
         // The selected tab keeps its row.
         assert!(matches!(s.click(middle(0), y), OverlayResult::Open));
         assert_eq!((s.tab, s.row), (Tab::General, 1));
-        // Past the last label, the row of tabs is empty.
-        let last = g.tab_spans[TABS.len() - 1].1;
-        assert!(matches!(s.click(last + TAB_GAP, y), OverlayResult::Open));
-        assert_eq!((s.tab, s.row), (Tab::General, 1));
-        // The second tab opens on its first row, by its label or by
+        // The second tab opens on its first row, by its cell or by
         // the half gap on each side of it.
         let second = TABS[1];
         for x in [
             middle(1),
-            g.tab_spans[1].0 - TAB_GAP / 2.0 + 1.0,
-            g.tab_spans[1].1 + TAB_GAP / 2.0 - 1.0,
+            g.cells[1].0 - TAB_GAP / 2.0 + 1.0,
+            g.cells[1].1 + TAB_GAP / 2.0 - 1.0,
         ] {
             let mut s = settings();
             press(&mut s, NamedKey::ArrowDown);
@@ -2829,11 +2908,12 @@ mod tests {
         let g = s.geometry;
         let rows = s.tab.rows().len();
         // The two rows under the last one: in a shorter tab the panel
-        // has that room, and in the tallest one its two lines are
+        // has that room, and under the tallest one the footer is
         // there.
         for place in rows..rows + 2 {
+            s.value_seats = vec![ValueSeat::default(); rows];
             let y = g.rows_top + (place as f32 + 0.5) * ROW_H;
-            for x in [g.value_x - 40.0, g.value_x + 10.0, g.value_x + 60.0] {
+            for x in [g.panel.0 + 40.0, g.values_end - 10.0, g.values_end + 10.0] {
                 assert!(
                     matches!(s.click(x, y), OverlayResult::Open),
                     "place {place}, x {x}"
@@ -2844,36 +2924,256 @@ mod tests {
         assert!(changed(&before, &s).is_empty());
     }
 
+    /// Paints a frame of the dialog in a window of 1000 by 600.
+    fn drawn(s: &mut Settings, fonts: &mut FontStore) -> Pixmap {
+        let mut pixmap = Pixmap::new(1000, 600).unwrap();
+        let mut painter = Painter::new(&mut pixmap, fonts, None, 1.0);
+        s.draw(&mut painter, &Theme::default_dark(), false);
+        drop(painter);
+        pixmap
+    }
+
+    /// The middle of the selected row, and its value's seat.
+    fn seat_of_row(s: &Settings) -> (f32, ValueSeat) {
+        let y = s.geometry.rows_top + (s.row as f32 + 0.5) * ROW_H;
+        (y, s.value_seats[s.row])
+    }
+
+    fn text_of(s: &Settings, row: Row) -> String {
+        match s.shown(row) {
+            Shown::Family(text) | Shown::Named(text) | Shown::Stepped(text) => text,
+            Shown::Switch(on) => on.to_string(),
+        }
+    }
+
     #[test]
     fn a_click_on_a_value_steps_the_row_of_the_open_tab() {
+        let mut fonts = FontStore::new();
         let mut s = settings();
-        select(&mut s, Row::SaveOnFocusLoss);
-        seated(&mut s);
+        select(&mut s, Row::SaveAfterPause);
+        drawn(&mut s, &mut fonts);
+        let (y, seat) = seat_of_row(&s);
         let g = s.geometry;
-        let place = Tab::General
-            .rows()
-            .iter()
-            .position(|row| *row == Row::SaveAfterPause)
-            .unwrap();
-        let y = g.rows_top + (place as f32 + 0.5) * ROW_H;
         let mut seen = Vec::new();
-        for x in [g.value_x + 60.0, g.value_x + 10.0] {
-            let OverlayResult::Apply(Action::SetSaveAfterPause(seconds)) = s.click(x, y) else {
-                panic!("a click at x {x} steps the pause");
+        // The right arrow, the right half of the value, then the left
+        // half and the left arrow.
+        let at = [ARROW_GAP, -2.0, 2.0 - seat.width, -seat.width - ARROW_GAP];
+        for dx in at {
+            let OverlayResult::Apply(Action::SetSaveAfterPause(seconds)) =
+                s.click(g.values_end + dx, y)
+            else {
+                panic!("a click at {dx} from the end of the value steps the pause");
             };
             seen.push(seconds);
         }
-        assert_eq!(seen, [5, 0], "the right arrow, then the left one");
-        assert_eq!(s.current(), Some(Row::SaveAfterPause));
-        // A click on a label selects its row and changes nothing.
+        assert_eq!(seen, [5, 15, 5, 0]);
+        // A click on a label, or between a label and the left arrow,
+        // selects the row and changes nothing.
         let before = held(&s);
-        let first = g.rows_top + ROW_H / 2.0;
-        assert!(matches!(
-            s.click(g.panel.0 + PAD + 5.0, first),
-            OverlayResult::Open
-        ));
-        assert_eq!(s.current(), Tab::General.rows().first().copied());
-        assert!(changed(&before, &s).is_empty());
+        for (place, x) in [
+            (0, g.panel.0 + MARGIN + 5.0),
+            (7, g.values_end - seat.reach - 1.0),
+        ] {
+            let y = g.rows_top + (place as f32 + 0.5) * ROW_H;
+            assert!(matches!(s.click(x, y), OverlayResult::Open));
+            assert_eq!(s.row, place);
+            assert!(changed(&before, &s).is_empty());
+        }
+    }
+
+    /// The left arrow is beside the value, so it moves when the value
+    /// gets wider or narrower. Two clicks at one place step the row the
+    /// same way, as the arrow key does, from each value of each row.
+    #[test]
+    fn two_clicks_at_one_place_step_a_row_one_way() {
+        let mut fonts = FontStore::new();
+        let mut pixmap = Pixmap::new(8, 8).unwrap();
+        let mut painter = Painter::new(&mut pixmap, &mut fonts, None, 1.0);
+        // The seat a frame gives the value of the selected row.
+        let mut frame = |s: &mut Settings, row: Row| {
+            let text = text_of(s, row);
+            let width = painter.measure(&text, BODY_FAMILY, parts::TEXT, 400);
+            let seat = ValueSeat::of(&mut painter, row, width);
+            assert_eq!(
+                seat.reach,
+                ValueSeat::of(&mut painter, row, 0.0).reach,
+                "{row:?}: {text} is wider than the widest value"
+            );
+            s.value_seats = vec![seat; s.tab.rows().len()];
+            seat
+        };
+        for row in TABS.iter().flat_map(|tab| tab.rows()).copied() {
+            let mut s = settings_with_table();
+            select(&mut s, row);
+            if !matches!(s.shown(row), Shown::Stepped(_)) {
+                continue;
+            }
+            seated(&mut s);
+            let y = s.geometry.rows_top + (s.row as f32 + 0.5) * ROW_H;
+            let end = s.geometry.values_end;
+            // Down to the first value, then up through each one.
+            for _ in 0..40 {
+                press(&mut s, NamedKey::ArrowLeft);
+            }
+            for _ in 0..40 {
+                let from = text_of(&s, row);
+                for key in [NamedKey::ArrowLeft, NamedKey::ArrowRight] {
+                    let seat = frame(&mut s, row);
+                    let x = match key {
+                        NamedKey::ArrowLeft => end - seat.width - ARROW_GAP,
+                        _ => end + ARROW_GAP,
+                    };
+                    let before = held(&s);
+                    let mut by_key = Vec::new();
+                    for _ in 0..2 {
+                        press(&mut s, key);
+                        by_key.push(text_of(&s, row));
+                    }
+                    restore(&mut s, &before);
+                    let mut by_click = Vec::new();
+                    for _ in 0..2 {
+                        frame(&mut s, row);
+                        s.click(x, y);
+                        by_click.push(text_of(&s, row));
+                    }
+                    assert_eq!(by_click, by_key, "{row:?}, {key:?} from {from}");
+                    restore(&mut s, &before);
+                }
+                press(&mut s, NamedKey::ArrowRight);
+            }
+        }
+    }
+
+    /// Puts the stepped values of the dialog back.
+    fn restore(s: &mut Settings, values: &Values) {
+        s.body_size = values.body_size;
+        s.code_size = values.code_size;
+        s.ui_scale = values.ui_scale;
+        s.focus_mode = values.focus_mode;
+        s.focus_lines = values.focus_lines;
+        s.save_after_pause = values.save_after_pause;
+        s.markdown_spacing = values.markdown_spacing;
+        s.code_text_spacing = values.code_text_spacing;
+        s.text_width = values.text_width;
+        s.front_matter = values.front_matter;
+        s.pdf = values.pdf.clone();
+    }
+
+    #[test]
+    fn a_click_on_a_switch_flips_it_and_a_click_on_its_label_does_not() {
+        let mut fonts = FontStore::new();
+        let mut s = settings();
+        select(&mut s, Row::StatusBar);
+        drawn(&mut s, &mut fonts);
+        let (y, _) = seat_of_row(&s);
+        let (px, _, pw, _) = s.geometry.panel;
+        let right = px + pw - MARGIN;
+        for (x, on) in [(right - 2.0, true), (right - parts::SWITCH_W + 2.0, false)] {
+            assert!(matches!(
+                s.click(x, y),
+                OverlayResult::Apply(Action::SetStatusBar(now)) if now == on
+            ));
+        }
+        for x in [px + MARGIN + 5.0, right - parts::SWITCH_W - 40.0] {
+            assert!(matches!(s.click(x, y), OverlayResult::Open));
+            assert!(!s.status_bar);
+        }
+    }
+
+    #[test]
+    fn a_click_on_a_name_opens_its_list_and_a_click_on_its_label_does_not() {
+        let mut fonts = FontStore::new();
+        for row in [Row::BodyFont, Row::PdfTheme, Row::PdfCodeFont] {
+            let mut s = settings_with_table();
+            select(&mut s, row);
+            drawn(&mut s, &mut fonts);
+            let (y, seat) = seat_of_row(&s);
+            let end = s.geometry.values_end;
+            s.click(s.geometry.panel.0 + MARGIN + 5.0, y);
+            assert!(s.pick.is_none(), "{row:?}, the label");
+            for x in [end - seat.width + 2.0, end - 2.0, end + ARROW_GAP] {
+                s.click(x, y);
+                assert_eq!(s.pick.take().map(|pick| pick.row), Some(row), "{x}");
+            }
+        }
+    }
+
+    /// The frame works out the row under the pointer from the place it
+    /// gives the panel: a panel moved under a pointer that rests is
+    /// right in its own frame.
+    #[test]
+    fn the_row_under_the_pointer_follows_the_panel() {
+        let mut fonts = FontStore::new();
+        let mut s = settings();
+        drawn(&mut s, &mut fonts);
+        let g = s.geometry;
+        let (px, py, pw, _) = g.panel;
+        let x = px + pw / 2.0;
+        let in_row = |place: f32| g.rows_top + (place + 0.5) * ROW_H;
+        assert!(s.point(Some((x, in_row(3.0)))), "a row lights");
+        assert_eq!(s.pointed(), Some(3));
+        assert!(!s.point(Some((x + 9.0, in_row(3.0) + 4.0))), "the same row");
+        assert!(s.point(Some((x, in_row(4.0)))), "the next row");
+        // The panel dragged down by two rows, the pointer put back.
+        s.click(px + 5.0, py + 5.0);
+        s.drag(px + 5.0, py + 5.0 + 2.0 * ROW_H);
+        s.release();
+        let frame = drawn(&mut s, &mut fonts);
+        assert_eq!(s.pointed(), Some(2));
+        let lit = |place: f32| {
+            let y = s.geometry.rows_top + place * ROW_H + 4.0;
+            let pixel = frame.pixel(x as u32, y as u32).unwrap();
+            (pixel.red(), pixel.green(), pixel.blue())
+        };
+        assert_ne!(lit(2.0), lit(3.0), "the pill is under the pointer");
+        assert_eq!(lit(3.0), lit(4.0), "and on no other row");
+        // Under the last row, beside the panel and out of the window.
+        assert!(s.point(Some((x, s.geometry.rows_top + 8.5 * ROW_H))));
+        assert_eq!(s.pointed(), None);
+        assert!(!s.point(Some((px - 5.0, in_row(3.0)))));
+        assert!(!s.point(None));
+        // A list has no row of the dialog under the pointer.
+        select(&mut s, Row::BodyFont);
+        s.point(Some((x, in_row(3.0))));
+        press(&mut s, NamedKey::Enter);
+        assert_eq!(s.pointed(), None);
+    }
+
+    /// A value is right of its label in the dialog of a window 400 px
+    /// wide, at its widest and with its left arrow. A family's name that
+    /// is too long is cut.
+    #[test]
+    fn each_label_ends_before_its_value_in_a_window_400_wide() {
+        let mut fonts = FontStore::new();
+        let long = "A Family With A Very Long Name For A Row Of The Dialog";
+        let mut s = Settings::new(
+            vec![long.to_string()],
+            Values {
+                body_family: long.to_string(),
+                pdf: Some(ExportSettings {
+                    theme: long.to_string(),
+                    code_family: long.to_string(),
+                    ..table()
+                }),
+                ..values()
+            },
+        );
+        for tab in TABS {
+            let mut pixmap = Pixmap::new(400, 600).unwrap();
+            let mut painter = Painter::new(&mut pixmap, &mut fonts, None, 1.0);
+            s.draw(&mut painter, &Theme::default_dark(), false);
+            for (row, seat) in tab.rows().iter().zip(&s.value_seats) {
+                let label_w = painter.measure(row.label(), BODY_FAMILY, parts::TEXT, 400);
+                let label_end = s.geometry.panel.0 + MARGIN + label_w;
+                let room = s.geometry.values_end - label_end;
+                assert!(seat.width + 2.0 * ARROW_GAP <= room + 0.5, "{row:?}");
+                if !row.widest().is_empty() {
+                    assert!(seat.reach <= room, "{row:?}, at its widest");
+                }
+            }
+            drop(painter);
+            press(&mut s, NamedKey::Tab);
+        }
     }
 
     #[test]
@@ -2887,10 +3187,11 @@ mod tests {
             heights.push(ph);
             let rows_bottom = g.rows_top + s.tab.rows().len() as f32 * ROW_H;
             assert!(
-                rows_bottom + PAD <= py + ph - LINES_H,
-                "{:?}: the rows end above the two lines",
+                rows_bottom + GAP <= g.foot_top,
+                "{:?}: the rows end above the footer",
                 s.tab
             );
+            assert!(g.foot_top < py + ph);
             assert!(g.tabs_top + TABS_H <= g.rows_top);
             press(&mut s, NamedKey::Tab);
         }
@@ -2898,65 +3199,41 @@ mod tests {
             heights.windows(2).all(|pair| pair[0] == pair[1]),
             "{heights:?}"
         );
-        // The first window is 600 px high. The eleven rows of the PDF
-        // tab make the panel 596 px, and a twelfth row in a tab asks
-        // the question again.
-        assert_eq!(heights[0], 596.0);
-        assert!(heights[0] <= 600.0, "inside the first window");
+        // The eleven rows of the PDF tab. The first window is 600 px
+        // high, 500 at an interface scale of +20%.
+        assert_eq!(heights[0], 486.0);
     }
 
-    /// The read of Task 419 found a line that ran past the border of
-    /// the dialog in a window 400 px wide, where the panel is 360.
+    /// The help texts and the keys each fit on one line in the dialog of
+    /// a window 400 px wide, where the panel is 360. In a narrower one
+    /// the keys go to a second line and the panel is higher by it.
     #[test]
-    fn the_lines_and_the_tabs_fit_the_dialog_of_a_window_400_wide() {
+    fn the_footer_fits_the_dialog_of_a_window_400_wide() {
         let mut fonts = FontStore::new();
         let mut pixmap = Pixmap::new(8, 8).unwrap();
         let mut painter = Painter::new(&mut pixmap, &mut fonts, None, 1.0);
-        let room = PANEL_W.min(400.0 - 40.0) - 2.0 * PAD;
+        let room = PANEL_W.min(400.0 - 40.0) - 2.0 * MARGIN;
         let mut wide = Vec::new();
-        for tab in TABS {
-            for row in tab.rows() {
-                for line in [row.applies_to(), row.keys()] {
-                    let width = painter.measure(line, BODY_FAMILY, LINE_TEXT, 400);
-                    if width > room {
-                        wide.push((line, width));
-                    }
-                }
+        for row in TABS.iter().flat_map(|tab| tab.rows()) {
+            let line = row.applies_to();
+            let width = painter.measure(line, BODY_FAMILY, parts::LINE_TEXT, 400);
+            if width > room {
+                wide.push((line, width));
             }
         }
         assert!(wide.is_empty(), "wider than {room}: {wide:?}");
-        let labels: f32 = TABS
-            .iter()
-            .map(|tab| painter.measure(tab.label(), BODY_FAMILY, TAB_TEXT, 700))
-            .sum();
-        let tabs = labels + TAB_GAP * (TABS.len() - 1) as f32;
-        assert!(tabs <= room, "the tabs are {tabs} wide in {room}");
+        assert_eq!(most_hint_lines(&mut painter, room), 1);
+        assert_eq!(most_hint_lines(&mut painter, 180.0), 2);
+        assert!(rows_panel_h(2) > rows_panel_h(1));
     }
 
+    /// The selected tab has a line across its cell in the accent color,
+    /// and no other tab has one.
     #[test]
-    fn each_label_in_bold_ends_before_its_value() {
-        let mut fonts = FontStore::new();
-        let mut pixmap = Pixmap::new(8, 8).unwrap();
-        let mut painter = Painter::new(&mut pixmap, &mut fonts, None, 1.0);
-        for tab in TABS {
-            for row in tab.rows() {
-                let end = PAD + painter.measure(row.label(), BODY_FAMILY, 15.0, 700);
-                assert!(
-                    end < PANEL_W * VALUE_COLUMN,
-                    "{:?} ends at {end}",
-                    row.label()
-                );
-            }
-        }
-    }
-
-    /// The selected tab has a line under its label, in the color of
-    /// the dialog's text, and no other tab has one.
-    #[test]
-    fn the_selected_tab_alone_has_a_line_under_its_label() {
+    fn the_selected_tab_alone_has_a_line_under_it() {
         let mut fonts = FontStore::new();
         let theme = Theme::default_dark();
-        let fg = theme.ui.overlay_fg;
+        let accent = theme.ui.sidebar_dir;
         let mut s = settings();
         let mut lines = Vec::new();
         for _ in 0..TABS.len() {
@@ -2968,10 +3245,10 @@ mod tests {
             let y = (g.tabs_top + TABS_H - 2.0) as u32;
             let under: Vec<bool> = (0..TABS.len())
                 .map(|slot| {
-                    let (x0, x1) = g.tab_spans[slot];
-                    assert!(x1 > x0, "the label of tab {slot} has a width");
+                    let (x0, x1) = g.cells[slot];
+                    assert!(x1 > x0, "the cell of tab {slot} has a width");
                     let pixel = pixmap.pixel(((x0 + x1) / 2.0) as u32, y).unwrap();
-                    (pixel.red(), pixel.green(), pixel.blue()) == (fg.r, fg.g, fg.b)
+                    (pixel.red(), pixel.green(), pixel.blue()) == (accent.r, accent.g, accent.b)
                 })
                 .collect();
             lines.push(under);
@@ -2998,13 +3275,13 @@ mod tests {
         }
     }
 
-    /// The first line under the rows says what the selected row applies
-    /// to, and the second one names the keys that act on that row.
+    /// The help text says what the selected row applies to, and the keys
+    /// under it are those that act on that row.
     #[test]
-    fn the_lines_under_the_rows_are_those_of_the_selected_row() {
+    fn the_footer_is_that_of_the_selected_row() {
         assert_eq!(
             Row::InputMethod.applies_to(),
-            "to type Chinese, Japanese or Korean"
+            "To type Chinese, Japanese or Korean"
         );
         assert_eq!(Row::BodyFont.applies_to(), Row::BodySize.applies_to());
         assert_eq!(Row::CodeFont.applies_to(), Row::CodeSize.applies_to());
@@ -3022,14 +3299,31 @@ mod tests {
         for tab in TABS {
             for row in tab.rows() {
                 assert!(!row.applies_to().is_empty(), "{row:?}");
-                let keys = row.keys();
-                assert!(keys.contains("tab: next tab"), "{row:?}");
-                assert!(keys.contains("esc: close"), "{row:?}");
-                assert_eq!(keys.contains("enter: change font"), row.is_font());
-                assert_eq!(keys.contains("enter: change theme"), *row == Row::PdfTheme);
-                assert_eq!(keys.contains("adjust"), !row.is_list(), "{row:?}");
+                let first = row.applies_to().chars().next();
+                assert!(first.is_some_and(char::is_uppercase), "{row:?}");
+                let [act, tab, close] = row.hints(None);
+                assert_eq!(tab, ("Tab", "Next tab"), "{row:?}");
+                assert_eq!(close, ("Esc", "Close"), "{row:?}");
+                let word = if row.is_font() {
+                    "Change font"
+                } else if *row == Row::PdfTheme {
+                    "Change theme"
+                } else {
+                    "Adjust"
+                };
+                assert_eq!(act.1, word, "{row:?}");
             }
         }
+        // A row of two states says what the key does to it.
+        let mut s = settings();
+        select(&mut s, Row::StatusBar);
+        for word in ["Turn on", "Turn off"] {
+            let hints = Row::StatusBar.hints(s.current_state());
+            assert_eq!(hints[0], ("Enter", word));
+            press(&mut s, NamedKey::Enter);
+        }
+        select(&mut s, Row::FocusMode);
+        assert_eq!(s.current_state(), None);
         // The rows of the PDF tab say that they are the PDF's, and the
         // first one names the key that exports.
         for row in Tab::Pdf.rows() {
@@ -3084,12 +3378,20 @@ mod tests {
             ]
         }
 
-        proptest!(|(steps in prop::collection::vec(step(), 1..80))| {
+        let pointer = (0.0f32..1.0, 0.0f32..1.0);
+        proptest!(|(steps in prop::collection::vec(step(), 1..80), pointer in pointer)| {
             let mut s = settings();
             let (mut w, mut h) = (1000.0, 600.0);
             for step in steps {
                 // A frame comes before each event, as in the window.
-                s.seat(w, h, &[60.0; TABS.len()]);
+                s.seat(w, h, 1);
+                // Each value is 40 px wide.
+                let seat = ValueSeat {
+                    width: 40.0,
+                    reach: 80.0,
+                };
+                s.value_seats = vec![seat; s.tab.rows().len()];
+                s.point(Some((pointer.0 * w, pointer.1 * h)));
                 let (px, py, pw, ph) = s.geometry.panel;
                 // A point of the unit square, over the panel and the
                 // 20 px around it.

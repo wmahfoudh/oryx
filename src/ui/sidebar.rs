@@ -23,7 +23,8 @@ use crate::style::fonts::{FontStore, BODY_FAMILY};
 use crate::style::theme::{Rgba, Theme, Ui};
 use crate::ui::icons::{self, Mask};
 use crate::ui::outline::OutlineTree;
-use crate::ui::overlay::{accent_fill, dim, guide, hover_pill, secondary, soft, with_alpha};
+use crate::ui::overlay::{dim, guide, soft, with_alpha};
+use crate::ui::parts::{self, Pill};
 use crate::ui::scrollbar;
 
 /// Panel width in pixels for a reader who has never dragged the edge.
@@ -37,22 +38,20 @@ const MIN_DOC: f32 = 240.0;
 /// How far the grab zone of the right edge reaches past the panel.
 pub const GRAB: f32 = 4.0;
 
-pub const ROW_H: f32 = 30.0;
+pub const ROW_H: f32 = parts::ROW_H;
 const PAD: f32 = 10.0;
 const INDENT: f32 = 14.0;
-const TEXT_SIZE: f32 = 15.0;
+const TEXT_SIZE: f32 = parts::TEXT;
 /// Room the type icon column takes before a row's name.
 const ICON_W: f32 = 18.0;
 /// Height of the caption row naming the two tabs. Chrome, like the row
 /// metrics: fixed against zoom.
-pub const CAPTION_H: f32 = 34.0;
+pub const CAPTION_H: f32 = parts::TABS_H;
 /// Half the gap between the two tab cells, a dead zone for a click.
-const CAPTION_GAP: f32 = 6.0;
+const CAPTION_GAP: f32 = parts::TAB_GAP / 2.0;
 /// Inset of a row's pill from both edges of the panel, and of the two
 /// tab cells from the panel's edges.
-const FILL_X: f32 = 6.0;
-/// Width of the accent bar marking the open file or the current heading.
-const BAR_W: f32 = 3.0;
+const FILL_X: f32 = parts::INSET;
 /// The side of a mark's square; each mark of a row is drawn in it.
 const MARK_H: f32 = 12.0;
 /// The share of its row's color a mark is drawn at on a row that the
@@ -166,42 +165,6 @@ pub fn caption_hit(width: f32, x: f32, y: f32) -> Option<Tab> {
         Some(Tab::Outline)
     } else {
         None
-    }
-}
-
-/// Shortens text with a trailing ellipsis to fit `avail`. `widths`
-/// gives the width of each character of a text from one shaping (the
-/// painter's `advances`), so the fitting stays pure and testable. The
-/// text with the ellipsis is shaped once: the sum of the text's widths
-/// says whether it fits, and the longest run of its characters whose
-/// widths with the ellipsis's stay within `avail` is the cut, checked
-/// by one more shaping. A candidate wider than its sum said (a letter
-/// whose form changes at the cut) loses a character more, a step at a
-/// time. Before, each step shaped the rest of the text again, and a
-/// long title cost its length in shapings at every frame.
-pub fn fit(text: &str, avail: f32, mut widths: impl FnMut(&str) -> Vec<f32>) -> String {
-    let with_ellipsis = format!("{text}\u{2026}");
-    let all = widths(&with_ellipsis);
-    let (ellipsis, chars) = all.split_last().map_or((0.0, &[][..]), |(e, c)| (*e, c));
-    if chars.iter().sum::<f32>() <= avail {
-        return text.to_string();
-    }
-    let mut keep = 0;
-    let mut sum = 0.0;
-    for width in chars {
-        if sum + width + ellipsis > avail {
-            break;
-        }
-        sum += width;
-        keep += 1;
-    }
-    let mut cut: String = text.chars().take(keep).collect();
-    loop {
-        let candidate = format!("{cut}\u{2026}");
-        if cut.is_empty() || widths(&candidate).iter().sum::<f32>() <= avail {
-            return candidate;
-        }
-        cut.pop();
     }
 }
 
@@ -1640,6 +1603,7 @@ impl Sidebar {
     /// The rows of the files tab's list in view, under the pinned row.
     fn file_lines(&self, ui: &Ui, owns_keys: bool, h: f32) -> Vec<Line> {
         let (fg, accent) = (ui.sidebar_fg, ui.sidebar_dir);
+        let current_color = parts::current_text(accent, fg, ui.sidebar_bg);
         let accent_dir = self.accent_dir();
         let top = self.list_top();
         let first = self.pinned_entries() + (self.scroll / ROW_H).floor() as usize;
@@ -1662,7 +1626,13 @@ impl Sidebar {
             // The accent's folder reads in the accent color, its name
             // and its mark, with no fill: the fill is the open file's.
             let accent_folder = entry.is_dir && accent_dir == Some(entry.path.as_path());
-            let mut color = if current || accent_folder { accent } else { fg };
+            let mut color = if current {
+                current_color
+            } else if accent_folder {
+                accent
+            } else {
+                fg
+            };
             if entry.hidden || entry.notice {
                 color = dim(color);
             }
@@ -1793,23 +1763,20 @@ fn paint_captions(painter: &mut Painter, scene: &Scene) {
         (Tab::Outline, mid + CAPTION_GAP, width - FILL_X),
     ];
     for (tab, x0, x1) in cells {
-        let active = tab == scene.tab;
-        let color = if active {
-            scene.fg
-        } else {
-            secondary(scene.fg)
-        };
         let label = match tab {
             Tab::Files => "Files",
             Tab::Outline => "Outline",
         };
-        let text = truncated(painter, label, x1 - x0, 400);
-        let text_w = painter.measure(&text, BODY_FAMILY, TEXT_SIZE, 400);
-        let tx = (x0 + ((x1 - x0 - text_w) / 2.0).max(0.0)).floor();
-        painter.text(tx, 7.0, &text, BODY_FAMILY, TEXT_SIZE, 400, color);
-        if active {
-            painter.fill(x0, CAPTION_H - 2.0, x1 - x0, 2.0, 1.0, scene.accent);
-        }
+        let active = tab == scene.tab;
+        parts::tab(
+            painter,
+            label,
+            (x0, x1),
+            0.0,
+            active,
+            scene.fg,
+            scene.accent,
+        );
     }
 }
 
@@ -1884,7 +1851,7 @@ fn paint_line(painter: &mut Painter, scene: &Scene, line: &Line, marks: &mut Mar
         Mark::Heading(None) => {}
     }
     let avail = width - text_x - STRIP_W;
-    let text = truncated(painter, &line.text, avail, 400);
+    let text = parts::truncated(painter, &line.text, BODY_FAMILY, avail);
     painter.text(text_x, ry + 5.0, &text, BODY_FAMILY, TEXT_SIZE, 400, color);
 }
 
@@ -1919,32 +1886,12 @@ fn draw_mark(
 /// keyboard is on, nothing otherwise. A pill is inset the same on both
 /// sides.
 fn draw_row_ground(painter: &mut Painter, scene: &Scene, ry: f32, ground: Ground) {
-    let fill_w = scene.width - 2.0 * FILL_X;
-    match ground {
-        Ground::Current => {
-            painter.fill(
-                FILL_X,
-                ry + 1.0,
-                fill_w,
-                ROW_H - 2.0,
-                5.0,
-                accent_fill(scene.accent),
-            );
-            // The bar spans the fill's straight edge, between its rounded corners.
-            painter.fill(FILL_X, ry + 6.0, BAR_W, ROW_H - 12.0, 1.5, scene.accent);
-        }
-        Ground::Attended => {
-            painter.fill(
-                FILL_X,
-                ry + 1.0,
-                fill_w,
-                ROW_H - 2.0,
-                5.0,
-                hover_pill(scene.fg),
-            );
-        }
-        Ground::Plain => {}
-    }
+    let pill = match ground {
+        Ground::Current => Pill::Current(scene.accent),
+        Ground::Attended => Pill::Pointed(scene.fg),
+        Ground::Plain => return,
+    };
+    parts::pill(painter, 0.0, ry, scene.width, pill);
 }
 
 /// One row's segment of the guide for `level`, a one pixel line on a
@@ -1974,7 +1921,7 @@ fn draw_triangle(painter: &mut Painter, cx: f32, cy: f32, open: bool, color: Rgb
 /// tree, a share of it below them.
 fn outline_color(ui: &Ui, depth: usize, dead: bool, current: bool, attended: bool) -> Rgba {
     if current {
-        ui.sidebar_dir
+        parts::current_text(ui.sidebar_dir, ui.sidebar_fg, ui.sidebar_bg)
     } else if dead {
         dim(ui.sidebar_fg)
     } else if attended || depth < 2 {
@@ -1982,13 +1929,6 @@ fn outline_color(ui: &Ui, depth: usize, dead: bool, current: bool, attended: boo
     } else {
         with_alpha(ui.sidebar_fg, OUTLINE_DEEP)
     }
-}
-
-/// Shortens a name with an ellipsis to fit the available width.
-fn truncated(painter: &mut Painter, name: &str, avail: f32, weight: u16) -> String {
-    fit(name, avail, |text| {
-        painter.advances(text, BODY_FAMILY, TEXT_SIZE, weight)
-    })
 }
 
 #[cfg(test)]
@@ -2128,53 +2068,6 @@ mod tests {
         assert_eq!(caption_hit(w, 2.0, 10.0), None, "left pad");
         assert_eq!(caption_hit(w, w - 2.0, 10.0), None, "right pad");
         assert_eq!(caption_hit(w, 20.0, CAPTION_H + 1.0), None, "below the row");
-    }
-
-    #[test]
-    fn fit_keeps_what_fits_and_cuts_with_an_ellipsis() {
-        // Fake widths: ten pixels per character.
-        let widths = |t: &str| vec![10.0; t.chars().count()];
-        assert_eq!(fit("short", 100.0, widths), "short");
-        assert_eq!(fit("exactly ten", 110.0, widths), "exactly ten");
-        let cut = fit("far too long a name", 60.0, widths);
-        assert_eq!(cut, "far t\u{2026}", "five chars plus the ellipsis");
-        assert_eq!(fit("abc", 5.0, widths), "\u{2026}", "nothing fits");
-    }
-
-    /// A cut costs a few shapings, not one per character: the widths
-    /// of the characters come from one shaping, the cut is summed from
-    /// them, and the candidate is checked once. The Outline tab of a
-    /// book with long titles drew each row in its length of shapings.
-    #[test]
-    fn a_cut_costs_a_few_shapings_not_one_per_character() {
-        let shapings = std::cell::Cell::new(0);
-        let title = "word ".repeat(40);
-        let cut = fit(&title, 95.0, |t| {
-            shapings.set(shapings.get() + 1);
-            vec![10.0; t.chars().count()]
-        });
-        assert_eq!(cut, "word wor\u{2026}", "eight characters and the ellipsis");
-        assert!(
-            shapings.get() <= 3,
-            "{} shapings for one cut",
-            shapings.get()
-        );
-    }
-
-    #[test]
-    fn a_long_right_to_left_title_is_cut_at_its_end() {
-        let title = "الباب الثاني في العمران البدوي و الأمم الوحشية و القبائل و ما يعرض في ذلك من الأحوال و فيه فصول و تمهيدات";
-        let mut pixmap = Pixmap::new(300, 40).unwrap();
-        let mut fonts = FontStore::new();
-        let mut painter = Painter::new(&mut pixmap, &mut fonts, None, 1.0);
-        let cut = truncated(&mut painter, title, 200.0, 400);
-        assert!(cut.ends_with('\u{2026}'), "the title is cut: {cut}");
-        assert!(
-            title.starts_with(cut.trim_end_matches('\u{2026}')),
-            "cut at its end in reading order, so the beginning shows: {cut}"
-        );
-        let width = painter.measure(&cut, BODY_FAMILY, TEXT_SIZE, 400);
-        assert!(width <= 200.0, "the cut title fits the row: {width}");
     }
 
     #[test]

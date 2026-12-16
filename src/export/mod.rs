@@ -108,8 +108,8 @@ pub enum Orientation {
 impl Orientation {
     pub fn label(self) -> &'static str {
         match self {
-            Orientation::Portrait => "portrait",
-            Orientation::Landscape => "landscape",
+            Orientation::Portrait => "Portrait",
+            Orientation::Landscape => "Landscape",
         }
     }
 

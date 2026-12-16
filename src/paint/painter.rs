@@ -338,6 +338,28 @@ impl<'a> Painter<'a> {
         self.stroke_shape(&path, &paint, &stroke, reach);
     }
 
+    /// Fills a disc of `radius` around `cx`, `cy`. The round corners of
+    /// `fill` are wider than a circle's, which shows on a small disc.
+    pub fn disc(&mut self, cx: f32, cy: f32, radius: f32, color: Rgba) {
+        let s = self.scale;
+        let (cx, cy, radius) = (cx * s, cy * s, radius * s);
+        let Some(path) = PathBuilder::from_circle(cx, cy, radius) else {
+            return;
+        };
+        let (x, y, side) = (cx - radius, cy - radius, 2.0 * radius);
+        let reach = self.reach(x, y, side, side);
+        if matches!(reach, Reach::None) {
+            return;
+        }
+        self.mark(x, y, side, side);
+        let mut paint = tiny_skia::Paint {
+            anti_alias: true,
+            ..tiny_skia::Paint::default()
+        };
+        paint.set_color_rgba8(color.r, color.g, color.b, color.a);
+        self.fill_shape(&path, &paint, reach);
+    }
+
     /// Fills the triangle through three points, anti-aliased.
     pub fn triangle(&mut self, points: [(f32, f32); 3], color: Rgba) {
         let s = self.scale;

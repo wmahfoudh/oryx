@@ -17,6 +17,7 @@ use crate::paint::painter::Painter;
 use crate::style::fonts::{BODY_FAMILY, CODE_FAMILY};
 use crate::style::theme::{Rgba, Theme};
 use crate::ui::overlay::{self, accent_fill, dim, hover_fill, inside};
+use crate::ui::parts::centered_top;
 
 /// What the guarded action was, carried by the modal until an answer
 /// decides. An open remembers whether it reroots the sidebar.
@@ -322,13 +323,6 @@ impl Confirm {
             );
         }
     }
-}
-
-/// The top a line of body text takes so its capitals sit centered in a
-/// box of `h` starting at `y`, from the measured ink of a capital.
-fn centered_top(painter: &mut Painter, y: f32, h: f32, size: f32, weight: u16) -> f32 {
-    let (top, bottom) = painter.cap_bounds(BODY_FAMILY, size, weight);
-    y + (h - (bottom - top)) / 2.0 - top
 }
 
 /// The document mark in the header: a page outline with two lines, the

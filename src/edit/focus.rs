@@ -53,7 +53,7 @@ pub fn step(on: bool, lines: u32, delta: i32) -> (bool, u32) {
 /// The value the row of the settings shows.
 pub fn label(on: bool, lines: u32) -> String {
     match (on, lines) {
-        (false, _) => "off".to_string(),
+        (false, _) => "Off".to_string(),
         (true, 1) => "1 line".to_string(),
         (true, lines) => format!("{lines} lines"),
     }
@@ -435,7 +435,7 @@ mod tests {
         }
         assert_eq!(
             seen,
-            ["off", "1 line", "3 lines", "5 lines", "7 lines", "9 lines", "9 lines", "9 lines"]
+            ["Off", "1 line", "3 lines", "5 lines", "7 lines", "9 lines", "9 lines", "9 lines"]
         );
         let mut back = Vec::new();
         for _ in 0..7 {
@@ -444,7 +444,7 @@ mod tests {
         }
         assert_eq!(
             back,
-            ["7 lines", "5 lines", "3 lines", "1 line", "off", "off", "off"]
+            ["7 lines", "5 lines", "3 lines", "1 line", "Off", "Off", "Off"]
         );
         assert_eq!(value, (false, 1), "off keeps the number it was left at");
     }

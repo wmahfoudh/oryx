@@ -19,7 +19,7 @@ use crate::paint::painter::{Drawn, Painter};
 use crate::style::fonts::BODY_FAMILY;
 use crate::style::theme::{Rgba, Theme};
 use crate::ui::icons::{self, Icon, Icons};
-use crate::ui::sidebar;
+use crate::ui::parts;
 use crate::ui::wordcount::{BUSY, SIZE};
 
 /// The bar's height, its hairline included.
@@ -353,20 +353,20 @@ pub fn places(left: f32, width: f32, rooms: Rooms) -> Places {
 /// its folders are cut at their end with an ellipsis and the file's
 /// name stays whole. Else the name alone, cut at its end when the room
 /// is smaller than it. `widths` gives the width of each character of
-/// a text, as `sidebar::fit` takes it.
+/// a text, as `parts::fit` takes it.
 pub fn fit_path(path: &str, room: f32, mut widths: impl FnMut(&str) -> Vec<f32>) -> String {
     let all = widths(path);
     if all.iter().sum::<f32>() <= room {
         return path.to_string();
     }
     let Some(cut) = path.rfind(['/', '\\']) else {
-        return sidebar::fit(path, room, widths);
+        return parts::fit(path, room, widths);
     };
     let (folders, name) = (&path[..cut], &path[cut + 1..]);
     let tail = format!("\u{2026}{}{name}", &path[cut..cut + 1]);
     let tail_w: f32 = widths(&tail).iter().sum();
     if tail_w > room {
-        return sidebar::fit(name, room, widths);
+        return parts::fit(name, room, widths);
     }
     let mut kept = 0;
     let mut used = tail_w;
