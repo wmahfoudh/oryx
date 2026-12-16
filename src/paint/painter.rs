@@ -573,7 +573,9 @@ impl<'a> Painter<'a> {
             &mut self.fonts.swash,
             cosmic_text::Color::rgba(color.r, color.g, color.b, color.a),
             |gx, gy, w, h, c| {
-                let alpha = c.a() as u32;
+                // cosmic-text gives the coverage of a pixel and drops
+                // the opacity of the color it was given.
+                let alpha = c.a() as u32 * color.a as u32 / 255;
                 if alpha == 0 {
                     return;
                 }
@@ -1408,5 +1410,36 @@ mod tests {
             !any_painted(&clipped, 50, 0, 100, 100),
             "cut at the clip's edge"
         );
+    }
+
+    /// A text has the opacity of its color: cosmic-text drops it, and
+    /// each text the interface meant to dim was drawn in full color.
+    #[test]
+    fn a_text_has_the_opacity_of_its_color() {
+        let mut fonts = FontStore::new();
+        let mut brightest = |a: u8| {
+            let mut pixmap = Pixmap::new(60, 30).unwrap();
+            let mut painter = Painter::new(&mut pixmap, &mut fonts, None, 1.0);
+            let black = Rgba {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 255,
+            };
+            painter.fill(0.0, 0.0, 60.0, 30.0, 0.0, black);
+            let ink = Rgba {
+                r: 255,
+                g: 255,
+                b: 255,
+                a,
+            };
+            painter.text(5.0, 5.0, "HHH", BODY_FAMILY, 16.0, 700, ink);
+            drop(painter);
+            pixmap.pixels().iter().map(|p| p.red()).max().unwrap()
+        };
+        assert_eq!(brightest(255), 255);
+        assert_eq!(brightest(0), 0);
+        let dimmed = brightest(153);
+        assert!((152..=154).contains(&dimmed), "at 60%: {dimmed}");
     }
 }
