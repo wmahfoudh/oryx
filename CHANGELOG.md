@@ -35,15 +35,18 @@
 #### Settings
 
 - The settings dialog (`Ctrl+,`) now has three tabs, General, Text and PDF. `Tab` goes to the next tab and `Shift+Tab` to the previous one. Before, it was one list of ten rows.
+- The settings dialog has a new look. The rows are closer together, the values are aligned at the right, and a setting that is on or off has a switch. The keys are shown in small frames at the bottom.
+- The row under the mouse is now highlighted in the settings dialog. Before, nothing showed which row the mouse was on.
+- The `Theme` setting of the PDF now shows the colors of the theme before its name.
 - The export settings are now the PDF tab of the settings dialog: theme, fonts, sizes, page size, orientation and page numbers. `Ctrl+P` exports with them. Before, they were in a separate dialog, opened with `Ctrl+Shift+P`. That key now exports, as `Ctrl+P` does.
 - The PDF now has its own `Justify` setting in the PDF tab, for markdown files and books. It is on by default. Before, the PDF followed `Ctrl+J`, and a markdown file was not justified in the PDF unless you had justified it on the screen.
-- A line under the rows now says what the selected row applies to. For `Body size` it says "markdown pages, books and text files". Before, nothing said that the body size does not apply to a code file.
-- You can now choose the most characters on a line, with `Text width` in the Text tab: `max`, or a number from 40 up. The text is then a centered column, in text files and in markdown files while you edit them. Before, a line was as wide as the page.
+- A line under the rows now says what the selected row applies to. For `Body size` it says "Markdown pages, books and text files". Before, nothing said that the body size does not apply to a code file.
+- You can now choose the most characters on a line, with `Text width` in the Text tab: `Max`, or a number from 40 up. The text is then a centered column, in text files and in markdown files while you edit them. Before, a line was as wide as the page.
 - You can now choose the vertical space between the lines, with `Markdown spacing` and `Plain text spacing` in the Text tab: from 40% to 200% of the standard space, in steps of 10%. The size of the text does not change. Before, the space between the lines was fixed.
 - `Markdown spacing` applies to markdown pages while you read them, to books and to the help page, with the space between paragraphs, between list items and in the rows of a table. `Plain text spacing` applies to code files, to text files, and to markdown files while you edit them.
 - The PDF export has a separate setting, `Line spacing`, in the PDF tab, with the same values. It does not follow the two settings of the Text tab. Before, the space between the lines of a PDF was fixed.
 - You can now copy with a right click. Turn on `Copy on right click` in the General tab: a right click anywhere on the page then copies the selection, as `Ctrl+C` does, and a notice says `Copied`. It is off by default. Before, the right button did nothing.
-- You can choose how the front matter of a markdown file is shown, with `Front matter` in the Text tab: `table`, `text` or `hidden`. The PDF export has a separate `Front matter` setting, in the PDF tab.
+- You can choose how the front matter of a markdown file is shown, with `Front matter` in the Text tab: `Table`, `Text` or `Hidden`. The PDF export has a separate `Front matter` setting, in the PDF tab.
 
 #### Display
 
@@ -125,11 +128,14 @@
 - The sidebar now shows the open file when it opens, and when you open another file. Before, the file could be further down the list, out of view.
 - `Left` now scrolls the sidebar to the selected line. Before, only the status bar showed that the keys had moved.
 - In the outline, the arrow keys now start from the heading you are reading. Before, they started from the first heading of the file.
+- The tab that is not open, the deeper headings of the outline and the names of hidden files are now dimmed. Before, they were as bright as the rest.
+- In a light theme whose accent color is hard to read, such as `ayu-light`, the name of the open file is now in the normal text color. Before, it was in the accent color.
 
 #### Settings
 
 - A step in the settings that changes nothing, such as a size already at its end or the same font picked again, no longer lays the page out again. Before, a big page was measured again.
 - When you step the interface scale or the zoom up and back down, the value now comes back exactly. Before, it ended a hair off, and a size could be one pixel smaller.
+- In a window 400 px wide, the names of the settings no longer cover the left arrow of their value. Before, `Save after a pause` did when it was selected.
 - On a Mac, the list of fonts no longer shows the hidden fonts of the system, whose names start with a dot. Before, picking one, such as LastResort, could show each character as a placeholder.
 
 ## v1.4.0
