@@ -893,6 +893,25 @@ fn give_view_back(cfg: &mut ViewConfig, stashed: &ViewConfig) {
     cfg.column = stashed.column;
 }
 
+/// Whether a row of the settings dialog asks for fonts, sizes or an
+/// interface scale other than those in use. A step that changes
+/// nothing, a size or the scale at its end, or a font chosen again in
+/// its list, lays nothing out again: on the 8 MB page a new layout is
+/// seconds of processor.
+fn view_changes(
+    cfg: &ViewConfig,
+    ui_scale: f32,
+    fonts: (&str, &str),
+    sizes: (f32, f32),
+    asked_scale: f32,
+) -> bool {
+    cfg.body_family != fonts.0
+        || cfg.code_family != fonts.1
+        || cfg.body_size != sizes.0
+        || cfg.code_size != sizes.1
+        || ui_scale != asked_scale
+}
+
 /// Whether two view settings lay a page out the same: the fonts, their
 /// sizes, the zoom, the reading direction, the justification and the
 /// measures. Each can change while a page is set aside: the fonts in
@@ -2249,6 +2268,12 @@ enum PanTarget {
 struct Gfx {
     window: Arc<Window>,
     surface: softbuffer::Surface<Arc<Window>, Arc<Window>>,
+    /// The window's size in pixels, read at its creation, at each
+    /// `Resized` and `ScaleFactorChanged`, and once by each frame. Under
+    /// X11 a read of the window's size is a request to the server and
+    /// its answer: the events and the helpers read this one
+    /// (`App::window_size`).
+    size: PhysicalSize<u32>,
 }
 
 /// Reused overlay pixmap plus the region the last frame painted.
@@ -2267,11 +2292,16 @@ impl App {
         self.layout.as_ref().map(|l| l.height).unwrap_or(0.0)
     }
 
+    /// The window's size as last read (`Gfx::size`). None before the
+    /// window exists.
+    fn window_size(&self) -> Option<PhysicalSize<u32>> {
+        self.gfx.as_ref().map(|g| g.size)
+    }
+
     /// The page's rows: the view's height.
     fn viewport_h(&self) -> f32 {
-        self.gfx
-            .as_ref()
-            .map_or(0.0, |g| self.rows(g.window.inner_size().height).view as f32)
+        self.window_size()
+            .map_or(0.0, |size| self.rows(size.height).view as f32)
     }
 
     /// The rows of a window `window_h` rows high.
@@ -2286,9 +2316,7 @@ impl App {
 
     /// The margin above the page: the page's first row in the window,
     /// as the last frame drew it. The pointer is read against that
-    /// frame, which is what it points at, and a read of the pointer
-    /// then asks the display nothing: under X11 the window's size is a
-    /// request and its answer.
+    /// frame, which is what it points at.
     fn page_top(&self) -> f32 {
         self.shown_rows.margin as f32
     }
@@ -2312,7 +2340,7 @@ impl App {
 
     /// Whether a height of the window is on the status bar.
     fn on_status_bar(&self, y: f64) -> bool {
-        let Some(height) = self.gfx.as_ref().map(|g| g.window.inner_size().height) else {
+        let Some(height) = self.window_size().map(|size| size.height) else {
             return false;
         };
         let bar = self.bar_px(height);
@@ -2322,8 +2350,7 @@ impl App {
     /// Whether a press of the right button at the pointer copies the
     /// selection (`right_click_copies`). A dialog owns the mouse as it
     /// does for the other buttons, and a touch pan mutes it. With the
-    /// setting off nothing is read: the pointer's place asks the
-    /// window for its size, a request to the X server each time.
+    /// setting off nothing else is read.
     fn right_press_copies(&self) -> bool {
         if !self.config.copy_on_right_click || self.mouse_muted() {
             return false;
@@ -2467,8 +2494,7 @@ impl App {
 
     /// The height the scroll is held against in a view `view_h` tall
     /// (`Page::limit`): the page's, and in typewriter mode the empty
-    /// space under it. The caller has read the view's height: a read
-    /// of it asks the display.
+    /// space under it. The caller gives the view's height.
     fn scroll_limit(&mut self, view_h: f32) -> DocY {
         self.page_at(view_h).1.limit()
     }
@@ -6694,9 +6720,8 @@ impl App {
 
     /// Window width in logical units, the space bar geometry lives in.
     fn logical_width(&self) -> Option<f32> {
-        self.gfx
-            .as_ref()
-            .map(|g| g.window.inner_size().width as f32 / self.scale)
+        self.window_size()
+            .map(|size| size.width as f32 / self.scale)
     }
 
     /// Moves to the neighboring match; with the bar closed, reopens it.
@@ -8188,9 +8213,8 @@ impl App {
     /// document under it.
     fn resize_sidebar(&mut self, want: f32) {
         let window_w = self
-            .gfx
-            .as_ref()
-            .map(|g| g.window.inner_size().width as f32 / self.scale)
+            .window_size()
+            .map(|size| size.width as f32 / self.scale)
             .unwrap_or(want + sidebar::MIN_WIDTH);
         let before = self.inset();
         if let Some(side) = self.sidebar.as_mut() {
@@ -8696,9 +8720,8 @@ impl App {
             side.set_current(path);
         }
         let window_w = self
-            .gfx
-            .as_ref()
-            .map(|g| g.window.inner_size().width as f32 / self.scale)
+            .window_size()
+            .map(|size| size.width as f32 / self.scale)
             .unwrap_or(f32::MAX);
         side.set_width(self.config.sidebar_width, window_w);
         self.sidebar = Some(side);
@@ -8723,30 +8746,36 @@ impl App {
     /// remembered as where the reader is browsing. When the folder lists
     /// the open file, its row takes the selection and comes into view,
     /// in a folder shown already too: the icon of the open document's
-    /// folder brings the file back.
+    /// folder brings the file back. The page is laid out again only when
+    /// the panel opens, which takes its width from the page: a panel
+    /// moved to another folder keeps its width.
     fn show_folder(&mut self, dir: &Path) {
         let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
         self.remember_dir(&dir);
-        match self.sidebar.as_mut() {
-            Some(side) if side.shows(&dir) => {}
+        let opened = match self.sidebar.as_mut() {
+            Some(side) if side.shows(&dir) => false,
             Some(side) => {
                 *side = side.moved_to(&dir);
                 if let Some(path) = &self.path {
                     side.set_current(path);
                 }
+                false
             }
             None => {
                 self.sidebar_at(&dir);
                 self.move_ownership(PaneAct::OpenSidebar);
                 self.save_sidebar_state();
+                true
             }
-        }
+        };
         if let (Some(side), Some(_)) = (self.sidebar.as_mut(), self.path.as_ref()) {
             side.reveal_current();
         }
-        self.keep_view();
-        self.layout = None;
-        self.band = None;
+        if opened {
+            self.keep_view();
+            self.layout = None;
+            self.band = None;
+        }
         self.request_redraw();
     }
 
@@ -9696,22 +9725,31 @@ impl App {
                 code_size,
                 ui_scale,
             }) => {
-                self.keep_view();
-                self.cfg.body_family = body_family.clone();
-                self.cfg.code_family = code_family.clone();
-                self.cfg.body_size = body_size;
-                self.cfg.code_size = code_size;
-                self.config.body_family = body_family;
-                self.config.code_family = code_family;
-                self.config.body_size = body_size;
-                self.config.code_size = code_size;
-                self.config.ui_scale = ui_scale;
-                self.refresh_scale();
-                // A held arrow key repeats this apply dozens of times a
-                // second; the disk write waits for the dialog to close.
-                self.view_dirty = true;
-                self.layout = None;
-                self.band = None;
+                if view_changes(
+                    &self.cfg,
+                    self.config.ui_scale,
+                    (&body_family, &code_family),
+                    (body_size, code_size),
+                    ui_scale,
+                ) {
+                    self.keep_view();
+                    self.cfg.body_family = body_family.clone();
+                    self.cfg.code_family = code_family.clone();
+                    self.cfg.body_size = body_size;
+                    self.cfg.code_size = code_size;
+                    self.config.body_family = body_family;
+                    self.config.code_family = code_family;
+                    self.config.body_size = body_size;
+                    self.config.code_size = code_size;
+                    self.config.ui_scale = ui_scale;
+                    self.refresh_scale();
+                    // A held arrow key repeats this apply dozens of
+                    // times a second; the disk write waits for the
+                    // dialog to close.
+                    self.view_dirty = true;
+                    self.layout = None;
+                    self.band = None;
+                }
             }
             OverlayResult::Apply(Action::SetLineNumbers(on)) => {
                 self.config.line_numbers = on;
@@ -10126,9 +10164,8 @@ impl App {
         };
         let (x, y) = (self.cursor.x as f32, self.pointer_y());
         let width = self
-            .gfx
-            .as_ref()
-            .map(|g| g.window.inner_size().width as f32)
+            .window_size()
+            .map(|size| size.width as f32)
             .unwrap_or(0.0);
         if x < width - scrollbar::STRIP_WIDTH * self.scale {
             return;
@@ -10186,7 +10223,7 @@ impl App {
     /// sidebar's (`redraw`). None for a window with no size, which no
     /// frame draws.
     fn page_width(&self) -> Option<f32> {
-        let size = self.gfx.as_ref()?.window.inner_size();
+        let size = self.window_size()?;
         if size.width == 0 || size.height == 0 {
             return None;
         }
@@ -10543,7 +10580,13 @@ impl App {
         });
         let field_lit = live == Some(CaretAt::Field) && self.blink_visible && composing.is_none();
         let inset = self.inset() as u32;
-        let Some(size) = self.gfx.as_ref().map(|g| g.window.inner_size()) else {
+        // The frame reads the window's size once and keeps it: the
+        // helpers of this frame, and the events until the next one,
+        // read the kept size (`window_size`).
+        let Some(size) = self.gfx.as_mut().map(|g| {
+            g.size = g.window.inner_size();
+            g.size
+        }) else {
             return;
         };
         let (Some(width), Some(height)) =
@@ -11629,7 +11672,12 @@ impl ApplicationHandler for App {
             self.drops = wayland_drops(&window, self.waker.clone());
         }
         self.caret_point = takes_a_point(&window);
-        self.gfx = Some(Gfx { window, surface });
+        let size = window.inner_size();
+        self.gfx = Some(Gfx {
+            window,
+            surface,
+            size,
+        });
         self.input_method_on = false;
         self.caret_sent.forget();
         self.rescale(scale);
@@ -12050,7 +12098,8 @@ impl ApplicationHandler for App {
                 if self.layout.is_some() && scroll::defer_relayout(self.last_pass, SLICE) {
                     self.settle_at = Some(Instant::now() + scroll::SETTLE);
                 }
-                if let Some(gfx) = self.gfx.as_ref() {
+                if let Some(gfx) = self.gfx.as_mut() {
+                    gfx.size = size;
                     // Track only the floating geometry; a maximized or
                     // restored-maximized window must not overwrite it.
                     if !gfx.window.is_maximized() {
@@ -12072,6 +12121,9 @@ impl ApplicationHandler for App {
             }
             WindowEvent::Touch(t) => self.on_touch(t),
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                if let Some(gfx) = self.gfx.as_mut() {
+                    gfx.size = gfx.window.inner_size();
+                }
                 self.rescale(scale_factor as f32);
             }
             WindowEvent::RedrawRequested => self.redraw(),
@@ -13299,6 +13351,37 @@ mod tests {
                 super::dialog_start(PathBuf::from(kept)),
                 PathBuf::from(kept),
                 "{kept}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_step_of_the_dialog_that_changes_nothing_lays_nothing_out() {
+        use super::view_changes;
+        use oryx::layout::ViewConfig;
+        let cfg = ViewConfig {
+            body_family: "DejaVu Sans".into(),
+            code_family: "Courier Prime".into(),
+            body_size: 15.0,
+            code_size: 14.0,
+            ..ViewConfig::default()
+        };
+        let (fonts, sizes, scale) = (("DejaVu Sans", "Courier Prime"), (15.0, 14.0), 1.05);
+        assert!(
+            !view_changes(&cfg, scale, fonts, sizes, scale),
+            "the values in use"
+        );
+        let asks = [
+            ("the body font", ("Other", fonts.1), sizes, scale),
+            ("the code font", (fonts.0, "Other"), sizes, scale),
+            ("the body size", fonts, (16.0, sizes.1), scale),
+            ("the code size", fonts, (sizes.0, 13.0), scale),
+            ("the interface scale", fonts, sizes, 1.1),
+        ];
+        for (what, fonts, sizes, asked_scale) in asks {
+            assert!(
+                view_changes(&cfg, scale, fonts, sizes, asked_scale),
+                "{what}"
             );
         }
     }
