@@ -2186,8 +2186,11 @@ struct App {
     page_scroll_asked: Option<DocY>,
     /// What is under the pointer changed while the pointer stood
     /// still: the panel opened or closed, a tab switched, the panel's
-    /// list moved, another page, a drag ended, a new size.
-    /// `about_to_wait` reads the hover again (`update_hover`).
+    /// list moved, the dot files shown or hidden, another page, a pass
+    /// that ended, the editor entered or left, a dialog closed, a drag
+    /// ended, a new size. Or the pointer moved while something held
+    /// the mouse, and the move read no hover. `about_to_wait` reads
+    /// the hover again (`update_hover`) once nothing holds the mouse.
     hover_stale: bool,
     /// Whether the pointer is in the window: the hover is read again
     /// only there. Set by `CursorEntered` and by a move inside the
@@ -2804,6 +2807,8 @@ impl App {
         let Some(kind) = self.path.as_deref().map(load::detect) else {
             return;
         };
+        // The source takes the page's place under the pointer.
+        self.hover_stale = true;
         // A page parked mid-stream would be a prefix, and the worker's
         // delivery would swap it under the return. Landing it first
         // costs nothing on the kinds that never stream.
@@ -3027,6 +3032,9 @@ impl App {
     /// whole when no byte changed, and is rebuilt from the buffer when
     /// one did, so unsaved edits show on the page and not just on disk.
     fn leave_edit(&mut self) {
+        // The page takes the source's place under the pointer, a parked
+        // page with no new pass among them.
+        self.hover_stale = true;
         // A re-coloring the editor still owed: a markdown page starts
         // its coloring afresh below, so its timer is dropped (firing on
         // the page, it would restart the worker with nothing and kill
@@ -8765,6 +8773,7 @@ impl App {
     /// naming the new state.
     fn toggle_hidden_files(&mut self) {
         self.config.show_hidden = !self.config.show_hidden;
+        self.hover_stale = true;
         config::save(&self.config);
         if let Some(side) = self.sidebar.as_mut() {
             side.set_show_hidden(self.config.show_hidden);
@@ -9745,6 +9754,8 @@ impl App {
             }
             OverlayResult::Close => {
                 self.overlay = None;
+                // What the dialog changed is under the pointer now.
+                self.hover_stale = true;
                 if self.view_dirty {
                     config::save(&self.config);
                     self.view_dirty = false;
@@ -10369,6 +10380,10 @@ impl App {
                 state.stale = true;
             }
             self.occurrences_moved();
+            // The page laid out whole can hold another link, word or
+            // tooltip under a still pointer: a new layout, a picture
+            // that arrived, the end of a big file's measure.
+            self.hover_stale = true;
         } else {
             self.request_redraw();
         }
@@ -11546,7 +11561,12 @@ impl ApplicationHandler for App {
         // read again as a move of the mouse reads it, after the frame
         // that paid the change. The held steps come after the read: a
         // step that opens another file is read after its own frame.
-        if std::mem::take(&mut self.hover_stale) && self.pointer_in && self.hover_free() {
+        // While something holds the mouse the mark waits; out of the
+        // window there is nothing to read.
+        if !self.pointer_in {
+            self.hover_stale = false;
+        } else if self.hover_stale && self.hover_free() {
+            self.hover_stale = false;
             self.update_hover();
         }
         self.make_held_steps();
@@ -12061,6 +12081,11 @@ impl ApplicationHandler for App {
                     return;
                 }
                 self.cursor = position;
+                // A move the hover does not read leaves it stale: it is
+                // read once nothing holds the mouse (`about_to_wait`).
+                if !self.hover_free() {
+                    self.hover_stale = true;
+                }
                 // The confirm holds the mouse: only its hover moves.
                 if self.confirm.is_some() {
                     let (x, y) = self.ui_cursor();
