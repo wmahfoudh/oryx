@@ -57,7 +57,7 @@
 - The sidebar has a new look: the tabs are plain words, the icons are lighter and drawn in one style, and the row under the mouse is highlighted.
 - The `..` line now stays at the top of the files tab while the list scrolls. Before, it scrolled away with the list.
 - Two icons on the `..` line locate the open file and show your home folder.
-- The scrollbars of the page and of the sidebar are now thin. They show while the mouse is over the page or the list, and for a second after a scroll, and they get wider when the mouse comes near. Before, they were always shown, and the sidebar's covered the end of the rows.
+- The scrollbars of the page and of the sidebar are now thin. They show while the mouse is over the page or the list, and for a second after you scroll, and they get wider when the mouse comes near. Before, they were always shown, and the sidebar's covered the end of the rows.
 
 ### Fixes
 
@@ -93,6 +93,8 @@
 - The text after a small picture in a line, such as an icon or a badge, now goes on after the picture, and the rest starts under it. Before, the whole text went to the next line when it was too long, and the picture stayed alone at the end of its line.
 - Two line breaks in a row now leave an empty line in a paragraph that has an inline formula. Before, the empty line could be missing.
 - A list written on several lines in the front matter is now shown with its items, and a nested key under its key. Before, a line with no colon was dropped.
+- The tooltip of an abbreviation now goes away when the page moves under a still mouse, for example after `Ctrl+Shift+B`. Before, it stayed on screen until the mouse moved.
+- On Linux with X11, moving the mouse, turning the wheel and typing no longer ask the display for the size of the window each time. Ten wheel steps now make 11 such requests and ten keys 24, one per frame. Before, they made 70 and 179.
 - Oryx now opens a file with characters that no installed font has in about a second, and shows each of them as a box. Before, it looked for each of them in each font of the computer: a file of rare Chinese characters took 14 s and 830 MB on a computer with 850 fonts.
 
 #### Line numbers
@@ -120,6 +122,7 @@
 
 #### Settings
 
+- A step in the settings that changes nothing, such as a size already at its end or the same font picked again, no longer lays the page out again. Before, a big page was measured again.
 - When you step the interface scale or the zoom up and back down, the value now comes back exactly. Before, it ended a hair off, and a size could be one pixel smaller.
 - On a Mac, the list of fonts no longer shows the hidden fonts of the system, whose names start with a dot. Before, picking one, such as LastResort, could show each character as a placeholder.
 
