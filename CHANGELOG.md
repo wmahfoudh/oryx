@@ -94,6 +94,8 @@
 - Two line breaks in a row now leave an empty line in a paragraph that has an inline formula. Before, the empty line could be missing.
 - A list written on several lines in the front matter is now shown with its items, and a nested key under its key. Before, a line with no colon was dropped.
 - The tooltip of an abbreviation now goes away when the page moves under a still mouse, for example after `Ctrl+Shift+B`. Before, it stayed on screen until the mouse moved.
+- When you press `Ctrl+E` with the mouse on an abbreviation, its tooltip now goes away. Before, it stayed over the editor until the mouse moved.
+- When a selection ends on an abbreviation, its tooltip now shows. Before, it showed only after another move of the mouse.
 - On Linux with X11, moving the mouse, turning the wheel and typing no longer ask the display for the size of the window each time. Ten wheel steps now make 11 such requests and ten keys 24, one per frame. Before, they made 70 and 179.
 - Oryx now opens a file with characters that no installed font has in about a second, and shows each of them as a box. Before, it looked for each of them in each font of the computer: a file of rare Chinese characters took 14 s and 830 MB on a computer with 850 fonts.
 
