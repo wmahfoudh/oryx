@@ -56,7 +56,7 @@
 
 - The sidebar has a new look: the tabs are plain words, the icons are lighter and drawn in one style, and the row under the mouse is highlighted.
 - The `..` line now stays at the top of the files tab while the list scrolls. Before, it scrolled away with the list.
-- Two icons on the `..` line show the folder of the open document and your home folder.
+- Two icons on the `..` line locate the open file and show your home folder.
 - The scrollbars of the page and of the sidebar are now thin. They show while the mouse is over the page or the list, and for a second after a scroll, and they get wider when the mouse comes near. Before, they were always shown, and the sidebar's covered the end of the rows.
 
 ### Fixes
@@ -115,6 +115,8 @@
 #### Sidebar
 
 - A click in the small gap above or under the list of the sidebar now does nothing. Before, it opened the file of a row hidden there.
+- The sidebar now shows the open file when it opens, and when you open another file. Before, the file could be further down the list, out of view.
+- `Left` now scrolls the sidebar to the selected line. Before, only the status bar showed that the keys had moved.
 
 #### Settings
 
