@@ -2169,9 +2169,10 @@ struct App {
     page_bar: scrollbar::Bar,
     /// The page's scroll when the reader last asked for a scroll
     /// (`reader_scrolls`), until the next frame takes it: the bar's
-    /// time starts there when the scroll then differs. Another file, a
-    /// zoom step, a landing and the view that follows typing show no
-    /// bar.
+    /// time starts there when the scroll then differs. A note no frame
+    /// took is dropped when the window goes idle (`about_to_wait`).
+    /// Another file, a zoom step, a landing and the view that follows
+    /// typing show no bar.
     page_scroll_asked: Option<DocY>,
     /// What is under the pointer changed while the pointer stood
     /// still: the panel opened or closed, a tab switched, the panel's
@@ -6681,6 +6682,9 @@ impl App {
     /// after the splice.
     fn replace_current(&mut self) {
         if let Some(edits) = self.replacement_edits(false) {
+            // The view goes on to the next match: the reader's act, as
+            // a step of the search is.
+            self.reader_scrolls();
             self.apply_replacements(edits, true);
         }
     }
@@ -10077,6 +10081,7 @@ impl App {
             };
             if let Some(offset) = epub::resolve_target(&self.document, path, fragment) {
                 self.push_jump();
+                self.reader_scrolls();
                 if let Some(block) = self.document.block_at_offset(offset) {
                     if self.document.reveal(block) {
                         self.restart_layout();
@@ -10117,6 +10122,7 @@ impl App {
             // the pass, or both. Reveal opens the chain and the pending
             // target lands once the pass places it.
             self.push_jump();
+            self.reader_scrolls();
             if self.document.reveal(block) {
                 self.restart_layout();
             }
@@ -10126,6 +10132,7 @@ impl App {
             // Not in the model yet either; the parse may still deliver
             // it, so the jump waits instead of doing nothing.
             self.push_jump();
+            self.reader_scrolls();
             self.view.land_at_anchor(target);
         }
     }
@@ -11498,6 +11505,12 @@ impl ApplicationHandler for App {
             event_loop.exit();
             return;
         }
+        // The frame of the batch took the note of a scroll the reader
+        // asked for. A note left is a scroll that moved nothing and
+        // asked for no frame: a later frame drawn for another change
+        // would read it and show the bar. The held steps, the fling and
+        // the edge's scroll below write notes of their own.
+        self.page_scroll_asked = None;
         self.make_held_steps();
         // What a still pointer is over changed (`hover_stale`): it is
         // read again as a move of the mouse reads it, after the frame
