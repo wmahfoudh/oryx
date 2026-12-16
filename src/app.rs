@@ -470,6 +470,8 @@ pub fn run(
         count_live: Arc::new(()),
         busy: Busy::default(),
         busy_shown: false,
+        page_bar: scrollbar::Bar::default(),
+        page_scroll_seen: None,
         open_failed: refused_at_start,
         gutter_measured: None,
         column_measured: None,
@@ -2141,6 +2143,12 @@ struct App {
     /// Whether the busy sign showed at the last frame, or at the last frame
     /// asked for it: a frame is asked once when the answer changes.
     busy_shown: bool,
+    /// When the page's scrollbar shows and how wide: the pointer over
+    /// the page and over the bar's strip, and the page's last scroll.
+    page_bar: scrollbar::Bar,
+    /// The page's scroll in the last frame drawn: a frame at another
+    /// scroll counts as a scroll for the bar.
+    page_scroll_seen: Option<DocY>,
     /// The page shows an open error's message, not the file's text.
     open_failed: bool,
     /// The room the line numbers were last measured to need, with what
@@ -8248,6 +8256,15 @@ impl App {
                 config::save(&self.config);
             }
             sidebar::SideClick::Thumb => self.drag = Some(Drag::SidebarThumb),
+            sidebar::SideClick::Show(place) => {
+                let dir = match place {
+                    sidebar::Place::Here => self.document_dir(),
+                    sidebar::Place::Home => config::home_dir(),
+                };
+                if let Some(dir) = dir {
+                    self.show_folder(&dir);
+                }
+            }
             sidebar::SideClick::None => {}
         }
         self.request_redraw();
@@ -8280,7 +8297,11 @@ impl App {
             sidebar::Tab::Files => side.move_selection(delta),
             sidebar::Tab::Outline => {
                 let list_h = side.list_h();
+                let before = self.outline.scroll;
                 self.outline.move_selection(delta, sidebar::ROW_H, list_h);
+                if self.outline.scroll != before {
+                    side.note_scroll();
+                }
             }
         }
         self.request_redraw();
@@ -10022,9 +10043,22 @@ impl App {
             Some(side) => side.clear_hover(),
             None => false,
         };
-        if side_changed {
+        // The page's bar shows while the pointer is over the page, and
+        // is wide while it is in the bar's strip.
+        let over_page =
+            !barred && !on_edge && self.sidebar.as_ref().is_none_or(|side| ux >= side.width());
+        let in_strip = self
+            .logical_width()
+            .is_some_and(|width| ux >= width - scrollbar::STRIP_WIDTH);
+        let page_changed = self.page_bar.point(over_page, in_strip);
+        if side_changed || page_changed {
             self.request_redraw();
         }
+        let side_tip = self
+            .sidebar
+            .as_ref()
+            .and_then(|side| side.pointed_place())
+            .map(|place| place.name().to_owned());
         let x = self.cursor.x as f32 - self.inset();
         let y = DocY::from(self.pointer_y()) + self.view.scroll_y;
         let on_toggle = self.search.is_some()
@@ -10048,6 +10082,7 @@ impl App {
                     .and_then(|l| l.abbr_at(&self.document, x, y).map(str::to_owned))
             })
             .flatten();
+        let tip = side_tip.or(tip);
         // The pill follows the cursor while it stays on the word.
         if tip.is_some() || self.tooltip.is_some() {
             self.tooltip = tip;
@@ -10839,6 +10874,9 @@ impl App {
             .as_deref()
             .filter(|_| bar_px > 0 && self.help_stash.is_none())
             .map(|path| statusbar::home_short(path, home_folder()));
+        // Whether the pinned row of the sidebar has the icon of the open
+        // document's folder.
+        let here = self.document_dir().is_some();
         let Some(gfx) = self.gfx.as_mut() else {
             return;
         };
@@ -10937,19 +10975,22 @@ impl App {
                 );
             }
         }
-        if let Some(thumb) = thumb {
-            let color = if matches!(self.drag, Some(Drag::Scrollbar(_))) {
-                self.theme.ui.scrollbar_hover
-            } else {
-                self.theme.ui.scrollbar
-            };
+        if self.page_scroll_seen != Some(self.view.scroll_y) {
+            if self.page_scroll_seen.is_some() {
+                self.page_bar.scrolled(Instant::now());
+            }
+            self.page_scroll_seen = Some(self.view.scroll_y);
+        }
+        let held = matches!(self.drag, Some(Drag::Scrollbar(_)));
+        if let Some(thumb) = thumb.filter(|_| self.page_bar.shown(held, Instant::now())) {
             scrollbar::draw(
                 &mut buffer[page_at..],
                 size.width,
                 view_px,
                 thumb,
-                color,
+                self.theme.ui.scrollbar_hover,
                 self.scale,
+                self.page_bar.wide(held),
             );
         }
         // The editing cue: a hairline in the selection role along the
@@ -11044,6 +11085,7 @@ impl App {
         // ownership machine is a read-mode concept.
         let owns_keys = self.key_pane == KeyPane::Sidebar && self.mode == edit::Mode::Read;
         if let Some(side) = self.sidebar.as_mut() {
+            side.set_here(here);
             // The outline describes the rendered page, so while the
             // source is on screen it holds the mark it had rather than
             // tracking a layout of a different model. It holds it too
@@ -11075,6 +11117,7 @@ impl App {
                     current,
                     owns_keys,
                     above_px as f32 / self.scale,
+                    Instant::now(),
                 );
                 kept.show(scene, &mut self.fonts, self.scale, &mut buffer, size.width);
             }
@@ -11344,6 +11387,23 @@ impl ApplicationHandler for App {
         }
         self.make_held_steps();
         let mut wake = Wake::default();
+        // A scrollbar shown for a scroll goes `scrollbar::STAYS` after
+        // it, in a frame of its own.
+        let now = Instant::now();
+        let held = matches!(self.drag, Some(Drag::Scrollbar(_)));
+        let mut bar_went = self.page_bar.end(held, now);
+        if let Some(at) = self.page_bar.hides_at() {
+            wake.by(at);
+        }
+        if let Some(side) = self.sidebar.as_mut() {
+            bar_went |= side.end_bar_time(now);
+            if let Some(at) = side.bar_hides_at() {
+                wake.by(at);
+            }
+        }
+        if bar_went {
+            self.request_redraw();
+        }
         if !self.pending_recolor.is_empty() {
             let due = self.last_recolor + RECOLOR_WAVE;
             if Instant::now() >= due {
@@ -11822,6 +11882,9 @@ impl ApplicationHandler for App {
                     if side.clear_hover() {
                         self.request_redraw();
                     }
+                }
+                if self.page_bar.point(false, false) {
+                    self.request_redraw();
                 }
                 if self.tooltip.take().is_some() {
                     self.request_redraw();

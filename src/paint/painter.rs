@@ -195,6 +195,11 @@ impl<'a> Painter<'a> {
         self.dirty
     }
 
+    /// The scale from logical units to the canvas's pixels.
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
+
     pub fn width(&self) -> f32 {
         self.pixmap.width() as f32 / self.scale
     }
@@ -240,6 +245,46 @@ impl<'a> Painter<'a> {
         self.mark(x, y, w, h);
         let mut paint = tiny_skia::Paint::default();
         paint.set_color_rgba8(color.r, color.g, color.b, color.a);
+        self.fill_shape(&path, &paint, reach);
+    }
+
+    /// Fills a rectangle with `color` going to clear from one edge to
+    /// the other: opaque at the top edge when `opaque_top`, else at the
+    /// bottom edge.
+    pub fn fade(&mut self, x: f32, y: f32, w: f32, h: f32, color: Rgba, opaque_top: bool) {
+        let s = self.scale;
+        let (x, y, w, h) = (x * s, y * s, w * s, h * s);
+        let Some(path) = round_rect(x, y, w, h, 0.0) else {
+            return;
+        };
+        let reach = self.reach(x, y, w, h);
+        if matches!(reach, Reach::None) {
+            return;
+        }
+        let solid = tiny_skia::Color::from_rgba8(color.r, color.g, color.b, color.a);
+        let clear = tiny_skia::Color::from_rgba8(color.r, color.g, color.b, 0);
+        let (top, bottom) = if opaque_top {
+            (solid, clear)
+        } else {
+            (clear, solid)
+        };
+        let Some(shader) = tiny_skia::LinearGradient::new(
+            tiny_skia::Point::from_xy(x, y),
+            tiny_skia::Point::from_xy(x, y + h),
+            vec![
+                tiny_skia::GradientStop::new(0.0, top),
+                tiny_skia::GradientStop::new(1.0, bottom),
+            ],
+            tiny_skia::SpreadMode::Pad,
+            tiny_skia::Transform::identity(),
+        ) else {
+            return;
+        };
+        self.mark(x, y, w, h);
+        let paint = tiny_skia::Paint {
+            shader,
+            ..tiny_skia::Paint::default()
+        };
         self.fill_shape(&path, &paint, reach);
     }
 

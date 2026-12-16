@@ -9,8 +9,9 @@
 //! opened directly. A folder the system refuses to list shows one
 //! notice row in place of its entries, so the tree never goes blank.
 
+use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf, Prefix};
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use tiny_skia::Pixmap;
@@ -20,8 +21,9 @@ use crate::layout::DocY;
 use crate::paint::painter::Painter;
 use crate::style::fonts::{FontStore, BODY_FAMILY};
 use crate::style::theme::{Rgba, Theme, Ui};
+use crate::ui::icons::{self, Mask};
 use crate::ui::outline::OutlineTree;
-use crate::ui::overlay::{accent_fill, dim, guide, hover_fill, soft};
+use crate::ui::overlay::{accent_fill, dim, guide, hover_pill, secondary, soft, with_alpha};
 use crate::ui::scrollbar;
 
 /// Panel width in pixels for a reader who has never dragged the edge.
@@ -44,24 +46,31 @@ const ICON_W: f32 = 18.0;
 /// Height of the caption row naming the two tabs. Chrome, like the row
 /// metrics: fixed against zoom.
 pub const CAPTION_H: f32 = 34.0;
-/// Dead zone either side of the caption row's middle.
-const CAPTION_GAP: f32 = 3.0;
-/// Inset of the row fills and the accent bar from the panel's left edge.
-const FILL_X: f32 = 5.0;
+/// Half the gap between the two tab cells, a dead zone for a click.
+const CAPTION_GAP: f32 = 6.0;
+/// Inset of a row's pill from both edges of the panel, and of the two
+/// tab cells from the panel's edges.
+const FILL_X: f32 = 6.0;
 /// Width of the accent bar marking the open file or the current heading.
 const BAR_W: f32 = 3.0;
-/// Height of a type mark; the folder and the pages share it.
+/// The side of a mark's square; each mark of a row is drawn in it.
 const MARK_H: f32 = 12.0;
+/// The share of its row's color a mark is drawn at on a row that the
+/// mouse, the keyboard and the open file leave alone.
+const MARK_IDLE: f32 = 0.65;
+/// The share of the text's color an outline heading below the top two
+/// levels of the tree is drawn at.
+const OUTLINE_DEEP: f32 = 0.8;
 /// The triangle's center within its column, a pixel left of the middle
 /// so the triangle and the mark after it breathe.
 const TRIANGLE_CX: f32 = INDENT / 2.0 - 1.0;
-/// The scrollbar thumb: its width and its distance from the panel's
-/// right edge, which keeps it clear of the resize grab zone.
-const THUMB_W: f32 = 6.0;
-const THUMB_INSET: f32 = 5.0;
 /// The rightmost band of the panel, where a press goes to the bar rather
 /// than to a row while the list scrolls; names stop short of it.
 const STRIP_W: f32 = 14.0;
+/// The height of the fade at an edge of the list that rows go on past.
+const FADE_H: f32 = 12.0;
+/// The room of each icon at the right end of the pinned row.
+const SLOT_W: f32 = 24.0;
 
 /// Where a row's parts sit for its depth: the triangle column, the mark
 /// column and the name. The outline has no marks, so its names start
@@ -94,6 +103,28 @@ pub fn guide_x(level: usize) -> f32 {
 pub enum Hover {
     Row(usize),
     Thumb,
+    /// An icon of the pinned row.
+    Icon(Place),
+}
+
+/// The folders the icons of the pinned row show, from the nearest to
+/// the farthest.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum Place {
+    /// The folder of the open document.
+    Here,
+    /// The user's home folder.
+    Home,
+}
+
+impl Place {
+    /// The tooltip of the icon.
+    pub fn name(self) -> &'static str {
+        match self {
+            Place::Here => "Folder of the open document",
+            Place::Home => "Home folder",
+        }
+    }
 }
 
 /// Which panel tab is active; persisted in config.
@@ -117,6 +148,8 @@ pub enum SideClick {
     Jump(usize),
     /// The press took the scrollbar thumb; the app drags it until release.
     Thumb,
+    /// An icon of the pinned row: the app shows that folder.
+    Show(Place),
 }
 
 /// The tab a click at panel coordinates lands on; None outside the
@@ -126,9 +159,9 @@ pub fn caption_hit(width: f32, x: f32, y: f32) -> Option<Tab> {
         return None;
     }
     let mid = width / 2.0;
-    if x >= PAD && x < mid - CAPTION_GAP {
+    if x >= FILL_X && x < mid - CAPTION_GAP {
         Some(Tab::Files)
-    } else if x >= mid + CAPTION_GAP && x < width - PAD {
+    } else if x >= mid + CAPTION_GAP && x < width - FILL_X {
         Some(Tab::Outline)
     } else {
         None
@@ -221,6 +254,75 @@ fn icon_for(path: &Path) -> Icon {
     }
 }
 
+/// The shapes the sidebar draws, each an SVG file drawn in a square of
+/// `MARK_H` with one stroke.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Glyph {
+    Folder,
+    FolderLinked,
+    Document,
+    Code,
+    Config,
+    Text,
+    Unknown,
+    /// The chevron of `..`.
+    Up,
+    /// The folder of the open document, on the pinned row.
+    Here,
+    /// The home folder, on the pinned row.
+    Home,
+}
+
+impl Glyph {
+    fn svg(self) -> &'static str {
+        match self {
+            Glyph::Folder => include_str!("../../assets/icons/side-folder.svg"),
+            Glyph::FolderLinked => include_str!("../../assets/icons/side-folder-linked.svg"),
+            Glyph::Document => include_str!("../../assets/icons/side-document.svg"),
+            Glyph::Code => include_str!("../../assets/icons/side-code.svg"),
+            Glyph::Config => include_str!("../../assets/icons/side-config.svg"),
+            Glyph::Text => include_str!("../../assets/icons/side-text.svg"),
+            Glyph::Unknown => include_str!("../../assets/icons/side-unknown.svg"),
+            Glyph::Up => include_str!("../../assets/icons/side-up.svg"),
+            Glyph::Here => include_str!("../../assets/icons/side-here.svg"),
+            Glyph::Home => include_str!("../../assets/icons/side-home.svg"),
+        }
+    }
+
+    fn of(icon: Icon) -> Glyph {
+        match icon {
+            Icon::Document => Glyph::Document,
+            Icon::Code => Glyph::Code,
+            Icon::Config => Glyph::Config,
+            Icon::Text => Glyph::Text,
+            Icon::Unknown => Glyph::Unknown,
+        }
+    }
+
+    fn of_place(place: Place) -> Glyph {
+        match place {
+            Place::Here => Glyph::Here,
+            Place::Home => Glyph::Home,
+        }
+    }
+}
+
+/// The masks of the glyphs drawn so far, by glyph and by side in
+/// pixels. A mask is rendered at the first paint at a scale.
+#[derive(Default)]
+struct Marks {
+    masks: HashMap<(Glyph, u32), Option<Mask>>,
+}
+
+impl Marks {
+    fn mask(&mut self, glyph: Glyph, side: u32) -> Option<&Mask> {
+        self.masks
+            .entry((glyph, side))
+            .or_insert_with(|| icons::render_svg(glyph.svg(), side))
+            .as_ref()
+    }
+}
+
 /// The one row a folder shows when the system refuses to list it.
 pub const UNREADABLE: &str = "This folder cannot be read";
 
@@ -272,9 +374,18 @@ pub struct Sidebar {
     /// accent's folder while no file is open.
     acted_dir: Option<PathBuf>,
     scroll: f32,
-    list_h: f32,
-    /// The row or the thumb under the mouse, from the last cursor move.
+    /// The panel's height in the last scene: the window's, less the
+    /// status bar's when it shows.
+    panel_h: f32,
+    /// The row, the thumb or the icon under the mouse, from the last
+    /// cursor move.
     hover: Option<Hover>,
+    /// When the scrollbar shows and how wide: the mouse over the list
+    /// and over the bar's strip, and the list's last scroll.
+    bar: scrollbar::Bar,
+    /// Whether the open document has a folder to show: the pinned row
+    /// has its icon then.
+    here: bool,
     /// The cursor's offset from the thumb's top while the thumb is held.
     thumb_grab: Option<f32>,
     /// The modified time of every folder the tree shows, the root and
@@ -307,16 +418,31 @@ pub struct Scene {
     width: f32,
     height: f32,
     tab: Tab,
-    /// Whether the panel owns Up, Down and Enter: the active caption
-    /// dims while it does not.
-    owns_keys: bool,
     bg: Rgba,
     fg: Rgba,
     accent: Rgba,
     edge: Rgba,
-    /// The thumb's top from the list's top, its height and its color.
-    thumb: Option<(f32, f32, Rgba)>,
+    /// The thumb's top from the list's top, its height, and whether it
+    /// is wide, while the scrollbar shows.
+    thumb: Option<(f32, f32, bool)>,
+    bar: Rgba,
+    /// The row pinned over the files tab's list.
+    pinned: Option<Pinned>,
+    /// Whether rows go on past the list's top and past its bottom.
+    fades: (bool, bool),
     list: List,
+}
+
+/// The row of the files tab under the tabs, out of the list's scroll.
+#[derive(Debug, PartialEq)]
+struct Pinned {
+    /// `..` with its ground and its color, when there is a level up.
+    up: Option<(Ground, Rgba)>,
+    /// The icon of the open document's folder, when a file is open:
+    /// whether the mouse is on it.
+    here: Option<bool>,
+    /// Whether the mouse is on the home icon.
+    home: bool,
 }
 
 /// The list under the captions.
@@ -372,8 +498,6 @@ enum Mark {
     /// where a mark would, so it reads as a notice about the folder
     /// rather than as one of its rows.
     Notice,
-    /// The parent row's chevron.
-    Up,
     Folder {
         open: bool,
         linked: bool,
@@ -394,6 +518,7 @@ pub struct Kept {
     painted: Option<(f32, f32, f32, f32)>,
     /// The scene the canvas holds, and the scale it was painted at.
     held: Option<(Scene, f32)>,
+    marks: Marks,
 }
 
 impl Kept {
@@ -404,6 +529,7 @@ impl Kept {
             canvas,
             painted: None,
             held: None,
+            marks: Marks::default(),
         })
     }
 
@@ -432,7 +558,7 @@ impl Kept {
             Painter::holding(&mut self.canvas, fonts, self.painted, scale)
         } else {
             let mut painter = Painter::new(&mut self.canvas, fonts, self.painted.take(), scale);
-            paint(&mut painter, &scene);
+            paint(&mut painter, &scene, &mut self.marks);
             self.held = Some((scene, scale));
             painter
         };
@@ -663,8 +789,10 @@ impl Sidebar {
             current: None,
             acted_dir: None,
             scroll: 0.0,
-            list_h: 0.0,
+            panel_h: 0.0,
             hover: None,
+            bar: scrollbar::Bar::default(),
+            here: false,
             thumb_grab: None,
             stamps: Vec::new(),
             show_hidden: false,
@@ -683,6 +811,8 @@ impl Sidebar {
         let mut side = Sidebar::new(root);
         side.width = self.width;
         side.tab = self.tab;
+        side.panel_h = self.panel_h;
+        side.here = self.here;
         side.set_show_hidden(self.show_hidden);
         side
     }
@@ -836,8 +966,71 @@ impl Sidebar {
     }
 
     /// Visible list height below the caption row, from the last draw.
+    /// The list's top in the panel, under the tabs and the files tab's
+    /// pinned row.
+    fn list_top(&self) -> f32 {
+        PAD + CAPTION_H + pinned_h(self.tab)
+    }
+
+    /// The height of the active tab's list: the panel, less the tabs,
+    /// the pinned row and the pads.
     pub fn list_h(&self) -> f32 {
-        self.list_h
+        (self.panel_h - PAD - self.list_top()).max(0.0)
+    }
+
+    /// The entries the pinned row holds: `..`, when there is a level up.
+    fn pinned_entries(&self) -> usize {
+        usize::from(self.entries.first().is_some_and(|e| e.name == ".."))
+    }
+
+    /// The row of a list of `rows` rows scrolled by `scroll` at the
+    /// panel's height `y`, counted from the list's first row. None off
+    /// the list and under its last row.
+    fn row_at(&self, y: f32, scroll: f32, rows: usize) -> Option<usize> {
+        let top = self.list_top();
+        if y < top || y >= top + self.list_h() {
+            return None;
+        }
+        let row = ((y - top + scroll) / ROW_H).floor();
+        (row >= 0.0 && (row as usize) < rows).then_some(row as usize)
+    }
+
+    /// The entry of the files tab's list at the panel's height `y`.
+    fn entry_at(&self, y: f32) -> Option<usize> {
+        let first = self.pinned_entries();
+        self.row_at(y, self.scroll, self.entries.len() - first)
+            .map(|row| first + row)
+    }
+
+    /// What the pinned row holds at `x`: an icon, `..`, or nothing.
+    fn pinned_at(&self, x: f32) -> Option<Hover> {
+        for place in [Place::Here, Place::Home] {
+            let x0 = slot_x(self.width, place);
+            if x >= x0 && x < x0 + SLOT_W && self.shows_place(place) {
+                return Some(Hover::Icon(place));
+            }
+        }
+        (self.pinned_entries() == 1 && x >= 0.0 && x < self.width).then_some(Hover::Row(0))
+    }
+
+    /// Whether the pinned row shows the icon of `place`: the open
+    /// document's folder only while it has one.
+    fn shows_place(&self, place: Place) -> bool {
+        place == Place::Home || self.here
+    }
+
+    /// The folder whose icon the mouse is on, for its tooltip.
+    pub fn pointed_place(&self) -> Option<Place> {
+        match self.hover {
+            Some(Hover::Icon(place)) => Some(place),
+            _ => None,
+        }
+    }
+
+    /// Says whether the open document has a folder to show, for the
+    /// first icon of the pinned row.
+    pub fn set_here(&mut self, here: bool) {
+        self.here = here;
     }
 
     /// Rebuilds the tree one level up, keeping the folder just left
@@ -985,7 +1178,11 @@ impl Sidebar {
         }
         let max = self.entries.len() as i64 - 1;
         self.selected = (self.selected as i64 + delta as i64).clamp(0, max) as usize;
+        let before = self.scroll;
         self.scroll_to_selection();
+        if self.scroll != before {
+            self.note_scroll();
+        }
     }
 
     /// Activates the selected row.
@@ -1007,15 +1204,7 @@ impl Sidebar {
         if self.tab != Tab::Files || x < 0.0 || x >= self.width - STRIP_W {
             return None;
         }
-        let top = PAD + CAPTION_H;
-        if y < top || y >= top + self.list_h {
-            return None;
-        }
-        let index = ((y - top + self.scroll) / ROW_H).floor();
-        if index < 0.0 {
-            return None;
-        }
-        self.file_of(index as usize)
+        self.entry_at(y).and_then(|index| self.file_of(index))
     }
 
     /// The file of the selected row, if the selection is on one.
@@ -1042,13 +1231,18 @@ impl Sidebar {
     }
 
     fn max_scroll(&self) -> f32 {
-        (self.entries.len() as f32 * ROW_H - self.list_h).max(0.0)
+        let rows = self.entries.len() - self.pinned_entries();
+        (rows as f32 * ROW_H - self.list_h()).max(0.0)
     }
 
-    /// Keeps the selected row inside the viewport.
+    /// Keeps the selected row inside the viewport. The pinned row is
+    /// always in view.
     fn scroll_to_selection(&mut self) {
-        let top = self.selected as f32 * ROW_H;
-        let list_h = self.list_h.max(ROW_H);
+        let Some(row) = self.selected.checked_sub(self.pinned_entries()) else {
+            return;
+        };
+        let top = row as f32 * ROW_H;
+        let list_h = self.list_h().max(ROW_H);
         if top < self.scroll {
             self.scroll = top;
         } else if top + ROW_H > self.scroll + list_h {
@@ -1056,51 +1250,67 @@ impl Sidebar {
         }
     }
 
-    /// The active list's scroll and its full height.
-    fn list_extent(&self, outline: &OutlineTree) -> (f32, f32) {
+    /// The active list's scroll and its number of rows, out of the
+    /// pinned row.
+    fn list_extent(&self, outline: &OutlineTree) -> (f32, usize) {
         match self.tab {
-            Tab::Files => (self.scroll, self.entries.len() as f32 * ROW_H),
-            Tab::Outline => (outline.scroll, outline.rows().len() as f32 * ROW_H),
+            Tab::Files => (self.scroll, self.entries.len() - self.pinned_entries()),
+            Tab::Outline => (outline.scroll, outline.rows().len()),
         }
     }
 
     /// The thumb of the active list as `(y, height)` from the list's
     /// top, or None when the list fits its viewport.
     pub fn thumb(&self, outline: &OutlineTree) -> Option<(f32, f32)> {
-        let (scroll, content_h) = self.list_extent(outline);
+        let (scroll, rows) = self.list_extent(outline);
+        let list_h = self.list_h();
         scrollbar::thumb(
-            DocY::from(content_h),
-            self.list_h,
+            DocY::from(rows as f32 * ROW_H),
+            list_h,
             DocY::from(scroll),
-            self.list_h,
+            list_h,
             1.0,
         )
     }
 
     /// Records what the mouse rests on at panel coordinates: a row of
-    /// the active tab, or the thumb. Reports whether it changed, so the
-    /// caller redraws only then.
+    /// the active tab, an icon of the pinned row, or the thumb, and
+    /// whether it is over the list and over the bar's strip. Reports
+    /// whether any of it changed, so the caller redraws only then.
     pub fn hover_at(&mut self, x: f32, y: f32, outline: &OutlineTree) -> bool {
-        let top = PAD + CAPTION_H;
-        let in_list = x >= 0.0 && x < self.width && y >= top && y < top + self.list_h;
-        let hover = if !in_list {
+        let top = self.list_top();
+        let in_panel = x >= 0.0 && x < self.width;
+        let in_list = in_panel && y >= top && y < top + self.list_h();
+        let in_pinned = in_panel && y >= PAD + CAPTION_H && y < top;
+        let thumb = self.thumb(outline);
+        let in_strip = in_list && thumb.is_some() && x >= self.width - STRIP_W;
+        let hover = if in_pinned {
+            self.pinned_at(x)
+        } else if !in_list {
             None
-        } else if let Some((ty, th)) = self.thumb(outline).filter(|_| x >= self.width - STRIP_W) {
+        } else if let Some((ty, th)) = thumb.filter(|_| in_strip) {
             (y >= top + ty && y < top + ty + th).then_some(Hover::Thumb)
         } else {
-            let (scroll, content_h) = self.list_extent(outline);
-            let index = ((y - top + scroll) / ROW_H).floor();
-            (index >= 0.0 && index * ROW_H < content_h).then_some(Hover::Row(index as usize))
+            let (scroll, rows) = self.list_extent(outline);
+            let first = match self.tab {
+                Tab::Files => self.pinned_entries(),
+                Tab::Outline => 0,
+            };
+            self.row_at(y, scroll, rows)
+                .map(|row| Hover::Row(first + row))
         };
         let changed = hover != self.hover;
         self.hover = hover;
-        changed
+        let moved = self.bar.point(in_list, in_strip);
+        changed || moved
     }
 
     /// Forgets the hover, for a cursor that left the panel or the
     /// window. Reports whether there was one.
     pub fn clear_hover(&mut self) -> bool {
-        self.hover.take().is_some()
+        let had = self.hover.take().is_some();
+        let moved = self.bar.point(false, false);
+        had || moved
     }
 
     /// Moves the active list so the held thumb follows the cursor at `y`.
@@ -1108,20 +1318,40 @@ impl Sidebar {
         let (Some(grab), Some((_, th))) = (self.thumb_grab, self.thumb(outline)) else {
             return;
         };
-        let (_, content_h) = self.list_extent(outline);
+        let (_, rows) = self.list_extent(outline);
+        let list_h = self.list_h();
         // A list's scroll is a screen value and stays f32. A long list
         // can pass 2^24 px, which length_f32 refuses.
         let scroll = scrollbar::scroll_for_thumb(
-            y - (PAD + CAPTION_H) - grab,
+            y - self.list_top() - grab,
             th,
-            self.list_h,
-            DocY::from(content_h),
-            self.list_h,
+            list_h,
+            DocY::from(rows as f32 * ROW_H),
+            list_h,
         ) as f32;
         match self.tab {
             Tab::Files => self.scroll = scroll,
             Tab::Outline => outline.scroll = scroll,
         }
+        self.note_scroll();
+    }
+
+    /// Notes that the active list scrolled now: the scrollbar shows for
+    /// `scrollbar::STAYS` from here.
+    pub fn note_scroll(&mut self) {
+        self.bar.scrolled(Instant::now());
+    }
+
+    /// When the scrollbar shown for a scroll is due to hide, while one
+    /// is: the loop wakes then.
+    pub fn bar_hides_at(&self) -> Option<Instant> {
+        self.bar.hides_at()
+    }
+
+    /// Ends the time of a scroll that is over at `now`. Answers whether
+    /// the scrollbar then goes: the panel needs a frame.
+    pub fn end_bar_time(&mut self, now: Instant) -> bool {
+        self.bar.end(self.thumb_grab.is_some(), now)
     }
 
     /// The mouse button went up: the thumb, if held, is let go.
@@ -1129,9 +1359,10 @@ impl Sidebar {
         self.thumb_grab = None;
     }
 
-    /// A click inside the panel: the caption row switches tabs, a press
-    /// on the bar takes the thumb, a file row opens or expands, an
-    /// outline row folds or jumps.
+    /// A click inside the panel: the caption row switches tabs, an icon
+    /// of the pinned row shows its folder, a press on the bar takes the
+    /// thumb, a file row opens or expands, an outline row folds or
+    /// jumps.
     pub fn click(&mut self, x: f32, y: f32, outline: &mut OutlineTree) -> SideClick {
         if let Some(tab) = caption_hit(self.width, x, y) {
             if tab != self.tab {
@@ -1140,8 +1371,19 @@ impl Sidebar {
             }
             return SideClick::None;
         }
-        let top = PAD + CAPTION_H;
-        if x >= self.width - STRIP_W && y >= top && y < top + self.list_h {
+        let top = self.list_top();
+        if y >= PAD + CAPTION_H && y < top {
+            match self.pinned_at(x) {
+                Some(Hover::Icon(place)) => return SideClick::Show(place),
+                // `..` climbs, and names no file to open.
+                Some(Hover::Row(index)) => {
+                    self.activate(index);
+                }
+                _ => {}
+            }
+            return SideClick::None;
+        }
+        if x >= self.width - STRIP_W && y >= top && y < top + self.list_h() {
             if let Some((ty, th)) = self.thumb(outline) {
                 // On the thumb the grab keeps the cursor's offset; on the
                 // track the thumb jumps to center on the cursor.
@@ -1158,27 +1400,16 @@ impl Sidebar {
         }
         // The pads above and under the list show no row: the list's
         // clip ends there, and a row it hides takes no click.
-        if y < top || y >= top + self.list_h {
-            return SideClick::None;
-        }
         match self.tab {
-            Tab::Files => {
-                let index = ((y - PAD - CAPTION_H + self.scroll) / ROW_H).floor();
-                if index < 0.0 || index as usize >= self.entries.len() {
-                    return SideClick::None;
-                }
-                match self.activate(index as usize) {
-                    Some(path) => SideClick::Open(path),
-                    None => SideClick::None,
-                }
-            }
+            Tab::Files => match self.entry_at(y).and_then(|index| self.activate(index)) {
+                Some(path) => SideClick::Open(path),
+                None => SideClick::None,
+            },
             Tab::Outline => {
                 let rows = outline.rows();
-                let index = ((y - PAD - CAPTION_H + outline.scroll) / ROW_H).floor();
-                if index < 0.0 || index as usize >= rows.len() {
+                let Some(index) = self.row_at(y, outline.scroll, rows.len()) else {
                     return SideClick::None;
-                }
-                let index = index as usize;
+                };
                 let row = rows[index];
                 outline.selected = index;
                 let chevron_end = row_layout(row.depth as usize, false).text_x;
@@ -1192,27 +1423,32 @@ impl Sidebar {
     }
 
     pub fn wheel(&mut self, lines: f32, outline: &mut OutlineTree) {
+        let (before, _) = self.list_extent(outline);
         match self.tab {
             Tab::Files => {
                 self.scroll = (self.scroll + lines * ROW_H).clamp(0.0, self.max_scroll());
             }
             Tab::Outline => {
-                let max = (outline.rows().len() as f32 * ROW_H - self.list_h).max(0.0);
+                let max = (outline.rows().len() as f32 * ROW_H - self.list_h()).max(0.0);
                 outline.scroll = (outline.scroll + lines * ROW_H).clamp(0.0, max);
             }
         }
+        if self.list_extent(outline).0 != before {
+            self.note_scroll();
+        }
     }
 
-    /// What the panel shows in this frame: the captions, then the
-    /// active tab's list. `current` is the outline entry carrying the
-    /// reading-position mark. `owns_keys` is key ownership: while the
-    /// panel does not own Up, Down, and Enter, the active caption dims
-    /// and the keyboard's row shows no fill. `height` is the panel's:
-    /// the window's, less the status bar's when it shows.
+    /// What the panel shows in this frame: the captions, the files
+    /// tab's pinned row, then the active tab's list. `current` is the
+    /// outline entry carrying the reading-position mark. `owns_keys` is
+    /// key ownership: while the panel does not own Up, Down, and Enter,
+    /// the keyboard's row shows no pill.
+    /// `height` is the panel's: the window's, less the status bar's
+    /// when it shows. `now` says whether a scroll still shows the bar.
     ///
-    /// It also sets what each frame sets: the list's height, the active
-    /// list's scroll held in its range, and the outline's selection
-    /// held in its rows.
+    /// It also sets what each frame sets: the panel's height, the
+    /// active list's scroll held in its range, and the outline's
+    /// selection held in its rows.
     pub fn scene(
         &mut self,
         theme: &Theme,
@@ -1220,36 +1456,54 @@ impl Sidebar {
         current: Option<usize>,
         owns_keys: bool,
         height: f32,
+        now: Instant,
     ) -> Scene {
         let ui = &theme.ui;
-        self.list_h = height - 2.0 * PAD - CAPTION_H;
+        self.panel_h = height;
         let list = match self.tab {
             Tab::Files => List::Rows(self.file_lines(ui, owns_keys, height)),
             Tab::Outline => self.outline_lines(ui, outline, current, owns_keys, height),
         };
-        // The thumb is in the hover color while the mouse rests on it or
-        // holds it. It is read after the list, which holds the scroll
-        // in its range.
-        let held = self.thumb_grab.is_some() || self.hover == Some(Hover::Thumb);
-        let color = if held {
-            ui.scrollbar_hover
-        } else {
-            ui.scrollbar
-        };
+        // Read after the list, which holds the scroll in its range.
+        let (scroll, rows) = self.list_extent(outline);
+        let max = (rows as f32 * ROW_H - self.list_h()).max(0.0);
+        let held = self.thumb_grab.is_some();
+        let shown = self.bar.shown(held, now);
+        let wide = self.bar.wide(held);
         let thumb = self
             .thumb(outline)
-            .map(|(top, length)| (top, length, color));
+            .filter(|_| shown)
+            .map(|(top, length)| (top, length, wide));
+        let pinned = (self.tab == Tab::Files).then(|| self.pinned(ui, owns_keys));
         Scene {
             width: self.width,
             height,
             tab: self.tab,
-            owns_keys,
             bg: ui.sidebar_bg,
             fg: ui.sidebar_fg,
             accent: ui.sidebar_dir,
             edge: theme.blocks.table_border,
             thumb,
+            bar: ui.scrollbar_hover,
+            pinned,
+            fades: (scroll > 0.0, scroll < max),
             list,
+        }
+    }
+
+    /// The files tab's pinned row: `..` when there is a level up, then
+    /// the two icons.
+    fn pinned(&self, ui: &Ui, owns_keys: bool) -> Pinned {
+        let up = (self.pinned_entries() == 1).then(|| {
+            let attended = self.hover == Some(Hover::Row(0)) || (owns_keys && self.selected == 0);
+            (Ground::of(false, attended), ui.sidebar_fg)
+        });
+        Pinned {
+            up,
+            here: self
+                .shows_place(Place::Here)
+                .then_some(self.hover == Some(Hover::Icon(Place::Here))),
+            home: self.hover == Some(Hover::Icon(Place::Home)),
         }
     }
 
@@ -1268,10 +1522,10 @@ impl Sidebar {
         if rows.is_empty() {
             return List::NoHeadings;
         }
-        let max = (rows.len() as f32 * ROW_H - self.list_h).max(0.0);
+        let max = (rows.len() as f32 * ROW_H - self.list_h()).max(0.0);
         outline.scroll = outline.scroll.clamp(0.0, max);
         outline.selected = outline.selected.min(rows.len() - 1);
-        let top = PAD + CAPTION_H;
+        let top = self.list_top();
         let first = (outline.scroll / ROW_H).floor() as usize;
         let offset = -(outline.scroll - first as f32 * ROW_H);
         let mut lines = Vec::new();
@@ -1291,7 +1545,7 @@ impl Sidebar {
                 top: ry,
                 depth: row.depth as usize,
                 ground: Ground::of(is_current, attended),
-                color: outline_color(ui, row.depth as usize, row.dead, is_current),
+                color: outline_color(ui, row.depth as usize, row.dead, is_current, attended),
                 mark: Mark::Heading(row.has_children.then_some(!row.collapsed)),
                 text: outline.entries()[row.entry].text.clone(),
             });
@@ -1299,18 +1553,19 @@ impl Sidebar {
         List::Rows(lines)
     }
 
-    /// The rows of the files tab in view.
+    /// The rows of the files tab's list in view, under the pinned row.
     fn file_lines(&mut self, ui: &Ui, owns_keys: bool, h: f32) -> Vec<Line> {
         let (fg, accent) = (ui.sidebar_fg, ui.sidebar_dir);
         self.scroll = self.scroll.clamp(0.0, self.max_scroll());
         let accent_dir = self.accent_dir();
-        let first = (self.scroll / ROW_H).floor() as usize;
-        let offset = -(self.scroll - first as f32 * ROW_H);
+        let top = self.list_top();
+        let first = self.pinned_entries() + (self.scroll / ROW_H).floor() as usize;
+        let offset = -(self.scroll - (self.scroll / ROW_H).floor() * ROW_H);
         let mut lines = Vec::new();
         let mut slot = 0usize;
         loop {
             let index = first + slot;
-            let ry = PAD + CAPTION_H + offset + slot as f32 * ROW_H;
+            let ry = top + offset + slot as f32 * ROW_H;
             if index >= self.entries.len() || ry > h - PAD {
                 break;
             }
@@ -1321,18 +1576,15 @@ impl Sidebar {
             // but no hover fill: there is nothing to click.
             let attended = (!entry.notice && self.hover == Some(Hover::Row(index)))
                 || (owns_keys && index == self.selected);
-            let parent = index == 0 && entry.name == "..";
             // The accent's folder reads in the accent color, its name
             // and its mark, with no fill: the fill is the open file's.
-            let accent_folder = entry.is_dir && !parent && accent_dir == Some(entry.path.as_path());
+            let accent_folder = entry.is_dir && accent_dir == Some(entry.path.as_path());
             let mut color = if current || accent_folder { accent } else { fg };
             if entry.hidden || entry.notice {
                 color = dim(color);
             }
             let mark = if entry.notice {
                 Mark::Notice
-            } else if parent {
-                Mark::Up
             } else if entry.is_dir {
                 Mark::Folder {
                     open: entry.expanded,
@@ -1354,20 +1606,41 @@ impl Sidebar {
     }
 }
 
-/// Paints `scene` whole. It is given nothing else: what the panel shows
-/// is what the scene holds.
-fn paint(painter: &mut Painter, scene: &Scene) {
+/// The height of the rows pinned between the tabs and the list: the
+/// files tab's row of `..` and of the two icons.
+fn pinned_h(tab: Tab) -> f32 {
+    match tab {
+        Tab::Files => ROW_H,
+        Tab::Outline => 0.0,
+    }
+}
+
+/// The left of the room of `place`'s icon at the right end of the
+/// pinned row, from the nearest folder to the farthest.
+fn slot_x(width: f32, place: Place) -> f32 {
+    let end = width - FILL_X;
+    match place {
+        Place::Here => end - 2.0 * SLOT_W,
+        Place::Home => end - SLOT_W,
+    }
+}
+
+/// Paints `scene` whole, its marks drawn from `marks`. It is given
+/// nothing else: what the panel shows is what the scene holds.
+fn paint(painter: &mut Painter, scene: &Scene, marks: &mut Marks) {
     let (width, h) = (scene.width, scene.height);
     painter.fill(0.0, 0.0, width, h, 0.0, scene.bg);
     // The rows draw under a clip to the list viewport, between the
-    // caption row and the bottom pad, so a cut row ends there.
-    let list_h = h - 2.0 * PAD - CAPTION_H;
-    painter.clip(Some((0.0, PAD + CAPTION_H, width, list_h)));
+    // pinned row or the tabs and the bottom pad, so a cut row ends
+    // there.
+    let top = PAD + CAPTION_H + pinned_h(scene.tab);
+    let list_h = h - PAD - top;
+    painter.clip(Some((0.0, top, width, list_h)));
     match &scene.list {
         List::NoHeadings => {
             painter.text(
                 PAD,
-                CAPTION_H + PAD + 5.0,
+                top + 5.0,
                 "No headings",
                 BODY_FAMILY,
                 TEXT_SIZE,
@@ -1377,94 +1650,137 @@ fn paint(painter: &mut Painter, scene: &Scene) {
         }
         List::Rows(lines) => {
             for line in lines {
-                paint_line(painter, scene, line);
+                paint_line(painter, scene, line, marks);
             }
         }
     }
+    let (above, below) = scene.fades;
+    if above {
+        painter.fade(0.0, top, width, FADE_H, scene.bg, true);
+    }
+    if below {
+        painter.fade(0.0, top + list_h - FADE_H, width, FADE_H, scene.bg, false);
+    }
     painter.clip(None);
-    if let Some((top, length, color)) = scene.thumb {
+    if let Some(pinned) = &scene.pinned {
+        paint_pinned(painter, scene, pinned, marks);
+    }
+    if let Some((thumb_top, length, wide)) = scene.thumb {
+        let w = if wide {
+            scrollbar::WIDE
+        } else {
+            scrollbar::THIN
+        };
+        // The divider takes the panel's last pixel column.
         painter.fill(
-            width - THUMB_INSET - THUMB_W,
-            PAD + CAPTION_H + top,
-            THUMB_W,
+            width - 1.0 - scrollbar::INSET - w,
+            top + thumb_top,
+            w,
             length,
-            THUMB_W / 2.0,
-            color,
+            w / 2.0,
+            scene.bar,
         );
     }
     paint_captions(painter, scene);
     painter.line(width - 0.5, 0.0, width - 0.5, h, 1.0, scene.edge);
 }
 
-/// The two tab captions: a small icon beside a text label over a
-/// hairline across the panel, the active one in full color with an
-/// accent underline on the hairline, the other dimmed the way dot
-/// entries are. The active caption dims too while the panel does
-/// not own the keys. Captions truncate; icons never do.
+/// The two tabs: two cells of one width, the label centered, the active
+/// one in full color with an accent underline across its cell, the
+/// other at 60%. Labels truncate.
 fn paint_captions(painter: &mut Painter, scene: &Scene) {
     let width = scene.width;
     let mid = width / 2.0;
-    painter.fill(0.0, CAPTION_H - 1.0, width, 1.0, 0.0, guide(scene.fg));
-    let zones = [
-        (Tab::Files, PAD, mid - CAPTION_GAP),
-        (Tab::Outline, mid + CAPTION_GAP, width - PAD),
+    let cells = [
+        (Tab::Files, FILL_X, mid - CAPTION_GAP),
+        (Tab::Outline, mid + CAPTION_GAP, width - FILL_X),
     ];
-    for (tab, x0, x1) in zones {
+    for (tab, x0, x1) in cells {
         let active = tab == scene.tab;
-        let color = if active && scene.owns_keys {
+        let color = if active {
             scene.fg
         } else {
-            dim(scene.fg)
+            secondary(scene.fg)
         };
-        let iy = (CAPTION_H - 12.0) / 2.0;
-        match tab {
-            Tab::Files => draw_folder(painter, x0, iy, color, false),
-            Tab::Outline => {
-                // Indented lines, an outline in miniature.
-                painter.fill(x0, iy + 1.5, 10.0, 1.6, 0.8, color);
-                painter.fill(x0 + 3.0, iy + 5.2, 7.0, 1.6, 0.8, color);
-                painter.fill(x0, iy + 8.9, 10.0, 1.6, 0.8, color);
-            }
-        }
         let label = match tab {
             Tab::Files => "Files",
             Tab::Outline => "Outline",
         };
-        let weight = if active { 700 } else { 400 };
-        let tx = x0 + ICON_W;
-        let text = truncated(painter, label, x1 - tx, weight);
-        painter.text(tx, 7.0, &text, BODY_FAMILY, TEXT_SIZE, weight, color);
+        let text = truncated(painter, label, x1 - x0, 400);
+        let text_w = painter.measure(&text, BODY_FAMILY, TEXT_SIZE, 400);
+        let tx = (x0 + ((x1 - x0 - text_w) / 2.0).max(0.0)).floor();
+        painter.text(tx, 7.0, &text, BODY_FAMILY, TEXT_SIZE, 400, color);
         if active {
             painter.fill(x0, CAPTION_H - 2.0, x1 - x0, 2.0, 1.0, scene.accent);
         }
     }
 }
 
+/// The files tab's pinned row: `..` at its left when there is a level
+/// up, and the icons of the open document's folder and of the home
+/// folder at its right end.
+fn paint_pinned(painter: &mut Painter, scene: &Scene, pinned: &Pinned, marks: &mut Marks) {
+    let ry = PAD + CAPTION_H;
+    if let Some((ground, color)) = pinned.up {
+        draw_row_ground(painter, scene, ry, ground);
+        let layout = row_layout(0, true);
+        draw_mark(
+            painter,
+            marks,
+            Glyph::Up,
+            layout.mark_x,
+            ry,
+            mark_color(color, ground),
+        );
+        painter.text(
+            layout.text_x,
+            ry + 5.0,
+            "..",
+            BODY_FAMILY,
+            TEXT_SIZE,
+            400,
+            color,
+        );
+    }
+    let icons = [(Place::Here, pinned.here), (Place::Home, Some(pinned.home))];
+    for (place, pointed) in icons {
+        let Some(pointed) = pointed else {
+            continue;
+        };
+        let color = if pointed {
+            scene.fg
+        } else {
+            with_alpha(scene.fg, MARK_IDLE)
+        };
+        let x = slot_x(scene.width, place) + (SLOT_W - MARK_H) / 2.0;
+        draw_mark(painter, marks, Glyph::of_place(place), x, ry, color);
+    }
+}
+
 /// One row: its ground, the guides of the levels above it, its mark and
 /// its text, cut to the panel's width.
-fn paint_line(painter: &mut Painter, scene: &Scene, line: &Line) {
+fn paint_line(painter: &mut Painter, scene: &Scene, line: &Line, marks: &mut Marks) {
     let (width, ry, color) = (scene.width, line.top, line.color);
-    draw_row_ground(painter, width, ry, line.ground, scene.fg, scene.accent);
+    draw_row_ground(painter, scene, ry, line.ground);
     for level in 0..line.depth {
         draw_guide(painter, level, ry, scene.fg);
     }
     let layout = row_layout(line.depth, !matches!(line.mark, Mark::Heading(_)));
     let triangle = (layout.triangle_x + TRIANGLE_CX, ry + ROW_H / 2.0);
-    let iy = ry + (ROW_H - MARK_H) / 2.0;
+    let mark = mark_color(color, line.ground);
     let mut text_x = layout.text_x;
     match line.mark {
         Mark::Notice => text_x = layout.mark_x,
-        Mark::Up => {
-            // Up chevron in the mark column for the parent row.
-            let (cx, cy) = (layout.mark_x + 5.0, ry + ROW_H / 2.0);
-            painter.line(cx - 4.5, cy + 2.0, cx, cy - 2.5, 1.6, color);
-            painter.line(cx, cy - 2.5, cx + 4.5, cy + 2.0, 1.6, color);
-        }
         Mark::Folder { open, linked } => {
             draw_triangle(painter, triangle.0, triangle.1, open, soft(color));
-            draw_folder(painter, layout.mark_x, iy, color, linked);
+            let glyph = if linked {
+                Glyph::FolderLinked
+            } else {
+                Glyph::Folder
+            };
+            draw_mark(painter, marks, glyph, layout.mark_x, ry, mark);
         }
-        Mark::File(icon) => draw_icon(painter, icon, layout.mark_x, iy, color),
+        Mark::File(icon) => draw_mark(painter, marks, Glyph::of(icon), layout.mark_x, ry, mark),
         Mark::Heading(Some(open)) => {
             draw_triangle(painter, triangle.0, triangle.1, open, soft(color));
         }
@@ -1475,18 +1791,38 @@ fn paint_line(painter: &mut Painter, scene: &Scene, line: &Line) {
     painter.text(text_x, ry + 5.0, &text, BODY_FAMILY, TEXT_SIZE, 400, color);
 }
 
-/// The row's ground: the accent fill and bar for the open file or the
-/// current heading, the hover fill for a row under attention, nothing
-/// otherwise.
-fn draw_row_ground(
+/// The color of a row's mark: its row's color on the hover row and the
+/// current row, and a share of it on a plain row.
+fn mark_color(color: Rgba, ground: Ground) -> Rgba {
+    match ground {
+        Ground::Plain => with_alpha(color, MARK_IDLE),
+        Ground::Attended | Ground::Current => color,
+    }
+}
+
+/// Draws `glyph` in the mark's square at `x`, centered in the row at
+/// `row_top`.
+fn draw_mark(
     painter: &mut Painter,
-    width: f32,
-    ry: f32,
-    ground: Ground,
-    fg: Rgba,
-    accent: Rgba,
+    marks: &mut Marks,
+    glyph: Glyph,
+    x: f32,
+    row_top: f32,
+    color: Rgba,
 ) {
-    let fill_w = width - 2.0 * FILL_X;
+    let side = (MARK_H * painter.scale()).round() as u32;
+    let y = row_top + (ROW_H - MARK_H) / 2.0;
+    if let Some(mask) = marks.mask(glyph, side) {
+        painter.mask(x, y, mask.width, &mask.alpha, color);
+    }
+}
+
+/// The row's ground: the accent pill and bar for the open file or the
+/// current heading, the hover pill for the row the mouse or the
+/// keyboard is on, nothing otherwise. A pill is inset the same on both
+/// sides.
+fn draw_row_ground(painter: &mut Painter, scene: &Scene, ry: f32, ground: Ground) {
+    let fill_w = scene.width - 2.0 * FILL_X;
     match ground {
         Ground::Current => {
             painter.fill(
@@ -1495,13 +1831,20 @@ fn draw_row_ground(
                 fill_w,
                 ROW_H - 2.0,
                 5.0,
-                accent_fill(accent),
+                accent_fill(scene.accent),
             );
             // The bar spans the fill's straight edge, between its rounded corners.
-            painter.fill(FILL_X, ry + 6.0, BAR_W, ROW_H - 12.0, 1.5, accent);
+            painter.fill(FILL_X, ry + 6.0, BAR_W, ROW_H - 12.0, 1.5, scene.accent);
         }
         Ground::Attended => {
-            painter.fill(FILL_X, ry + 1.0, fill_w, ROW_H - 2.0, 5.0, hover_fill(fg));
+            painter.fill(
+                FILL_X,
+                ry + 1.0,
+                fill_w,
+                ROW_H - 2.0,
+                5.0,
+                hover_pill(scene.fg),
+            );
         }
         Ground::Plain => {}
     }
@@ -1529,74 +1872,18 @@ fn draw_triangle(painter: &mut Painter, cx: f32, cy: f32, open: bool, color: Rgb
     }
 }
 
-/// The folder mark, 11 by 12 at `x`, `y`: an outlined body under a small
-/// tab. A linked folder carries an arrow inside, since a click moves
-/// the tree there instead of opening it in place.
-fn draw_folder(painter: &mut Painter, x: f32, y: f32, color: Rgba, linked: bool) {
-    painter.fill(x, y, 5.0, 2.5, 1.0, color);
-    painter.stroke(x + 0.5, y + 2.5, 10.0, 8.5, 1.5, 1.2, color);
-    if linked {
-        let ay = y + 7.0;
-        painter.line(x + 3.0, ay, x + 8.0, ay, 1.2, color);
-        painter.line(x + 5.5, ay - 2.5, x + 8.0, ay, 1.2, color);
-        painter.line(x + 5.5, ay + 2.5, x + 8.0, ay, 1.2, color);
-    }
-}
-
-/// The type mark for one file, drawn in a 10 by 12 box at `x`, `y`.
-/// Every shape is built from the painter's rectangles and lines, since
-/// the UI has no icon font: the three page-shaped marks share an outline
-/// and differ by the lines inside it, and the two others take their own
-/// shape.
-fn draw_icon(painter: &mut Painter, icon: Icon, x: f32, y: f32, color: Rgba) {
-    const W: f32 = 10.0;
-    const H: f32 = MARK_H;
-    fn page(painter: &mut Painter, x: f32, y: f32, color: Rgba) {
-        painter.stroke(x + 0.5, y + 0.5, W - 1.0, H - 1.0, 1.5, 1.2, color);
-    }
-    match icon {
-        Icon::Document => {
-            page(painter, x, y, color);
-            for ly in [4.0, 7.0] {
-                painter.fill(x + 2.5, y + ly, W - 5.0, 1.2, 0.6, color);
-            }
-        }
-        Icon::Text => {
-            page(painter, x, y, color);
-            for ly in [3.5, 5.75, 8.0] {
-                painter.fill(x + 2.5, y + ly, W - 5.0, 1.0, 0.5, color);
-            }
-        }
-        Icon::Unknown => page(painter, x, y, color),
-        Icon::Code => {
-            // Angle brackets, the shape source carries everywhere.
-            let mid = y + H / 2.0;
-            painter.line(x + 4.0, y + 1.5, x + 0.5, mid, 1.4, color);
-            painter.line(x + 0.5, mid, x + 4.0, y + H - 1.5, 1.4, color);
-            painter.line(x + W - 4.0, y + 1.5, x + W - 0.5, mid, 1.4, color);
-            painter.line(x + W - 0.5, mid, x + W - 4.0, y + H - 1.5, 1.4, color);
-        }
-        Icon::Config => {
-            // Three sliders with their knobs at different settings.
-            for (row, knob) in [(2.0, 6.5), (6.0, 2.0), (10.0, 5.0)] {
-                painter.fill(x, y + row - 0.5, W, 1.2, 0.6, color);
-                painter.fill(x + knob, y + row - 2.0, 2.4, 4.0, 1.0, color);
-            }
-        }
-    }
-}
-
 /// The color of an outline row: the accent when current, dimmed when
-/// unresolved, softened below the top level, the text color otherwise.
-fn outline_color(ui: &Ui, depth: usize, dead: bool, current: bool) -> Rgba {
+/// unresolved, full on the hover row and on the top two levels of the
+/// tree, a share of it below them.
+fn outline_color(ui: &Ui, depth: usize, dead: bool, current: bool, attended: bool) -> Rgba {
     if current {
         ui.sidebar_dir
     } else if dead {
         dim(ui.sidebar_fg)
-    } else if depth > 0 {
-        soft(ui.sidebar_fg)
-    } else {
+    } else if attended || depth < 2 {
         ui.sidebar_fg
+    } else {
+        with_alpha(ui.sidebar_fg, OUTLINE_DEEP)
     }
 }
 
@@ -1624,8 +1911,8 @@ mod tests {
             owns_keys: bool,
             height: f32,
         ) {
-            let scene = self.scene(theme, outline, current, owns_keys, height);
-            paint(painter, &scene);
+            let scene = self.scene(theme, outline, current, owns_keys, height, Instant::now());
+            paint(painter, &scene, &mut Marks::default());
         }
     }
 
@@ -2331,12 +2618,21 @@ mod tests {
     }
 
     #[test]
-    fn outline_rows_color_by_depth_state_and_currency() {
+    fn outline_rows_color_by_depth_state_currency_and_hover() {
         let ui = &Theme::default_dark().ui;
-        assert_eq!(outline_color(ui, 0, false, false), ui.sidebar_fg);
-        assert_eq!(outline_color(ui, 1, false, false), soft(ui.sidebar_fg));
-        assert_eq!(outline_color(ui, 2, true, false), dim(ui.sidebar_fg));
-        assert_eq!(outline_color(ui, 2, false, true), ui.sidebar_dir);
+        assert_eq!(outline_color(ui, 0, false, false, false), ui.sidebar_fg);
+        assert_eq!(outline_color(ui, 1, false, false, false), ui.sidebar_fg);
+        assert_eq!(
+            outline_color(ui, 2, false, false, false),
+            with_alpha(ui.sidebar_fg, OUTLINE_DEEP)
+        );
+        assert_eq!(outline_color(ui, 2, true, false, false), dim(ui.sidebar_fg));
+        assert_eq!(outline_color(ui, 2, false, true, false), ui.sidebar_dir);
+        assert_eq!(
+            outline_color(ui, 2, false, false, true),
+            ui.sidebar_fg,
+            "the hover row ignores the depth"
+        );
     }
 
     #[test]
@@ -2385,7 +2681,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         let doc = markdown::parse("");
         let outline = OutlineTree::build(&doc);
-        side.list_h = 300.0;
+        side.panel_h = 300.0 + PAD + side.list_top();
         let top = PAD + CAPTION_H;
         assert!(side.hover_at(50.0, top + 5.0, &outline), "the first row");
         assert_eq!(side.hover, Some(Hover::Row(0)));
@@ -2424,18 +2720,34 @@ mod tests {
         let theme = Theme::default_dark();
         let pixmap = painted(&mut side, &mut outline, &mut fonts, &theme, 260, 300);
         std::fs::remove_dir_all(&dir).unwrap();
-        let top = PAD + CAPTION_H;
+        let top = side.list_top();
         let list_h = side.list_h();
-        let (ty, th) = side.thumb(&outline).expect("a long list shows a thumb");
+        let (ty, th) = side.thumb(&outline).expect("a long list has a thumb");
         assert_eq!(ty, 0.0, "at rest the thumb sits at the top");
+        let thin_x = side.width() - 1.0 - scrollbar::INSET - scrollbar::THIN / 2.0;
+        let wide_x = side.width() - 1.0 - scrollbar::INSET - scrollbar::WIDE + 0.5;
+        let bar = opaque(theme.ui.scrollbar_hover);
+        let bg = opaque(theme.ui.sidebar_bg);
         assert_eq!(
-            rgba(
-                &pixmap,
-                side.width() - THUMB_INSET - THUMB_W / 2.0,
-                top + th / 2.0
-            ),
-            opaque(theme.ui.scrollbar),
-            "the thumb in the scrollbar color"
+            rgba(&pixmap, thin_x, top + th / 2.0),
+            bg,
+            "with the mouse away and no scroll, no bar"
+        );
+        // A row away from the thumb's middle, whose pill does not reach it.
+        assert!(side.hover_at(50.0, top + 5.0 * ROW_H + 5.0, &outline));
+        let pixmap = painted(&mut side, &mut outline, &mut fonts, &theme, 260, 300);
+        assert_eq!(
+            rgba(&pixmap, thin_x, top + th / 2.0),
+            bar,
+            "the mouse over the list shows it"
+        );
+        assert_eq!(rgba(&pixmap, wide_x, top + th / 2.0), bg, "thin");
+        assert!(side.hover_at(side.width() - 8.0, top + list_h - 2.0, &outline));
+        let pixmap = painted(&mut side, &mut outline, &mut fonts, &theme, 260, 300);
+        assert_eq!(
+            rgba(&pixmap, wide_x, top + th / 2.0),
+            bar,
+            "wide with the mouse in its strip"
         );
         let click = side.click(side.width() - 8.0, top + list_h - 2.0, &mut outline);
         assert_eq!(
@@ -2449,6 +2761,7 @@ mod tests {
         assert!(side.scroll < jumped, "dragging the thumb up scrolls back");
         side.release();
         assert!(side.thumb_grab.is_none());
+        side.scroll = 0.0;
         assert!(side.hover_at(side.width() - 8.0, top + 3.0, &outline));
         assert_eq!(side.hover, Some(Hover::Thumb), "the mouse over the thumb");
     }
@@ -2459,7 +2772,7 @@ mod tests {
         let mut side = Sidebar::new(&dir);
         let doc = markdown::parse("");
         let mut outline = OutlineTree::build(&doc);
-        side.list_h = 600.0;
+        side.panel_h = 600.0 + PAD + side.list_top();
         assert!(side.thumb(&outline).is_none());
         let top = PAD + CAPTION_H;
         let zeta = side
@@ -2632,7 +2945,7 @@ mod tests {
     fn the_file_under_a_point_answers_only_for_a_file_row() {
         let dir = temp_tree("file-at");
         let mut side = Sidebar::new(&dir);
-        side.list_h = 600.0;
+        side.panel_h = 600.0 + PAD + side.list_top();
         let row_y = |index: usize| PAD + CAPTION_H + index as f32 * ROW_H + 5.0;
         let zeta = side
             .entries
@@ -2777,7 +3090,7 @@ mod tests {
         let mut outline = OutlineTree::build(&markdown::parse(&*source));
         let mut side = Sidebar::new(&dir);
         // A panel 200 high: the list's rows are between 44 and 190.
-        side.scene(&theme, &mut outline, None, false, 200.0);
+        side.scene(&theme, &mut outline, None, false, 200.0, Instant::now());
         side.scroll = 45.0;
         let (names_before, selected) = (names(&side), side.selected);
         assert_eq!(
@@ -2798,7 +3111,7 @@ mod tests {
         );
 
         side.set_tab(Tab::Outline);
-        side.scene(&theme, &mut outline, None, false, 200.0);
+        side.scene(&theme, &mut outline, None, false, 200.0, Instant::now());
         outline.scroll = 45.0;
         outline.selected = 0;
         assert_eq!(side.click(60.0, 195.0, &mut outline), SideClick::None);
@@ -2828,7 +3141,7 @@ mod tests {
         let mut show = |kept: &mut Kept, owns_keys: bool, scale: f32| {
             // A panel 200 high at each scale, so that the scale alone
             // can differ between two frames.
-            let scene = side.scene(&theme, &mut outline, None, owns_keys, 200.0);
+            let scene = side.scene(&theme, &mut outline, None, owns_keys, 200.0, Instant::now());
             kept.show(scene, &mut fonts, scale, &mut frame, w);
         };
         show(&mut kept, false, 1.0);
@@ -2965,7 +3278,14 @@ mod tests {
                 .map(|cell| crate::paint::pixel(cell as u8, (cell >> 8) as u8, 7))
                 .collect();
             let mut frame = under.clone();
-            let scene = side.scene(theme, &mut outline, current, owns_keys, height);
+            let scene = side.scene(
+                theme,
+                &mut outline,
+                current,
+                owns_keys,
+                height,
+                Instant::now(),
+            );
             kept.show(scene, fonts, scale, &mut frame, w);
 
             let mut clear = Pixmap::new(w, h).unwrap();
@@ -3098,6 +3418,176 @@ mod tests {
         proptest!(|(acts in prop::collection::vec(act(), 1..24))| {
             kept_equals_whole(&mut fonts.borrow_mut(), &themes, &dir, &acts);
         });
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A tree of 40 files more than `temp_tree`'s, in a panel whose list
+    /// is 216 px high, opened one level down so that `..` is pinned.
+    fn long_side(name: &str) -> (PathBuf, Sidebar) {
+        let dir = temp_tree(name);
+        for n in 0..40 {
+            std::fs::write(dir.join(format!("f{n:02}.md")), "x").unwrap();
+        }
+        let mut side = Sidebar::new(&dir.join("sub"));
+        side.go_up(&dir);
+        side.panel_h = 216.0 + PAD + side.list_top();
+        assert_eq!(side.entries[0].name, "..");
+        (dir, side)
+    }
+
+    #[test]
+    fn a_click_the_hover_and_file_at_name_one_entry_after_a_scroll() {
+        let (dir, mut side) = long_side("index");
+        let doc = markdown::parse("");
+        let mut outline = OutlineTree::build(&doc);
+        for scroll in [0.0, ROW_H, 7.0 * ROW_H + 11.0, side.max_scroll()] {
+            side.scroll = scroll;
+            let top = side.list_top();
+            for y in [top + 1.0, top + 2.5 * ROW_H, top + side.list_h() - 1.0] {
+                let index = ((y - top + scroll) / ROW_H).floor() as usize + 1;
+                let entry = &side.entries[index];
+                let file = (!entry.is_dir).then(|| entry.path.clone());
+                side.hover_at(50.0, y, &outline);
+                assert_eq!(side.hover, Some(Hover::Row(index)), "{scroll} {y}");
+                assert_eq!(side.file_at(50.0, y), file, "{scroll} {y}");
+                if let Some(path) = file {
+                    assert_eq!(
+                        side.click(50.0, y, &mut outline),
+                        SideClick::Open(path),
+                        "{scroll} {y}"
+                    );
+                }
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_pinned_row_stays_while_the_list_scrolls() {
+        let (dir, mut side) = long_side("pinned");
+        let doc = markdown::parse("");
+        let mut outline = OutlineTree::build(&doc);
+        let theme = Theme::default_dark();
+        side.scroll = 9.0 * ROW_H + 7.0;
+        let y = PAD + CAPTION_H + ROW_H / 2.0;
+        side.hover_at(50.0, y, &outline);
+        assert_eq!(side.hover, Some(Hover::Row(0)), "`..` under the mouse");
+        assert_eq!(side.file_at(50.0, y), None, "`..` is no file");
+        let height = side.panel_h;
+        let scene = side.scene(&theme, &mut outline, None, false, height, Instant::now());
+        let List::Rows(lines) = &scene.list else {
+            panic!("the files tab has rows");
+        };
+        assert!(
+            lines.iter().all(|line| line.top + ROW_H > side.list_top()),
+            "no row of the list is drawn under the pinned row"
+        );
+        assert!(
+            lines.iter().all(|line| line.text != ".."),
+            "`..` is not a row of the list"
+        );
+        let up = scene.pinned.as_ref().and_then(|pinned| pinned.up);
+        assert_eq!(up.map(|(ground, _)| ground), Some(Ground::Attended));
+        assert_eq!(scene.fades, (true, true), "rows go on past both edges");
+        assert_eq!(side.click(50.0, y, &mut outline), SideClick::None);
+        assert_eq!(side.root(), dir.parent().unwrap(), "`..` climbs");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn up_and_down_go_through_the_pinned_row() {
+        let (dir, mut side) = long_side("keys");
+        side.selected = 1;
+        side.scroll = 0.0;
+        side.move_selection(-1);
+        assert_eq!(side.selected, 0, "Up reaches `..`");
+        assert_eq!(side.scroll, 0.0, "the pinned row needs no scroll");
+        side.move_selection(1);
+        assert_eq!(side.selected, 1);
+        side.selected = side.entries.len() - 1;
+        side.scroll_to_selection();
+        assert_eq!(
+            side.scroll,
+            side.max_scroll(),
+            "the last row brings the end"
+        );
+        side.selected = 1;
+        side.scroll_to_selection();
+        assert_eq!(side.scroll, 0.0, "the first row of the list brings the top");
+        side.selected = 0;
+        let left = side.root().to_path_buf();
+        assert_eq!(side.enter(), None);
+        assert_eq!(side.root(), left.parent().unwrap(), "Enter on `..` climbs");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_icons_of_the_pinned_row_show_their_folders() {
+        let (dir, mut side) = long_side("icons");
+        let doc = markdown::parse("");
+        let mut outline = OutlineTree::build(&doc);
+        let y = PAD + CAPTION_H + ROW_H / 2.0;
+        let center = |side: &Sidebar, place| slot_x(side.width(), place) + SLOT_W / 2.0;
+        let here = center(&side, Place::Here);
+        let home = center(&side, Place::Home);
+        side.hover_at(here, y, &outline);
+        assert_eq!(
+            side.hover,
+            Some(Hover::Row(0)),
+            "with no folder to show, the first icon is `..`'s row"
+        );
+        assert_eq!(side.pointed_place(), None);
+        assert_eq!(
+            side.click(home, y, &mut outline),
+            SideClick::Show(Place::Home)
+        );
+        side.set_here(true);
+        side.hover_at(here, y, &outline);
+        assert_eq!(side.pointed_place(), Some(Place::Here));
+        assert_eq!(
+            side.click(here, y, &mut outline),
+            SideClick::Show(Place::Here)
+        );
+        side.hover_at(home, y, &outline);
+        assert_eq!(side.pointed_place(), Some(Place::Home));
+        assert_eq!(Place::Home.name(), "Home folder");
+        assert_eq!(
+            side.root(),
+            dir.as_path(),
+            "an icon moves no tree by itself"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_scene_has_the_bar_by_the_rule_and_the_fades_at_the_ends() {
+        let (dir, mut side) = long_side("rule");
+        let doc = markdown::parse("");
+        let mut outline = OutlineTree::build(&doc);
+        let theme = Theme::default_dark();
+        let height = side.panel_h;
+        let now = Instant::now();
+        let mut scene = |side: &mut Sidebar, at: Instant| {
+            side.scene(&theme, &mut outline, None, false, height, at)
+        };
+        let rest = scene(&mut side, now);
+        assert_eq!(rest.thumb, None, "at rest, with the mouse away");
+        assert_eq!(rest.fades, (false, true), "at the top, a fade under alone");
+        side.scroll = side.max_scroll();
+        assert_eq!(scene(&mut side, now).fades, (true, false), "at the end");
+        side.wheel(-1.0, &mut OutlineTree::build(&doc));
+        let after = Instant::now();
+        let scrolled = scene(&mut side, after);
+        assert!(
+            scrolled.thumb.is_some_and(|(.., wide)| !wide),
+            "thin after a scroll"
+        );
+        assert_eq!(scene(&mut side, after + scrollbar::STAYS).thumb, None);
+        assert!(
+            side.end_bar_time(after + scrollbar::STAYS),
+            "a frame to hide it"
+        );
+        assert_eq!(side.bar_hides_at(), None, "no wake left");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

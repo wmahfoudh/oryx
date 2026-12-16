@@ -220,7 +220,9 @@ pub fn row_highlight(theme: &Theme) -> crate::style::theme::Rgba {
     }
 }
 
-fn with_alpha(color: Rgba, factor: f32) -> Rgba {
+/// `color` with its opacity multiplied by `factor`: drawn over a ground,
+/// the color mixed over it at that share.
+pub fn with_alpha(color: Rgba, factor: f32) -> Rgba {
     Rgba {
         a: (color.a as f32 * factor) as u8,
         ..color
@@ -230,7 +232,19 @@ fn with_alpha(color: Rgba, factor: f32) -> Rgba {
 /// The fill behind the row that carries the accent: the open file in
 /// the sidebar, the focused answer in the confirm.
 pub fn accent_fill(accent: Rgba) -> Rgba {
-    with_alpha(accent, 0.18)
+    with_alpha(accent, 0.2)
+}
+
+/// The pill under the sidebar's row that the mouse or the keyboard is
+/// on: the text's color at 12%, which shows on the light themes too,
+/// where the selection's color at 40% is 1.03 to 1 against the panel.
+pub fn hover_pill(fg: Rgba) -> Rgba {
+    with_alpha(fg, 0.12)
+}
+
+/// The inactive tab and the secondary texts: the text's color at 60%.
+pub fn secondary(color: Rgba) -> Rgba {
+    with_alpha(color, 0.6)
 }
 
 /// The fill under the mouse, and under the keyboard's row while a
@@ -326,8 +340,10 @@ mod tests {
             b: 30,
             a: 255,
         };
-        assert_eq!(accent_fill(c), Rgba { a: 45, ..c });
+        assert_eq!(accent_fill(c), Rgba { a: 51, ..c });
         assert_eq!(hover_fill(c), Rgba { a: 20, ..c });
+        assert_eq!(hover_pill(c), Rgba { a: 30, ..c });
+        assert_eq!(secondary(c), Rgba { a: 153, ..c });
         assert_eq!(guide(c), Rgba { a: 45, ..c });
         assert_eq!(soft(c), Rgba { a: 178, ..c });
         assert_eq!(dim(c), Rgba { a: 140, ..c });

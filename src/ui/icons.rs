@@ -111,8 +111,14 @@ impl Icons {
 }
 
 fn render(icon: Icon, side: u32) -> Option<Mask> {
+    render_svg(icon.svg(), side)
+}
+
+/// The mask of an SVG drawn in a square `side` pixels wide. None for a
+/// side of zero or a text resvg cannot read.
+pub fn render_svg(svg: &str, side: u32) -> Option<Mask> {
     let options = resvg::usvg::Options::default();
-    let tree = resvg::usvg::Tree::from_str(icon.svg(), &options).ok()?;
+    let tree = resvg::usvg::Tree::from_str(svg, &options).ok()?;
     let mut pixmap = resvg::tiny_skia::Pixmap::new(side, side)?;
     let size = tree.size();
     let transform = resvg::tiny_skia::Transform::from_scale(
