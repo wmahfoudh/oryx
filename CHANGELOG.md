@@ -52,6 +52,13 @@
 - The front matter at the top of a markdown file is now shown as a table: a row per key, with the key at the left and its value at the right. A list is on one line, a nested key is under its key, and a value that is a web address is a link. Before, it was a panel of faint lines.
 - You can now select the text of the front matter to the character, and the search highlights a match on its own letters. Before, a selection or a match took the whole line.
 
+#### Sidebar
+
+- The sidebar has a new look: the tabs are plain words, the icons are lighter and drawn in one style, and the row under the mouse is highlighted.
+- The `..` line now stays at the top of the files tab while the list scrolls. Before, it scrolled away with the list.
+- Two icons on the `..` line show the folder of the open document and your home folder.
+- The scrollbars of the page and of the sidebar are now thin. They show while the mouse is over the page or the list, and for a second after a scroll, and they get wider when the mouse comes near. Before, they were always shown, and the sidebar's covered the end of the rows.
+
 ### Fixes
 
 #### Search
