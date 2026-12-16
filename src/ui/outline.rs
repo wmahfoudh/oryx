@@ -281,16 +281,28 @@ impl OutlineTree {
 
     /// Records the current entry, scrolling its row into view when the
     /// section changed; manual scrolling stays untouched otherwise.
+    ///
+    /// The keyboard's row follows the current one, so that the keys
+    /// start from the heading being read. A row the reader moved it to
+    /// stays.
     pub fn track_current(&mut self, current: Option<usize>, row_h: f32, list_h: f32) {
         if current == self.last_current {
             return;
         }
-        self.last_current = current;
+        let before = std::mem::replace(&mut self.last_current, current);
         let Some(entry) = current else {
             return;
         };
-        let shown = self.visible_entry(entry);
-        if let Some(row) = self.rows().iter().position(|r| r.entry == shown) {
+        let rows = self.rows();
+        let row_of = |entry| {
+            let shown = self.visible_entry(entry);
+            rows.iter().position(|r| r.entry == shown)
+        };
+        let follows = before.is_none_or(|entry| row_of(entry) == Some(self.selected));
+        if let Some(row) = row_of(entry) {
+            if follows {
+                self.selected = row;
+            }
             self.scroll_to_row(row, row_h, list_h);
         }
     }
@@ -678,5 +690,24 @@ mod tests {
         tree.scroll = 0.0;
         tree.track_current(Some(4), row_h, list_h);
         assert_eq!(tree.scroll, 0.0, "an unchanged current leaves scroll be");
+    }
+
+    #[test]
+    fn the_keyboards_row_follows_the_heading_being_read_until_it_is_moved() {
+        let d = doc("# A\n\n# B\n\n# C\n\n# D\n\n# E");
+        let mut tree = OutlineTree::build(&d);
+        let (row_h, list_h) = (30.0, 60.0);
+        tree.track_current(Some(2), row_h, list_h);
+        assert_eq!(tree.selected, 2, "the keys start from the heading read");
+        tree.track_current(Some(3), row_h, list_h);
+        assert_eq!(tree.selected, 3);
+        tree.move_selection(-2, row_h, list_h);
+        tree.track_current(Some(4), row_h, list_h);
+        assert_eq!(tree.selected, 1, "a row the reader chose stays");
+        // Enter on it: the page goes to its heading, and from there the
+        // row follows again.
+        tree.track_current(Some(1), row_h, list_h);
+        tree.track_current(Some(2), row_h, list_h);
+        assert_eq!(tree.selected, 2);
     }
 }
