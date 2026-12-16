@@ -888,11 +888,6 @@ impl Sidebar {
             .collect();
         let selected = self.entries.get(self.selected).map(|e| e.path.clone());
         let fallback = self.selected;
-        // The hover names a row by its place in the old list; the next
-        // pointer move finds the row under it again.
-        if matches!(self.hover, Some(Hover::Row(_))) {
-            self.hover = None;
-        }
         self.entries = if self.at_drives {
             drive_rows(&self.drives())
         } else {
@@ -1270,15 +1265,6 @@ impl Sidebar {
         }
     }
 
-    /// The hover names a row by its place in the list, and a reveal
-    /// moved the list under the mouse: the next pointer move finds the
-    /// row under it again. The rows before `first` are pinned.
-    fn drop_moved_hover(&mut self, first: usize) {
-        if matches!(self.hover, Some(Hover::Row(index)) if index >= first) {
-            self.hover = None;
-        }
-    }
-
     /// `Left` gave the panel the keys: the keyboard's row of the active
     /// tab comes into view, so that the key shows where the keys went.
     /// The files tab pays it at its next frame. The outline's row moves
@@ -1290,11 +1276,7 @@ impl Sidebar {
                 let rows = outline.rows().len();
                 if rows > 0 {
                     let row = outline.selected.min(rows - 1);
-                    let before = outline.scroll;
-                    outline.scroll = reveal_scroll(row, rows, before, self.list_h());
-                    if outline.scroll != before {
-                        self.drop_moved_hover(0);
-                    }
+                    outline.scroll = reveal_scroll(row, rows, outline.scroll, self.list_h());
                 }
             }
         }
@@ -1381,6 +1363,13 @@ impl Sidebar {
         let had = self.hover.take().is_some();
         let moved = self.bar.point(false, false);
         had || moved
+    }
+
+    /// Forgets the row or the icon under the mouse and leaves the bar as
+    /// it is, while something else holds the mouse. Reports whether
+    /// there was one.
+    pub fn drop_hover(&mut self) -> bool {
+        self.hover.take().is_some()
     }
 
     /// Moves the active list so the held thumb follows the cursor at `y`.
@@ -1512,6 +1501,35 @@ impl Sidebar {
         }
     }
 
+    /// Puts the panel's list in its place for a frame: the panel's
+    /// height, the active list's scroll held in its range, the reveal
+    /// that is owed, and the outline's selection held in its rows. A
+    /// second call changes nothing. The window calls it before it reads
+    /// what is under the pointer.
+    pub fn settle(&mut self, outline: &mut OutlineTree, height: f32) {
+        self.panel_h = height;
+        match self.tab {
+            Tab::Files => {
+                self.scroll = self.scroll.clamp(0.0, self.max_scroll());
+                if !std::mem::take(&mut self.reveal) {
+                    return;
+                }
+                // `..` is pinned and needs no scroll.
+                let first = self.pinned_entries();
+                if let Some(row) = self.selected.checked_sub(first) {
+                    let rows = self.entries.len() - first;
+                    self.scroll = reveal_scroll(row, rows, self.scroll, self.list_h());
+                }
+            }
+            Tab::Outline => {
+                let rows = outline.rows().len();
+                let max = (rows as f32 * ROW_H - self.list_h()).max(0.0);
+                outline.scroll = outline.scroll.clamp(0.0, max);
+                outline.selected = outline.selected.min(rows.saturating_sub(1));
+            }
+        }
+    }
+
     /// What the panel shows in this frame: the captions, the files
     /// tab's pinned row, then the active tab's list. `current` is the
     /// outline entry carrying the reading-position mark. `owns_keys` is
@@ -1519,10 +1537,6 @@ impl Sidebar {
     /// the keyboard's row shows no pill.
     /// `height` is the panel's: the window's, less the status bar's
     /// when it shows. `now` says whether a scroll still shows the bar.
-    ///
-    /// It also sets what each frame sets: the panel's height, the
-    /// active list's scroll held in its range, and the outline's
-    /// selection held in its rows.
     pub fn scene(
         &mut self,
         theme: &Theme,
@@ -1533,12 +1547,11 @@ impl Sidebar {
         now: Instant,
     ) -> Scene {
         let ui = &theme.ui;
-        self.panel_h = height;
+        self.settle(outline, height);
         let list = match self.tab {
             Tab::Files => List::Rows(self.file_lines(ui, owns_keys, height)),
             Tab::Outline => self.outline_lines(ui, outline, current, owns_keys, height),
         };
-        // Read after the list, which holds the scroll in its range.
         let (scroll, rows) = self.list_extent(outline);
         let max = (rows as f32 * ROW_H - self.list_h()).max(0.0);
         let held = self.thumb_grab.is_some();
@@ -1587,7 +1600,7 @@ impl Sidebar {
     fn outline_lines(
         &self,
         ui: &Ui,
-        outline: &mut OutlineTree,
+        outline: &OutlineTree,
         current: Option<usize>,
         owns_keys: bool,
         h: f32,
@@ -1596,9 +1609,6 @@ impl Sidebar {
         if rows.is_empty() {
             return List::NoHeadings;
         }
-        let max = (rows.len() as f32 * ROW_H - self.list_h()).max(0.0);
-        outline.scroll = outline.scroll.clamp(0.0, max);
-        outline.selected = outline.selected.min(rows.len() - 1);
         let top = self.list_top();
         let first = (outline.scroll / ROW_H).floor() as usize;
         let offset = -(outline.scroll - first as f32 * ROW_H);
@@ -1628,21 +1638,8 @@ impl Sidebar {
     }
 
     /// The rows of the files tab's list in view, under the pinned row.
-    fn file_lines(&mut self, ui: &Ui, owns_keys: bool, h: f32) -> Vec<Line> {
+    fn file_lines(&self, ui: &Ui, owns_keys: bool, h: f32) -> Vec<Line> {
         let (fg, accent) = (ui.sidebar_fg, ui.sidebar_dir);
-        self.scroll = self.scroll.clamp(0.0, self.max_scroll());
-        if std::mem::take(&mut self.reveal) {
-            // `..` is pinned and needs no scroll.
-            let first = self.pinned_entries();
-            if let Some(row) = self.selected.checked_sub(first) {
-                let rows = self.entries.len() - first;
-                let before = self.scroll;
-                self.scroll = reveal_scroll(row, rows, before, self.list_h());
-                if self.scroll != before {
-                    self.drop_moved_hover(first);
-                }
-            }
-        }
         let accent_dir = self.accent_dir();
         let top = self.list_top();
         let first = self.pinned_entries() + (self.scroll / ROW_H).floor() as usize;
@@ -3164,12 +3161,7 @@ mod tests {
         let git = side.entries.iter().position(|e| e.name == ".git").unwrap();
         assert!(side.activate(git).is_none());
         side.set_current(&dir.join(".git/notes.md"));
-        side.hover = Some(Hover::Row(1));
         side.set_show_hidden(false);
-        assert!(
-            side.hover.is_none(),
-            "a hover from the old list marks no row of the new one"
-        );
         let row = side
             .entries
             .iter()
@@ -3951,34 +3943,48 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// The window settles the panel, then reads the pointer, then paints:
+    /// the row lit is the one the frame shows under the mouse.
     #[test]
-    fn a_reveal_under_the_mouse_drops_the_hover_of_the_moved_rows() {
+    fn a_settled_list_lights_the_row_that_came_under_the_mouse() {
         let (dir, mut side) = long_side("reveal-hover");
         let source: String = (0..30).map(|n| format!("# Heading {n}\n\n")).collect();
         let mut outline = OutlineTree::build(&markdown::parse(source.as_str()));
         let height = side.panel_h;
         let row_y = side.list_top() + 2.5 * ROW_H;
         side.hover_at(50.0, row_y, &outline);
-        assert!(matches!(side.hover, Some(Hover::Row(_))));
+        let before = side.hover;
         side.set_current(&dir.join("f30.md"));
-        frame(&mut side, &mut outline, height);
-        assert_eq!(side.hover, None, "the row under the mouse moved away");
-        side.hover_at(50.0, PAD + CAPTION_H + ROW_H / 2.0, &outline);
-        side.set_current(&dir.join("f05.md"));
-        frame(&mut side, &mut outline, height);
-        assert_eq!(side.hover, Some(Hover::Row(0)), "`..` is pinned and stays");
+        side.settle(&mut outline, height);
+        assert!(side.scroll > 0.0, "the reveal is paid before the read");
         side.hover_at(50.0, row_y, &outline);
-        side.reveal_current();
-        frame(&mut side, &mut outline, height);
-        assert!(side.hover.is_some(), "a list that did not move keeps it");
+        assert_ne!(side.hover, before, "another row is under the mouse");
+        let Some(Hover::Row(index)) = side.hover else {
+            panic!("a row is under the mouse");
+        };
+        let scroll = side.scroll;
+        let theme = Theme::default_dark();
+        let scene = side.scene(&theme, &mut outline, None, false, height, Instant::now());
+        assert_eq!(side.scroll, scroll, "the frame moves the list no more");
+        let List::Rows(lines) = &scene.list else {
+            panic!("the files tab has rows");
+        };
+        let lit: Vec<_> = lines
+            .iter()
+            .filter(|line| line.ground == Ground::Attended)
+            .collect();
+        assert_eq!(lit.len(), 1);
+        assert_eq!(lit[0].text, side.entries[index].name);
+        assert!(lit[0].top <= row_y && row_y < lit[0].top + ROW_H);
 
         side.set_tab(Tab::Outline);
-        frame(&mut side, &mut outline, height);
-        side.hover_at(50.0, row_y, &outline);
-        assert!(matches!(side.hover, Some(Hover::Row(_))));
-        outline.selected = 25;
-        side.reveal_keys(&mut outline);
-        assert_eq!(side.hover, None, "the outline's rows moved too");
+        outline.scroll = 9000.0;
+        side.settle(&mut outline, height);
+        assert_eq!(
+            outline.scroll,
+            30.0 * ROW_H - side.list_h(),
+            "held in its range"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

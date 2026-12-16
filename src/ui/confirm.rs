@@ -205,10 +205,11 @@ impl Confirm {
         }
     }
 
-    /// Records the answer under the mouse at window coordinates;
-    /// reports whether it changed, so the caller redraws only then.
-    pub fn hover_at(&mut self, x: f32, y: f32) -> bool {
-        let hover = self.rows.iter().position(|r| inside(*r, x, y));
+    /// Records the answer under the mouse at window coordinates, none
+    /// with the mouse out of the window. Reports whether it changed, so
+    /// the caller redraws only then.
+    pub fn hover_at(&mut self, at: Option<(f32, f32)>) -> bool {
+        let hover = at.and_then(|(x, y)| self.rows.iter().position(|r| inside(*r, x, y)));
         let changed = hover != self.hover;
         self.hover = hover;
         changed
@@ -526,10 +527,16 @@ mod tests {
         drawn(&mut c, &mut fonts, &theme);
         let rows = c.rows();
         let (x, y) = center(rows[1]);
-        assert!(c.hover_at(x, y));
+        assert!(c.hover_at(Some((x, y))));
         assert_eq!(c.hover(), Some(1));
-        assert!(!c.hover_at(x + 3.0, y), "the same row changes nothing");
-        assert!(c.hover_at(2.0, 2.0));
+        assert!(
+            !c.hover_at(Some((x + 3.0, y))),
+            "the same row changes nothing"
+        );
+        assert!(c.hover_at(Some((2.0, 2.0))));
+        assert_eq!(c.hover(), None);
+        assert!(c.hover_at(Some((x, y))));
+        assert!(c.hover_at(None), "the mouse left the window");
         assert_eq!(c.hover(), None);
     }
 

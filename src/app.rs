@@ -472,7 +472,6 @@ pub fn run(
         busy_shown: false,
         page_bar: scrollbar::Bar::default(),
         page_scroll_asked: None,
-        hover_stale: false,
         pointer_in: false,
         open_failed: refused_at_start,
         gutter_measured: None,
@@ -2184,18 +2183,9 @@ struct App {
     /// Another file, a zoom step, a landing and the view that follows
     /// typing show no bar.
     page_scroll_asked: Option<DocY>,
-    /// What is under the pointer changed while the pointer stood
-    /// still: the panel opened or closed, a tab switched, the panel's
-    /// list moved, the dot files shown or hidden, another page, a pass
-    /// that ended, the editor entered or left, a dialog closed, a drag
-    /// ended, a new size. Or the pointer moved while something held
-    /// the mouse, and the move read no hover. `about_to_wait` reads
-    /// the hover again (`update_hover`) once nothing holds the mouse.
-    hover_stale: bool,
-    /// Whether the pointer is in the window: the hover is read again
-    /// only there. Set by `CursorEntered` and by a move inside the
-    /// window, cleared by `CursorLeft` and by a move outside it
-    /// (`pointer_out`).
+    /// Whether the pointer is in the window, at `cursor`. Set by a move
+    /// inside the window and by `CursorEntered`, cleared by
+    /// `CursorLeft` and by a move outside the window.
     pointer_in: bool,
     /// The page shows an open error's message, not the file's text.
     open_failed: bool,
@@ -2471,26 +2461,18 @@ impl App {
         self.page_scroll_asked.get_or_insert(self.view.scroll_y);
     }
 
-    /// The pointer left the window, or a move put it outside: no row
-    /// of the panel, no bar and no tooltip is pointed any longer.
-    fn pointer_out(&mut self) {
-        self.pointer_in = false;
-        if let Some(side) = self.sidebar.as_mut() {
-            if side.clear_hover() {
-                self.request_redraw();
-            }
-        }
-        if self.page_bar.point(false, false) {
-            self.request_redraw();
-        }
-        if self.tooltip.take().is_some() {
+    /// Reads what is under the pointer after an event that can change
+    /// it and draws no frame of its own, and asks for a frame when the
+    /// answer changed. A tooltip follows the pointer, so each event
+    /// with one up asks for a frame.
+    fn point(&mut self) {
+        if self.read_pointer() || self.tooltip.is_some() {
             self.request_redraw();
         }
     }
 
-    /// Whether nothing holds the mouse: no dialog, no drag and no
-    /// selection, the conditions under which a move of the mouse reads
-    /// the hover (`CursorMoved`).
+    /// Whether nothing holds the mouse: no dialog, no drag, no
+    /// selection and no touch.
     fn hover_free(&self) -> bool {
         !self.mouse_muted()
             && self.confirm.is_none()
@@ -2507,15 +2489,10 @@ impl App {
     }
 
     /// What a rule of the view that scrolled the page leaves to the
-    /// window: the hover under the pointer, and a frame.
+    /// window: a frame, which reads what came under the pointer.
     fn after_scroll(&mut self) {
         if !std::mem::take(&mut self.view.moved) {
             return;
-        }
-        // Out of the window, the pointer's last place in it is under
-        // nothing: read there, the page's bar would stay pointed.
-        if self.drag.is_none() && self.pointer_in {
-            self.update_hover();
         }
         if let Some(gfx) = self.gfx.as_ref() {
             gfx.window.request_redraw();
@@ -2673,7 +2650,6 @@ impl App {
                     if let Some(side) = self.sidebar.as_mut() {
                         side.reveal_keys(&mut self.outline);
                     }
-                    self.hover_stale = true;
                     self.request_redraw();
                 }
             }
@@ -2807,8 +2783,6 @@ impl App {
         let Some(kind) = self.path.as_deref().map(load::detect) else {
             return;
         };
-        // The source takes the page's place under the pointer.
-        self.hover_stale = true;
         // A page parked mid-stream would be a prefix, and the worker's
         // delivery would swap it under the return. Landing it first
         // costs nothing on the kinds that never stream.
@@ -3032,9 +3006,6 @@ impl App {
     /// whole when no byte changed, and is rebuilt from the buffer when
     /// one did, so unsaved edits show on the page and not just on disk.
     fn leave_edit(&mut self) {
-        // The page takes the source's place under the pointer, a parked
-        // page with no new pass among them.
-        self.hover_stale = true;
         // A re-coloring the editor still owed: a markdown page starts
         // its coloring afresh below, so its timer is dropped (firing on
         // the page, it would restart the worker with nothing and kill
@@ -7623,7 +7594,6 @@ impl App {
             if drag_is_edge(drag) {
                 self.save_sidebar_state();
             }
-            self.hover_stale = true;
             if let Some(side) = self.sidebar.as_mut() {
                 side.release();
             }
@@ -8387,7 +8357,6 @@ impl App {
             }
             sidebar::SideClick::None => {}
         }
-        self.hover_stale = true;
         self.request_redraw();
     }
 
@@ -8406,7 +8375,6 @@ impl App {
         self.config.sidebar_tab = tab;
         config::save(&self.config);
         self.move_ownership(PaneAct::SwitchTab);
-        self.hover_stale = true;
         self.request_redraw();
     }
 
@@ -8426,7 +8394,6 @@ impl App {
                 }
             }
         }
-        self.hover_stale = true;
         self.request_redraw();
     }
 
@@ -8711,7 +8678,6 @@ impl App {
                 self.open_file(&path, false);
             }
         }
-        self.hover_stale = true;
         self.request_redraw();
     }
 
@@ -8773,7 +8739,6 @@ impl App {
     /// naming the new state.
     fn toggle_hidden_files(&mut self) {
         self.config.show_hidden = !self.config.show_hidden;
-        self.hover_stale = true;
         config::save(&self.config);
         if let Some(side) = self.sidebar.as_mut() {
             side.set_show_hidden(self.config.show_hidden);
@@ -8800,7 +8765,6 @@ impl App {
         self.keep_view();
         self.layout = None;
         self.band = None;
-        self.hover_stale = true;
         self.request_redraw();
     }
 
@@ -8870,7 +8834,6 @@ impl App {
             self.layout = None;
             self.band = None;
         }
-        self.hover_stale = true;
         self.request_redraw();
     }
 
@@ -8878,7 +8841,6 @@ impl App {
     /// message instead and the app stays up. Dialog opens re-root the
     /// sidebar; sidebar clicks keep the tree in place.
     fn open_file(&mut self, path: &Path, reroot: bool) {
-        self.hover_stale = true;
         // A path asked for the outgoing document would name the incoming
         // one: the field goes with the swap, as the export does.
         self.close_path_ask();
@@ -9311,7 +9273,6 @@ impl App {
         // The help page is another document under the field, which would
         // save or export it under the file's name.
         self.close_path_ask();
-        self.hover_stale = true;
         if self.help_stash.is_some() {
             self.help_return();
             return;
@@ -9754,8 +9715,6 @@ impl App {
             }
             OverlayResult::Close => {
                 self.overlay = None;
-                // What the dialog changed is under the pointer now.
-                self.hover_stale = true;
                 if self.view_dirty {
                     config::save(&self.config);
                     self.view_dirty = false;
@@ -10067,7 +10026,6 @@ impl App {
     fn restart_layout(&mut self) {
         self.layout = None;
         self.band = None;
-        self.tooltip = None;
         self.request_redraw();
     }
 
@@ -10179,10 +10137,31 @@ impl App {
         }
     }
 
-    /// Track whether a link sits under the cursor and swap the pointer icon
-    /// on transitions.
-    fn update_hover(&mut self) {
+    /// Reads what is under the pointer: the row or the icon of the
+    /// sidebar, the two scrollbars, the tooltip, the button of the
+    /// confirm, and the pointer's shape. Answers whether what a frame
+    /// paints changed. Each frame calls it once the layout, the scroll
+    /// and the sidebar's list are settled, so a change of any of them
+    /// needs no call of its own.
+    ///
+    /// While something holds the mouse, no row, no icon and no tooltip
+    /// is pointed, and the bars and the shape stay as they were.
+    fn read_pointer(&mut self) -> bool {
         let (ux, uy) = self.ui_cursor();
+        let at = self.pointer_in.then_some((ux, uy));
+        let mut changed = self
+            .confirm
+            .as_mut()
+            .is_some_and(|confirm| confirm.hover_at(at));
+        if !self.pointer_in {
+            changed |= self.sidebar.as_mut().is_some_and(Sidebar::clear_hover);
+            changed |= self.page_bar.point(false, false);
+            return changed | self.tooltip.take().is_some();
+        }
+        if !self.hover_free() {
+            changed |= self.sidebar.as_mut().is_some_and(Sidebar::drop_hover);
+            return changed | self.tooltip.take().is_some();
+        }
         // The status bar covers the rows under it: no edge, no row of
         // the sidebar, no link and no word of the page is under the
         // pointer there.
@@ -10192,9 +10171,7 @@ impl App {
                 .sidebar
                 .as_ref()
                 .is_some_and(|side| sidebar::on_edge(side.width(), ux));
-        // The panel's hover mark: a redraw only when the row or the
-        // thumb under the mouse changed.
-        let side_changed = match self.sidebar.as_mut() {
+        changed |= match self.sidebar.as_mut() {
             Some(side) if !on_edge && !barred && ux < side.width() => {
                 side.hover_at(ux, uy, &self.outline)
             }
@@ -10208,10 +10185,7 @@ impl App {
         let in_strip = self
             .logical_width()
             .is_some_and(|width| ux >= width - scrollbar::STRIP_WIDTH);
-        let page_changed = self.page_bar.point(over_page, in_strip);
-        if side_changed || page_changed {
-            self.request_redraw();
-        }
+        changed |= self.page_bar.point(over_page, in_strip);
         let side_tip = self
             .sidebar
             .as_ref()
@@ -10241,11 +10215,8 @@ impl App {
             })
             .flatten();
         let tip = side_tip.or(tip);
-        // The pill follows the cursor while it stays on the word.
-        if tip.is_some() || self.tooltip.is_some() {
-            self.tooltip = tip;
-            self.request_redraw();
-        }
+        changed |= tip != self.tooltip;
+        self.tooltip = tip;
         if hovering != self.hover_link || on_edge != self.hover_edge {
             self.hover_link = hovering;
             self.hover_edge = on_edge;
@@ -10260,6 +10231,7 @@ impl App {
                 gfx.window.set_cursor(icon);
             }
         }
+        changed
     }
 
     fn scrollbar_press(&mut self) {
@@ -10380,10 +10352,6 @@ impl App {
                 state.stale = true;
             }
             self.occurrences_moved();
-            // The page laid out whole can hold another link, word or
-            // tooltip under a still pointer: a new layout, a picture
-            // that arrived, the end of a big file's measure.
-            self.hover_stale = true;
         } else {
             self.request_redraw();
         }
@@ -10861,6 +10829,36 @@ impl App {
         let page_picture = self.page_frame(avail_px, view_px);
         let page_pictured = page_picture.is_some();
         self.page_shown = page_pictured;
+        // Whether the pinned row of the sidebar has the icon of the open
+        // document's folder.
+        let here = self.document_dir().is_some();
+        // The outline's end of the page waits for a layout still pending.
+        let pending = self.layout_pending();
+        let mut outline_at = None;
+        if let (Some(side), Some(lay)) = (self.sidebar.as_mut(), self.layout.as_ref()) {
+            side.set_here(here);
+            // The outline describes the rendered page, so while the
+            // source is on screen it holds the mark it had rather than
+            // tracking a layout of a different model. It holds it too
+            // while the picture of a place shows: the scroll is then
+            // at another place of the page.
+            outline_at = if self.mode == edit::Mode::Read && !page_pictured {
+                outline_current(
+                    &mut self.outline,
+                    side,
+                    lay,
+                    self.view.scroll_y,
+                    view_px as f32,
+                    pending,
+                )
+            } else {
+                self.outline.last_current()
+            };
+            side.settle(&mut self.outline, above_px as f32 / self.scale);
+        }
+        // The layout, the scroll and the panel's list stand: what is
+        // under the pointer is read here, before anything is painted.
+        self.read_pointer();
         let preview = lines_picture.or(page_picture);
         let pictured = preview.is_some();
         let thumb = self.thumb();
@@ -11025,11 +11023,8 @@ impl App {
             view_px,
         );
 
-        // Read before the frame borrows the graphics: the outline's end
-        // of the page waits for a layout still pending.
-        let pending = self.layout_pending();
-        // The busy sign, read here for the same reason, after the
-        // frame's slice: a pass that ended in this frame shows no sign.
+        // The busy sign, read before the frame borrows the graphics and
+        // after its slice: a pass that ended in this frame shows no sign.
         let working = self.work().any();
         let now = Instant::now();
         self.busy.note(working, now);
@@ -11041,9 +11036,6 @@ impl App {
             .as_deref()
             .filter(|_| bar_px > 0 && self.help_stash.is_none())
             .map(|path| statusbar::home_short(path, home_folder()));
-        // Whether the pinned row of the sidebar has the icon of the open
-        // document's folder.
-        let here = self.document_dir().is_some();
         let Some(gfx) = self.gfx.as_mut() else {
             return;
         };
@@ -11251,24 +11243,6 @@ impl App {
         // ownership machine is a read-mode concept.
         let owns_keys = self.key_pane == KeyPane::Sidebar && self.mode == edit::Mode::Read;
         if let Some(side) = self.sidebar.as_mut() {
-            side.set_here(here);
-            // The outline describes the rendered page, so while the
-            // source is on screen it holds the mark it had rather than
-            // tracking a layout of a different model. It holds it too
-            // while the picture of a place shows: the scroll is then
-            // at another place of the page.
-            let current = if self.mode == edit::Mode::Read && !page_pictured {
-                outline_current(
-                    &mut self.outline,
-                    side,
-                    lay,
-                    self.view.scroll_y,
-                    view_px as f32,
-                    pending,
-                )
-            } else {
-                self.outline.last_current()
-            };
             let fits = self
                 .sidebar_canvas
                 .as_ref()
@@ -11280,7 +11254,7 @@ impl App {
                 let scene = side.scene(
                     &self.theme,
                     &mut self.outline,
-                    current,
+                    outline_at,
                     owns_keys,
                     above_px as f32 / self.scale,
                     Instant::now(),
@@ -11443,10 +11417,7 @@ impl App {
                 *stale = painter.dirty();
             }
         }
-        // A panel or the confirm over the page hides the word the pill
-        // explains; the pill waits for the next hover.
-        let tip_shown = self.overlay.is_none() && self.confirm.is_none();
-        if let Some(text) = self.tooltip.as_deref().filter(|_| tip_shown) {
+        if let Some(text) = self.tooltip.as_deref() {
             let fits = self
                 .notice_canvas
                 .as_ref()
@@ -11557,18 +11528,6 @@ impl ApplicationHandler for App {
         // would read it and show the bar. The held steps, the fling and
         // the edge's scroll below write notes of their own.
         self.page_scroll_asked = None;
-        // What a still pointer is over changed (`hover_stale`): it is
-        // read again as a move of the mouse reads it, after the frame
-        // that paid the change. The held steps come after the read: a
-        // step that opens another file is read after its own frame.
-        // While something holds the mouse the mark waits; out of the
-        // window there is nothing to read.
-        if !self.pointer_in {
-            self.hover_stale = false;
-        } else if self.hover_stale && self.hover_free() {
-            self.hover_stale = false;
-            self.update_hover();
-        }
         self.make_held_steps();
         let mut wake = Wake::default();
         // A scrollbar shown for a scroll goes `scrollbar::STAYS` after
@@ -11587,6 +11546,16 @@ impl ApplicationHandler for App {
         }
         if bar_went {
             self.request_redraw();
+        }
+        // The end of a touch draws no frame, and the mouse is read again
+        // from there.
+        if let Some(until) = self.mute_mouse_until {
+            if now < until {
+                wake.by(until);
+            } else {
+                self.mute_mouse_until = None;
+                self.point();
+            }
         }
         if !self.pending_recolor.is_empty() {
             let due = self.last_recolor + RECOLOR_WAVE;
@@ -12054,7 +12023,6 @@ impl ApplicationHandler for App {
                             side.wheel(lines * 3.0, &mut self.outline);
                         }
                         self.move_ownership(PaneAct::WheelSidebar);
-                        self.update_hover();
                         self.request_redraw();
                     }
                     PanTarget::Document => {
@@ -12066,36 +12034,29 @@ impl ApplicationHandler for App {
             // A drop opens the way the dialog does, unsaved edits guarded;
             // a folder opens the sidebar on it.
             WindowEvent::DroppedFile(path) => self.drop_path(&path),
-            WindowEvent::CursorEntered { .. } => self.pointer_in = true,
-            WindowEvent::CursorLeft { .. } => self.pointer_out(),
+            WindowEvent::CursorEntered { .. } => {
+                // It gives no place. On Windows no move follows when the
+                // pointer comes back where it was, from under a dialog
+                // of the system: the last place is then its place.
+                let at = self.cursor;
+                self.pointer_in = self.window_size().is_none_or(|size| inside(at, size));
+                self.point();
+            }
+            WindowEvent::CursorLeft { .. } => {
+                self.pointer_in = false;
+                self.point();
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 // A held button reports moves outside the window too:
                 // the pointer is out there, and points at nothing.
-                let within = self.window_size().is_none_or(|size| inside(position, size));
-                if within {
-                    self.pointer_in = true;
-                } else if self.pointer_in {
-                    self.pointer_out();
-                }
+                self.pointer_in = self.window_size().is_none_or(|size| inside(position, size));
                 if self.mouse_muted() {
                     return;
                 }
                 self.cursor = position;
-                // A move the hover does not read leaves it stale: it is
-                // read once nothing holds the mouse (`about_to_wait`).
-                if !self.hover_free() {
-                    self.hover_stale = true;
-                }
-                // The confirm holds the mouse: only its hover moves.
+                self.point();
+                // The confirm holds the mouse: only its button lights.
                 if self.confirm.is_some() {
-                    let (x, y) = self.ui_cursor();
-                    let changed = self
-                        .confirm
-                        .as_mut()
-                        .is_some_and(|confirm| confirm.hover_at(x, y));
-                    if changed {
-                        self.request_redraw();
-                    }
                     return;
                 }
                 if self.overlay.is_some() {
@@ -12126,8 +12087,6 @@ impl ApplicationHandler for App {
                         Instant::now(),
                     );
                     self.extend_selection();
-                } else if within {
-                    self.update_hover();
                 }
             }
             WindowEvent::MouseInput {
@@ -12215,10 +12174,12 @@ impl ApplicationHandler for App {
                         return;
                     }
                     self.left_release();
+                    // What the button held is free, and a release can
+                    // draw no frame.
+                    self.point();
                 }
             },
             WindowEvent::Resized(size) => {
-                self.hover_stale = true;
                 // A drag delivers a width per frame. When a full pass
                 // outlasts a slice, restarting it on each one would strand
                 // the reader at the top for the whole drag, so the current
