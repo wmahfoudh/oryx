@@ -1,8 +1,10 @@
-//! The icons of the status bar: SVG files built into the binary. resvg
+//! The icons of the status bar and the signs of the panels: SVG files
+//! built into the binary. resvg
 //! renders an icon once per size as a mask, its coverage alone, and
 //! the painter fills the mask with a color of the theme.
 
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use image::RgbaImage;
 
@@ -114,6 +116,50 @@ fn render(icon: Icon, side: u32) -> Option<Mask> {
     render_svg(icon.svg(), side)
 }
 
+/// A small sign of a panel or of a dialog: what a field is for, what a
+/// line of a header names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Sign {
+    /// The find field: a magnifier.
+    Find,
+    /// The replace field: two arrows.
+    Replace,
+    /// A file's name: a page.
+    Document,
+    /// A question of the launch: a question mark.
+    Question,
+}
+
+impl Sign {
+    pub const ALL: [Sign; 4] = [Sign::Find, Sign::Replace, Sign::Document, Sign::Question];
+
+    fn svg(self) -> &'static str {
+        match self {
+            Sign::Find => include_str!("../../assets/icons/field-find.svg"),
+            Sign::Replace => include_str!("../../assets/icons/field-replace.svg"),
+            Sign::Document => include_str!("../../assets/icons/side-text.svg"),
+            Sign::Question => include_str!("../../assets/icons/question.svg"),
+        }
+    }
+}
+
+/// The mask of `sign` in a square `side` pixels wide, rendered once per
+/// side for the process: the panels that draw a sign are free functions
+/// with no place to keep it. None for a side of zero.
+pub fn sign(sign: Sign, side: u32) -> Option<Arc<Mask>> {
+    static MASKS: OnceLock<Mutex<SignMasks>> = OnceLock::new();
+    let mut masks = MASKS
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    masks
+        .entry((sign, side))
+        .or_insert_with(|| render_svg(sign.svg(), side).map(Arc::new))
+        .clone()
+}
+
+type SignMasks = HashMap<(Sign, u32), Option<Arc<Mask>>>;
+
 /// The mask of an SVG drawn in a square `side` pixels wide. None for a
 /// side of zero or a text resvg cannot read.
 pub fn render_svg(svg: &str, side: u32) -> Option<Mask> {
@@ -150,6 +196,19 @@ pub fn picture(icon: Icon, side: u32, color: Rgba) -> Option<RgbaImage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each sign renders, and a second ask gives the mask of the first.
+    #[test]
+    fn a_sign_renders_once_per_side() {
+        for which in Sign::ALL {
+            let first = sign(which, 24).expect("the sign renders");
+            assert_eq!((first.width, first.height), (24, 24), "{which:?}");
+            assert!(first.alpha.iter().any(|&a| a > 0), "{which:?} has ink");
+            let second = sign(which, 24).expect("the sign renders");
+            assert!(Arc::ptr_eq(&first, &second), "{which:?} is kept");
+            assert!(sign(which, 0).is_none(), "{which:?} at no size");
+        }
+    }
 
     /// A picture is the icon's mask in the color asked: a page shows
     /// the icon the bar shows.

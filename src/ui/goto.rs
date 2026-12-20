@@ -8,7 +8,9 @@ use std::path::Path;
 
 use crate::paint::painter::Painter;
 use crate::style::fonts::CODE_FAMILY;
-use crate::style::theme::{Rgba, Theme};
+use crate::style::theme::Theme;
+use crate::ui::overlay::secondary;
+use crate::ui::parts::{self, Field, Slot, FIELD_RADIUS};
 use crate::ui::search::{self, FieldView};
 use crate::ui::textfield::TextField;
 
@@ -133,19 +135,19 @@ impl GotoState {
 /// The pill's box for a window `width` wide: x, y, width, height.
 pub fn bar_rect(width: f32) -> (f32, f32, f32, f32) {
     let x = (width - BAR_WIDTH - search::MARGIN).max(search::MARGIN);
-    (x, search::MARGIN, BAR_WIDTH, search::BAR_HEIGHT)
+    (x, search::MARGIN, BAR_WIDTH, search::PANEL_H)
 }
 
-/// Whether a point at logical window coordinates lies on the pill.
+/// Whether a point at logical window coordinates lies on the panel.
 pub fn bar_hit(width: f32, px: f32, py: f32) -> bool {
     let (x, y, w, h) = bar_rect(width);
     px >= x && px < x + w && py >= y && py < y + h
 }
 
-/// The floating pill over the document's top-right corner, where the
-/// search bar stands: the field on the left, the file's line count on
-/// the right. `caret_lit` is the blink's lit half while the field has
-/// the keys.
+/// The panel over the document's top-right corner, where the search
+/// panel stands: the field in its box, the file's line count at the
+/// right. `caret_lit` is the blink's lit half while the field has the
+/// keys.
 pub fn draw_bar(
     painter: &mut Painter,
     theme: &Theme,
@@ -153,46 +155,34 @@ pub fn draw_bar(
     width: f32,
     caret_lit: bool,
 ) {
-    let ui = &theme.ui;
-    let (x, y, w, h) = bar_rect(width);
-    for (grow, alpha) in [(6.0, 16), (3.0, 28)] {
-        painter.fill(
-            x - grow,
-            y - grow + 1.5,
-            w + 2.0 * grow,
-            h + 2.0 * grow,
-            search::RADIUS + grow,
-            Rgba {
-                r: 0,
-                g: 0,
-                b: 0,
-                a: alpha,
-            },
-        );
-    }
-    painter.fill(x, y, w, h, search::RADIUS, ui.overlay_bg);
-    painter.stroke(x, y, w, h, search::RADIUS, 1.0, theme.blocks.table_border);
+    let panel = bar_rect(width);
+    let field = search::boxed(panel);
+    let (x, y, w, h) = field;
+    // The frame and the box change with no key: painted once and kept.
+    let mut key = vec![search::STILL_GOTO];
+    key.extend(parts::rect_key(panel));
+    key.extend(parts::panel_key(theme));
+    parts::still(painter, Slot::Panel, &key, |painter| {
+        parts::frame(painter, theme, panel);
+        parts::field_box(painter, theme, field, FIELD_RADIUS, Field::Keys);
+    });
 
     let count = format!("of {}", state.lines);
-    let count_w = painter.measure(&count, CODE_FAMILY, search::COUNTER_SIZE, 400);
-    painter.text(
-        x + w - search::PAD - count_w,
-        y + 10.0 + search::TEXT_DROP + (search::QUERY_SIZE - search::COUNTER_SIZE) * 1.1,
-        &count,
-        CODE_FAMILY,
-        search::COUNTER_SIZE,
-        400,
-        theme.blocks.frontmatter_fg,
-    );
-    let avail = w - 2.0 * search::PAD - count_w - 12.0;
+    let size = search::COUNTER_SIZE;
+    let count_w = painter.measure(&count, CODE_FAMILY, size, 400);
+    let count_x = x + w - search::INSIDE - count_w;
+    let count_top = parts::centered_top_in(painter, CODE_FAMILY, y, h, size, 400);
+    let dim = secondary(theme.ui.overlay_fg);
+    painter.text(count_x, count_top, &count, CODE_FAMILY, size, 400, dim);
+    let left = x + search::INSIDE;
     state.view = search::draw_field(
         painter,
         theme,
         &state.field,
-        x + search::PAD,
-        y + 10.0,
-        avail,
-        "line:column",
+        left,
+        y + search::LINE_Y,
+        (count_x - search::INSIDE - left).max(0.0),
+        "Line:column",
         true,
         caret_lit,
         state.view.window.start,

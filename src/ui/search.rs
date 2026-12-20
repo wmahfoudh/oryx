@@ -13,6 +13,9 @@ use crate::paint::painter::Painter;
 use crate::style::fonts::CODE_FAMILY;
 use crate::style::theme::{Rgba, Theme};
 use crate::ui::compose;
+use crate::ui::icons::Sign;
+use crate::ui::overlay::{accent_fill, secondary};
+use crate::ui::parts::{self, Field, Slot, FIELD_H, FIELD_RADIUS};
 use crate::ui::selection::{self, block_pieces, ModelPos, Piece, Selection};
 use crate::ui::textfield::TextField;
 
@@ -21,18 +24,86 @@ use crate::ui::textfield::TextField;
 const BLOCK_SEP: char = '\u{1}';
 
 const BAR_WIDTH: f32 = 344.0;
-pub(crate) const BAR_HEIGHT: f32 = 40.0;
+/// A panel over the document's top-right corner is this far from the
+/// window's top and right edges.
 pub(crate) const MARGIN: f32 = 16.0;
-pub(crate) const PAD: f32 = 16.0;
-pub(crate) const RADIUS: f32 = 20.0;
-pub(crate) const QUERY_SIZE: f32 = 15.0;
-pub(crate) const COUNTER_SIZE: f32 = 13.0;
-const TOGGLE_W: f32 = 26.0;
-const TOGGLE_H: f32 = 22.0;
-const ROW_H: f32 = 36.0;
-/// The glyphs sit this much below the row's top, so the text's caps
-/// stand centered on the caret and the pill, level with the toggle.
+/// Around the boxes of such a panel, then between two boxes.
+pub(crate) const PAD: f32 = 6.0;
+const GAP: f32 = 5.0;
+/// The height of a panel of one box.
+pub(crate) const PANEL_H: f32 = 2.0 * PAD + FIELD_H;
+/// The text of a field starts this far inside its box: after its sign,
+/// or with no sign.
+const AFTER_SIGN: f32 = 29.0;
+pub(crate) const INSIDE: f32 = 10.0;
+/// A sign: its side, and its left inside the box.
+const SIGN: f32 = 12.0;
+const SIGN_X: f32 = 9.0;
+/// The line of a field starts this far under its box's top. It has
+/// the height of the selection, 22 px, centered in the box.
+pub(crate) const LINE_Y: f32 = 5.0;
+pub(crate) const QUERY_SIZE: f32 = 14.0;
+/// The small texts at the right of a box: the count, the mark.
+pub(crate) const COUNTER_SIZE: f32 = 12.0;
+const TOGGLE_W: f32 = 23.0;
+const TOGGLE_H: f32 = 18.0;
+/// From a box's right edge to what it holds there, then between the
+/// mark and the count, then between the field's text and the count.
+const EDGE: f32 = 6.0;
+const BESIDE: f32 = 8.0;
+/// The glyphs sit this much below the line's top, so the text's caps
+/// stand centered on the caret.
 pub(crate) const TEXT_DROP: f32 = 2.0;
+const REPLACE_ALL: parts::Hint = ("Ctrl+Enter", "All");
+
+type Rect = (f32, f32, f32, f32);
+
+/// The places of the panel's parts in a window `width` wide: the paint
+/// and the mouse read the same ones.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Seat {
+    pub panel: Rect,
+    pub find: Rect,
+    /// The box of the replace field, when the panel has that row.
+    pub replace: Option<Rect>,
+    /// The regex mark, at the right of the find box.
+    pub toggle: Rect,
+}
+
+pub(crate) fn seat(width: f32, replace_row: bool) -> Seat {
+    let x = (width - BAR_WIDTH - MARGIN).max(MARGIN);
+    let y = MARGIN;
+    let boxes = if replace_row {
+        2.0 * FIELD_H + GAP
+    } else {
+        FIELD_H
+    };
+    let find = boxed((x, y, BAR_WIDTH, PANEL_H));
+    let below = (find.0, find.1 + FIELD_H + GAP, find.2, FIELD_H);
+    let toggle = (
+        find.0 + find.2 - EDGE - TOGGLE_W,
+        find.1 + (FIELD_H - TOGGLE_H) / 2.0,
+        TOGGLE_W,
+        TOGGLE_H,
+    );
+    Seat {
+        panel: (x, y, BAR_WIDTH, 2.0 * PAD + boxes),
+        find,
+        replace: replace_row.then_some(below),
+        toggle,
+    }
+}
+
+/// The box of a panel of one box.
+pub(crate) fn boxed(panel: Rect) -> Rect {
+    let (x, y, w, _) = panel;
+    (x + PAD, y + PAD, (w - 2.0 * PAD).max(0.0), FIELD_H)
+}
+
+fn holds(rect: Rect, px: f32, py: f32) -> bool {
+    let (x, y, w, h) = rect;
+    (x..x + w).contains(&px) && (y..y + h).contains(&py)
+}
 
 /// Where the search goes on from after a replace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,12 +223,13 @@ impl SearchState {
     }
 }
 
-/// The floating pill over the document's top-right corner: query on the
-/// left, match counter on the right, in the theme's overlay colors. The
-/// fields' views are refreshed for the mouse. `caret_lit` is the blink's
-/// lit half while the bar has the keys. `composing` is the composing
-/// text of an input method while the bar has the keys: the field the
-/// keyboard feeds draws it.
+/// The panel over the document's top-right corner: a box per field,
+/// the find box with the count and the regex mark at its right, the
+/// replace box with the key that replaces all. The fields' views are
+/// refreshed for the mouse. `caret_lit` is the blink's lit half while
+/// the panel has the keys. `composing` is the composing text of an
+/// input method while the panel has the keys: the field the keyboard
+/// feeds draws it.
 pub fn draw_bar(
     painter: &mut Painter,
     theme: &Theme,
@@ -166,59 +238,29 @@ pub fn draw_bar(
     caret_lit: bool,
     composing: Option<Shown>,
 ) {
-    let ui = &theme.ui;
-    let x = (width - BAR_WIDTH - MARGIN).max(MARGIN);
-    let y = MARGIN;
-    let height = if state.replace.is_some() {
-        BAR_HEIGHT + ROW_H
+    let fg = theme.ui.overlay_fg;
+    let seat = seat(width, state.replace.is_some());
+    let on_replace = state.replace_focused();
+    let find_state = if state.error {
+        Field::Wrong
+    } else if on_replace {
+        Field::Rest
     } else {
-        BAR_HEIGHT
+        Field::Keys
     };
-    for (grow, alpha) in [(6.0, 16), (3.0, 28)] {
-        painter.fill(
-            x - grow,
-            y - grow + 1.5,
-            BAR_WIDTH + 2.0 * grow,
-            height + 2.0 * grow,
-            RADIUS + grow,
-            Rgba {
-                r: 0,
-                g: 0,
-                b: 0,
-                a: alpha,
-            },
-        );
-    }
-    painter.fill(x, y, BAR_WIDTH, height, RADIUS, ui.overlay_bg);
-    let border = if state.error {
-        theme.alerts.caution
-    } else {
-        theme.blocks.table_border
-    };
-    painter.stroke(x, y, BAR_WIDTH, height, RADIUS, 1.0, border);
+    let regex = state.regex;
+    let hint_w = parts::hint_width(painter, REPLACE_ALL);
+    // The frame, the boxes, the signs, the mark and the key change
+    // with none of the letters typed: they are painted once and kept.
+    let mut key = vec![STILL_SEARCH, find_state as u32, u32::from(on_replace)];
+    key.push(u32::from(regex));
+    key.extend(parts::rect_key(seat.panel));
+    key.extend(parts::panel_key(theme));
+    parts::still(painter, Slot::Panel, &key, |painter| {
+        paint_still(painter, theme, &seat, find_state, on_replace, regex, hint_w);
+    });
 
-    // The regex toggle, drawn on the selection background while active.
-    let toggle_x = x + BAR_WIDTH - 10.0 - TOGGLE_W;
-    let toggle_y = y + (BAR_HEIGHT - TOGGLE_H) / 2.0;
-    if state.regex {
-        painter.fill(toggle_x, toggle_y, TOGGLE_W, TOGGLE_H, 6.0, ui.selection_bg);
-    }
-    let label_w = painter.measure(".*", CODE_FAMILY, COUNTER_SIZE, 600);
-    let label_color = if state.regex {
-        ui.overlay_fg
-    } else {
-        theme.blocks.frontmatter_fg
-    };
-    painter.text(
-        toggle_x + (TOGGLE_W - label_w) / 2.0,
-        toggle_y + 2.0,
-        ".*",
-        CODE_FAMILY,
-        COUNTER_SIZE,
-        600,
-        label_color,
-    );
-
+    let (fx, fy, _, _) = seat.find;
     let counter = if state.query.is_empty() || state.error {
         String::new()
     } else {
@@ -233,12 +275,13 @@ pub fn draw_bar(
     let counter_color = if !state.query.is_empty() && state.matches.is_empty() {
         theme.alerts.caution
     } else {
-        theme.blocks.frontmatter_fg
+        secondary(fg)
     };
-    // Tops differ by the ascent difference so both texts share a baseline.
+    let counter_x = seat.toggle.0 - BESIDE - counter_w;
+    let counter_top = parts::centered_top_in(painter, CODE_FAMILY, fy, FIELD_H, COUNTER_SIZE, 400);
     painter.text(
-        toggle_x - 10.0 - counter_w,
-        y + 10.0 + TEXT_DROP + (QUERY_SIZE - COUNTER_SIZE) * 1.1,
+        counter_x,
+        counter_top,
         &counter,
         CODE_FAMILY,
         COUNTER_SIZE,
@@ -246,57 +289,99 @@ pub fn draw_bar(
         counter_color,
     );
 
-    let avail = toggle_x - 10.0 - counter_w - 12.0 - (x + PAD);
+    let left = fx + AFTER_SIGN;
     state.query_view = draw_field(
         painter,
         theme,
         &state.query,
-        x + PAD,
-        y + 10.0,
-        avail,
-        "find",
-        !state.replace_focused(),
+        left,
+        fy + LINE_Y,
+        (counter_x - BESIDE - left).max(0.0),
+        "Find",
+        !on_replace,
         caret_lit,
         state.query_view.window.start,
         composing,
     );
 
-    if let Some(row) = state.replace.as_ref() {
-        painter.line(
-            x + PAD,
-            y + BAR_HEIGHT - 1.0,
-            x + BAR_WIDTH - PAD,
-            y + BAR_HEIGHT - 1.0,
-            1.0,
-            theme.blocks.table_border,
-        );
-        // The replace-all hint sits where the counter does above, in
-        // the same face and color.
-        let hint = "Ctrl+\u{23CE} all";
-        let hint_w = painter.measure(hint, CODE_FAMILY, COUNTER_SIZE, 400);
-        painter.text(
-            x + BAR_WIDTH - PAD - hint_w,
-            y + BAR_HEIGHT + 7.0 + TEXT_DROP + (QUERY_SIZE - COUNTER_SIZE) * 1.1,
-            hint,
-            CODE_FAMILY,
-            COUNTER_SIZE,
-            400,
-            theme.blocks.frontmatter_fg,
-        );
+    if let (Some(row), Some(below)) = (state.replace.as_ref(), seat.replace) {
+        let (bx, by, bw, _) = below;
+        let hint_x = bx + bw - BESIDE - hint_w;
+        let left = bx + AFTER_SIGN;
         state.replace_view = draw_field(
             painter,
             theme,
             &row.field,
-            x + PAD,
-            y + BAR_HEIGHT + 7.0,
-            BAR_WIDTH - 2.0 * PAD - hint_w - 12.0,
-            "replace",
+            left,
+            by + LINE_Y,
+            (hint_x - BESIDE - left).max(0.0),
+            "Replace",
             row.focused,
             caret_lit,
             state.replace_view.window.start,
             composing,
         );
     }
+}
+
+/// The first word of the key of each panel that keeps its still part.
+const STILL_SEARCH: u32 = 1;
+pub(crate) const STILL_GOTO: u32 = 2;
+pub(crate) const STILL_PATH: u32 = 3;
+
+/// The part of the panel that no typed letter changes: the frame, the
+/// two boxes with the outline of their state, their signs, the regex
+/// mark, and the key that replaces all.
+fn paint_still(
+    painter: &mut Painter,
+    theme: &Theme,
+    seat: &Seat,
+    find_state: Field,
+    on_replace: bool,
+    regex: bool,
+    hint_w: f32,
+) {
+    let ui = &theme.ui;
+    let fg = ui.overlay_fg;
+    parts::frame(painter, theme, seat.panel);
+    parts::field_box(painter, theme, seat.find, FIELD_RADIUS, find_state);
+    sign_in(painter, Sign::Find, seat.find, secondary(fg));
+
+    // The regex mark, tinted as a current row while it is on.
+    let (tx, ty, tw, th) = seat.toggle;
+    let mark = if regex {
+        painter.fill(tx, ty, tw, th, 5.0, accent_fill(ui.sidebar_dir));
+        parts::current_text(ui.sidebar_dir, fg, ui.overlay_bg)
+    } else {
+        secondary(fg)
+    };
+    let mark_w = painter.measure(".*", CODE_FAMILY, COUNTER_SIZE, 600);
+    let mark_top = parts::centered_top_in(painter, CODE_FAMILY, ty, th, COUNTER_SIZE, 600);
+    painter.text(
+        tx + (tw - mark_w) / 2.0,
+        mark_top,
+        ".*",
+        CODE_FAMILY,
+        COUNTER_SIZE,
+        600,
+        mark,
+    );
+
+    if let Some(below) = seat.replace {
+        let (bx, by, bw, _) = below;
+        let keys = if on_replace { Field::Keys } else { Field::Rest };
+        parts::field_box(painter, theme, below, FIELD_RADIUS, keys);
+        sign_in(painter, Sign::Replace, below, secondary(fg));
+        let hint_x = bx + bw - BESIDE - hint_w;
+        let hint_y = by + (FIELD_H - parts::CAP_H) / 2.0;
+        parts::hints(painter, hint_x, hint_y, hint_w, &[REPLACE_ALL], fg);
+    }
+}
+
+/// The sign of a field, at the left of its box.
+fn sign_in(painter: &mut Painter, sign: Sign, field: Rect, color: Rgba) {
+    let (x, y, _, h) = field;
+    parts::sign(painter, sign, x + SIGN_X, y + (h - SIGN) / 2.0, SIGN, color);
 }
 
 /// What a click at logical window coordinates lands on in the bar.
@@ -306,25 +391,20 @@ pub enum BarHit {
     Replace,
 }
 
-/// The bar element under a point, `None` outside the pill; the geometry
-/// mirrors `draw_bar`.
+/// The part of the panel under a point, `None` outside the panel. The
+/// air around a box belongs to the nearest box.
 pub fn bar_hit(width: f32, replace_row: bool, px: f32, py: f32) -> Option<BarHit> {
-    let x = (width - BAR_WIDTH - MARGIN).max(MARGIN);
-    let height = if replace_row {
-        BAR_HEIGHT + ROW_H
-    } else {
-        BAR_HEIGHT
-    };
-    if !(x..x + BAR_WIDTH).contains(&px) || !(MARGIN..MARGIN + height).contains(&py) {
+    let seat = seat(width, replace_row);
+    if !holds(seat.panel, px, py) {
         return None;
     }
-    if toggle_hit(width, px, py) {
+    if holds(seat.toggle, px, py) {
         return Some(BarHit::Toggle);
     }
-    if replace_row && py >= MARGIN + BAR_HEIGHT {
-        return Some(BarHit::Replace);
+    match seat.replace {
+        Some((_, top, _, _)) if py >= top - GAP / 2.0 => Some(BarHit::Replace),
+        _ => Some(BarHit::Query),
     }
-    Some(BarHit::Query)
 }
 
 /// One field row: windowed text with the caret kept visible, the
@@ -377,7 +457,7 @@ pub(crate) fn draw_field(
                 left + from - 2.0,
                 top - 1.0,
                 to - from + 4.0,
-                BAR_HEIGHT - 18.0,
+                22.0,
                 4.0,
                 ui.selection_bg,
             );
@@ -393,7 +473,7 @@ pub(crate) fn draw_field(
             CODE_FAMILY,
             QUERY_SIZE,
             400,
-            theme.blocks.frontmatter_fg,
+            secondary(ui.overlay_fg),
         );
     } else {
         painter.text(
@@ -501,12 +581,9 @@ pub(crate) fn draw_field(
 }
 
 /// Whether a point in logical window coordinates lands on the regex
-/// toggle; the geometry mirrors `draw_bar`.
+/// mark.
 pub fn toggle_hit(width: f32, px: f32, py: f32) -> bool {
-    let x = (width - BAR_WIDTH - MARGIN).max(MARGIN);
-    let toggle_x = x + BAR_WIDTH - 10.0 - TOGGLE_W;
-    let toggle_y = MARGIN + (BAR_HEIGHT - TOGGLE_H) / 2.0;
-    (toggle_x..toggle_x + TOGGLE_W).contains(&px) && (toggle_y..toggle_y + TOGGLE_H).contains(&py)
+    holds(seat(width, false).toggle, px, py)
 }
 
 /// The slice of a long query that gets drawn, as a byte range that always
@@ -3071,5 +3148,254 @@ mod tests {
             replacement_texts(&doc, r"(\w)(\w)", "$$\\n"),
             ["$\n", "$\n"]
         );
+    }
+
+    /// A panel with `query` typed, the caret at its end.
+    fn panel(query: &str, replace: Option<(&str, bool)>) -> SearchState {
+        let mut field = TextField::new(query);
+        field.set_caret(query.len());
+        SearchState {
+            query: field,
+            query_view: FieldView::default(),
+            replace_view: FieldView::default(),
+            regex: false,
+            error: false,
+            replace: replace.map(|(text, focused)| ReplaceRow {
+                field: TextField::new(text),
+                focused,
+            }),
+            seek: None,
+            doc_intent: false,
+            matches: Vec::new(),
+            rects: Vec::new(),
+            rects_scroll: 0.0,
+            current: 0,
+            stale: false,
+            asked: false,
+            settle: false,
+        }
+    }
+
+    fn painted(state: &mut SearchState, theme: &Theme, size: (u32, u32)) -> Pixmap {
+        let mut fonts = FontStore::new();
+        let mut pixmap = Pixmap::new(size.0, size.1).unwrap();
+        let mut painter = Painter::new(&mut pixmap, &mut fonts, None, 1.0);
+        let (w, h) = (size.0 as f32, size.1 as f32);
+        painter.fill(0.0, 0.0, w, h, 0.0, theme.ui.overlay_bg);
+        draw_bar(&mut painter, theme, state, w, true, None);
+        drop(painter);
+        pixmap
+    }
+
+    fn pixel(pixmap: &Pixmap, x: f32, y: f32) -> (u8, u8, u8) {
+        let p = pixmap.pixel(x as u32, y as u32).unwrap();
+        (p.red(), p.green(), p.blue())
+    }
+
+    fn color(c: Rgba) -> (u8, u8, u8) {
+        (c.r, c.g, c.b)
+    }
+
+    /// The panel keeps its place and its width, and has a box per
+    /// field inside its frame, the replace box under the find box.
+    #[test]
+    fn the_panel_has_a_box_per_field_inside_its_frame() {
+        let one = seat(1000.0, false);
+        assert_eq!(one.panel, (1000.0 - 344.0 - 16.0, 16.0, 344.0, 42.0));
+        assert_eq!(one.find, (one.panel.0 + 6.0, 22.0, 332.0, 30.0));
+        assert_eq!(one.replace, None);
+        let two = seat(1000.0, true);
+        assert_eq!(two.panel.3, 77.0);
+        assert_eq!(two.find, one.find);
+        let below = two.replace.expect("the replace box");
+        assert_eq!(below, (one.find.0, 22.0 + 30.0 + 5.0, 332.0, 30.0));
+        assert_eq!(
+            below.1 + below.3 + PAD,
+            two.panel.1 + two.panel.3,
+            "the air under the last box is the air above the first"
+        );
+        // A window narrower than the panel: the panel starts at the
+        // window's margin.
+        assert_eq!(seat(200.0, false).panel.0, MARGIN);
+    }
+
+    /// The mouse reads the places the paint used: the mark, the two
+    /// boxes, and the air of the panel, which goes to the nearest box.
+    #[test]
+    fn a_click_lands_on_the_part_the_panel_shows_there() {
+        let width = 1000.0;
+        let seat = seat(width, true);
+        let (tx, ty, tw, th) = seat.toggle;
+        let hit = |x: f32, y: f32| bar_hit(width, true, x, y);
+        assert!(matches!(
+            hit(tx + tw / 2.0, ty + th / 2.0),
+            Some(BarHit::Toggle)
+        ));
+        assert!(toggle_hit(width, tx + 1.0, ty + 1.0));
+        assert!(toggle_hit(width, tx + tw - 1.0, ty + th - 1.0));
+        assert!(!toggle_hit(width, tx - 1.0, ty + th / 2.0), "left of it");
+        assert!(!toggle_hit(width, tx + tw / 2.0, ty - 1.0), "above it");
+        let (fx, fy, fw, fh) = seat.find;
+        assert!(
+            tx + tw <= fx + fw && ty >= fy && ty + th <= fy + fh,
+            "the mark is inside the find box"
+        );
+        assert!(matches!(hit(fx + 40.0, fy + 10.0), Some(BarHit::Query)));
+        assert!(matches!(hit(fx + 3.0, fy + 3.0), Some(BarHit::Query)));
+        let (bx, by, _, bh) = seat.replace.unwrap();
+        assert!(matches!(hit(bx + 40.0, by + 10.0), Some(BarHit::Replace)));
+        // The air between the two boxes, by its halves.
+        assert!(matches!(hit(bx + 40.0, fy + fh + 1.0), Some(BarHit::Query)));
+        assert!(matches!(hit(bx + 40.0, by - 1.0), Some(BarHit::Replace)));
+        // The air around the boxes is still the panel.
+        let (px, py, pw, ph) = seat.panel;
+        assert!(matches!(hit(px + 1.0, py + 1.0), Some(BarHit::Query)));
+        assert!(matches!(
+            hit(px + pw - 1.0, by + bh + 2.0),
+            Some(BarHit::Replace)
+        ));
+        assert!(hit(px - 1.0, py + 5.0).is_none(), "left of the panel");
+        assert!(hit(px + 5.0, py + ph).is_none(), "under the panel");
+        // With no replace row, the place of that row is the page's.
+        assert!(bar_hit(width, false, bx + 40.0, by + 10.0).is_none());
+        assert!(matches!(
+            bar_hit(width, false, fx + 40.0, fy + 10.0),
+            Some(BarHit::Query)
+        ));
+    }
+
+    /// The box of the field that has the keys has the accent outline,
+    /// the other box none, and the find box a red one while the regex
+    /// does not compile.
+    #[test]
+    fn the_outline_of_a_box_says_which_field_has_the_keys() {
+        let theme = Theme::default_dark();
+        let (accent, red) = (color(theme.ui.sidebar_dir), color(theme.alerts.caution));
+        let seat = seat(400.0, true);
+        let top_of = |rect: Rect| (rect.0 + rect.2 / 2.0, rect.1);
+        let (find, replace) = (top_of(seat.find), top_of(seat.replace.unwrap()));
+
+        let mut state = panel("oryx", Some(("", false)));
+        let shot = painted(&mut state, &theme, (400, 110));
+        assert_eq!(pixel(&shot, find.0, find.1), accent, "find has the keys");
+        assert_ne!(pixel(&shot, replace.0, replace.1), accent);
+        assert_ne!(
+            pixel(&shot, replace.0, replace.1 + 2.0),
+            color(theme.ui.overlay_bg),
+            "the box at rest shows by its fill"
+        );
+
+        let mut state = panel("oryx", Some(("r", true)));
+        let shot = painted(&mut state, &theme, (400, 110));
+        assert_ne!(pixel(&shot, find.0, find.1), accent);
+        assert_eq!(pixel(&shot, replace.0, replace.1), accent);
+
+        let mut state = panel("w[a-z", Some(("", false)));
+        state.error = true;
+        let shot = painted(&mut state, &theme, (400, 110));
+        assert_eq!(pixel(&shot, find.0, find.1), red, "a regex that fails");
+        let mut state = panel("w[a-z", Some(("", true)));
+        state.error = true;
+        let shot = painted(&mut state, &theme, (400, 110));
+        assert_eq!(pixel(&shot, find.0, find.1), red, "with the keys below too");
+        assert_eq!(pixel(&shot, replace.0, replace.1), accent);
+    }
+
+    /// The regex mark is tinted while the regex is on, and has no fill
+    /// while it is off.
+    #[test]
+    fn the_regex_mark_is_tinted_while_it_is_on() {
+        let theme = Theme::default_dark();
+        let seat = seat(400.0, false);
+        // A corner of the mark, clear of its two characters.
+        let at = (seat.toggle.0 + 2.0, seat.toggle.1 + seat.toggle.3 - 2.0);
+        let mut off = panel("oryx", None);
+        let mut on = panel("oryx", None);
+        on.regex = true;
+        let (off, on) = (
+            painted(&mut off, &theme, (400, 80)),
+            painted(&mut on, &theme, (400, 80)),
+        );
+        let ground = pixel(&off, seat.find.0 + 60.0, seat.find.1 + 2.0);
+        assert_eq!(pixel(&off, at.0, at.1), ground, "off: the box alone");
+        assert_ne!(pixel(&on, at.0, at.1), ground, "on: a tint");
+    }
+
+    /// A window with no room for the panel paints without a fault, and
+    /// the fields' views are still given.
+    #[test]
+    fn the_panel_paints_in_a_window_too_small() {
+        let theme = Theme::default_dark();
+        for size in [(120u32, 60u32), (30, 30), (1, 1)] {
+            let mut state = panel("a query longer than the window", Some(("r", true)));
+            state.regex = true;
+            painted(&mut state, &theme, size);
+            assert!(!state.query_view.offsets.is_empty(), "{size:?}");
+        }
+    }
+
+    /// On a canvas of its own, as in the window, the panel keeps its
+    /// still part between two frames. A frame after a change of what
+    /// that part shows, the focus, the regex, a regex that fails, the
+    /// replace row or the theme, has the pixels of a panel painted
+    /// whole.
+    #[test]
+    fn a_kept_panel_shows_what_a_panel_painted_whole_shows() {
+        let dark = Theme::default_dark();
+        let light =
+            crate::style::theme::load_file(std::path::Path::new("themes/github-light.toml"))
+                .expect("the theme loads");
+        let mut fonts = FontStore::new();
+        // The window's way: a canvas with nothing on it.
+        let mut alone = |state: &mut SearchState, theme: &Theme| {
+            let mut pixmap = Pixmap::new(400, 110).unwrap();
+            let mut painter = Painter::new(&mut pixmap, &mut fonts, None, 1.0);
+            draw_bar(&mut painter, theme, state, 400.0, true, None);
+            drop(painter);
+            pixmap.data().to_vec()
+        };
+        // Painted whole: a first fill keeps the panel from its copy.
+        let mut fonts_b = FontStore::new();
+        let mut whole = |state: &mut SearchState, theme: &Theme| {
+            let mut pixmap = Pixmap::new(400, 110).unwrap();
+            let mut painter = Painter::new(&mut pixmap, &mut fonts_b, None, 1.0);
+            painter.fill(
+                0.0,
+                0.0,
+                1.0,
+                1.0,
+                0.0,
+                Rgba {
+                    r: 0,
+                    g: 0,
+                    b: 0,
+                    a: 0,
+                },
+            );
+            draw_bar(&mut painter, theme, state, 400.0, true, None);
+            drop(painter);
+            pixmap.data().to_vec()
+        };
+        let mut steps: Vec<(&str, SearchState, &Theme)> = Vec::new();
+        steps.push(("find", panel("oryx", None), &dark));
+        steps.push(("a letter more", panel("oryxes", None), &dark));
+        let mut on = panel("oryxes", None);
+        on.regex = true;
+        steps.push(("regex on", on, &dark));
+        let mut fails = panel("w[a", None);
+        fails.regex = true;
+        fails.error = true;
+        steps.push(("a regex that fails", fails, &dark));
+        steps.push(("the replace row", panel("oryx", Some(("", false))), &dark));
+        steps.push(("the keys below", panel("oryx", Some(("r", true))), &dark));
+        steps.push(("another theme", panel("oryx", Some(("r", true))), &light));
+        steps.push(("back to find alone", panel("oryx", None), &light));
+        for (name, mut state, theme) in steps {
+            let kept = alone(&mut state, theme);
+            let again = alone(&mut state, theme);
+            let painted = whole(&mut state, theme);
+            assert!(kept == painted, "{name}: the first frame");
+            assert!(again == painted, "{name}: the frame from the copy");
+        }
     }
 }

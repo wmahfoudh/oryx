@@ -11,13 +11,19 @@ use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 
 use crate::input::method::Shown;
 use crate::paint::painter::Painter;
-use crate::style::fonts::CODE_FAMILY;
-use crate::style::theme::{Rgba, Theme};
+use crate::style::fonts::BODY_FAMILY;
+use crate::style::theme::Theme;
+use crate::ui::overlay::secondary;
+use crate::ui::parts::{self, Field, Slot, FIELD_RADIUS};
 use crate::ui::search::{self, FieldView};
 use crate::ui::textfield::TextField;
 
-/// The pill's width when the window has room for it.
+/// The panel's width when the window has room for it.
 pub const BAR_WIDTH: f32 = 560.0;
+/// The ask's word: its left inside the panel's box, then the air
+/// before the field's box.
+const LABEL_X: f32 = 4.0;
+const LABEL_GAP: f32 = 10.0;
 
 /// What the path is for: the flow that asked for the dialog, and goes
 /// on with the path when the field answers.
@@ -141,19 +147,20 @@ pub fn accepts(text: &str) -> bool {
 pub fn bar_rect(width: f32) -> (f32, f32, f32, f32) {
     let w = BAR_WIDTH.min(width - 2.0 * search::MARGIN);
     let x = (width - w - search::MARGIN).max(search::MARGIN);
-    (x, search::MARGIN, w, search::BAR_HEIGHT)
+    (x, search::MARGIN, w, search::PANEL_H)
 }
 
-/// Whether a point at logical window coordinates lies on the pill.
+/// Whether a point at logical window coordinates lies on the panel.
 pub fn bar_hit(width: f32, px: f32, py: f32) -> bool {
     let (x, y, w, h) = bar_rect(width);
     px >= x && px < x + w && py >= y && py < y + h
 }
 
-/// The floating pill over the document's top-right corner, where the
-/// search bar stands: the ask's word on the left, the field after it.
-/// `caret_lit` is the blink's lit half while the field has the keys,
-/// and `composing` the composing text of an input method then.
+/// The panel over the document's top-right corner, where the search
+/// panel stands: the ask's word on the left, the field in its box
+/// after it. `caret_lit` is the blink's lit half while the field has
+/// the keys, and `composing` the composing text of an input method
+/// then.
 pub fn draw_bar(
     painter: &mut Painter,
     theme: &Theme,
@@ -162,47 +169,43 @@ pub fn draw_bar(
     caret_lit: bool,
     composing: Option<Shown>,
 ) {
-    let ui = &theme.ui;
-    let (x, y, w, h) = bar_rect(width);
-    for (grow, alpha) in [(6.0, 16), (3.0, 28)] {
-        painter.fill(
-            x - grow,
-            y - grow + 1.5,
-            w + 2.0 * grow,
-            h + 2.0 * grow,
-            search::RADIUS + grow,
-            Rgba {
-                r: 0,
-                g: 0,
-                b: 0,
-                a: alpha,
-            },
-        );
-    }
-    painter.fill(x, y, w, h, search::RADIUS, ui.overlay_bg);
-    painter.stroke(x, y, w, h, search::RADIUS, 1.0, theme.blocks.table_border);
+    let panel = bar_rect(width);
+    let (bx, by, bw, bh) = search::boxed(panel);
 
     let label = state.label();
-    let label_w = painter.measure(label, CODE_FAMILY, search::COUNTER_SIZE, 400);
+    let label_w = painter.measure(label, BODY_FAMILY, parts::LINE_TEXT, 400);
+    // The box takes what the word leaves.
+    let taken = LABEL_X + label_w + LABEL_GAP;
+    let field = (bx + taken, by, (bw - taken).max(0.0), bh);
+    // The frame and the box change with no key: painted once and kept.
+    let mut key = vec![search::STILL_PATH];
+    key.extend(parts::rect_key(panel));
+    key.extend(parts::rect_key(field));
+    key.extend(parts::panel_key(theme));
+    parts::still(painter, Slot::Panel, &key, |painter| {
+        parts::frame(painter, theme, panel);
+        parts::field_box(painter, theme, field, FIELD_RADIUS, Field::Keys);
+    });
+    let label_top = parts::centered_top(painter, by, bh, parts::LINE_TEXT, 400);
+    let dim = secondary(theme.ui.overlay_fg);
     painter.text(
-        x + search::PAD,
-        y + 10.0 + search::TEXT_DROP + (search::QUERY_SIZE - search::COUNTER_SIZE) * 1.1,
+        bx + LABEL_X,
+        label_top,
         label,
-        CODE_FAMILY,
-        search::COUNTER_SIZE,
+        BODY_FAMILY,
+        parts::LINE_TEXT,
         400,
-        theme.blocks.frontmatter_fg,
+        dim,
     );
-    let left = x + search::PAD + label_w + 12.0;
-    let avail = w - 2.0 * search::PAD - label_w - 12.0;
+    let left = field.0 + search::INSIDE;
     state.view = search::draw_field(
         painter,
         theme,
         &state.field,
         left,
-        y + 10.0,
-        avail,
-        "path",
+        by + search::LINE_Y,
+        (field.2 - 2.0 * search::INSIDE).max(0.0),
+        "Path",
         true,
         caret_lit,
         state.view.window.start,

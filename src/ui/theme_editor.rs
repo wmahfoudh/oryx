@@ -14,7 +14,7 @@ use crate::ui::list::{self, List, Shape};
 use crate::ui::overlay::{
     inside, secondary, with_alpha, Action, Overlay, OverlayResult, PanelDrag, HEADER_H,
 };
-use crate::ui::parts::{self, Hint, Pill, LINE_TEXT, MARGIN, PANEL_W};
+use crate::ui::parts::{self, Field, Hint, Pill, LINE_TEXT, MARGIN, PANEL_W};
 use crate::ui::textfield::TextField;
 use crate::ui::theme_browser::duplicate_path;
 
@@ -460,7 +460,7 @@ impl ThemeEditor {
             ..
         } = self.geometry;
         let ui = &theme.ui;
-        let (fg, accent) = (ui.overlay_fg, ui.sidebar_dir);
+        let fg = ui.overlay_fg;
         let edge = with_alpha(fg, parts::SWATCH_EDGE);
         let outline = |painter: &mut Painter, (x, y, w, h): (f32, f32, f32, f32), color: Rgba| {
             painter.stroke(x + 0.5, y + 0.5, w - 1.0, h - 1.0, CORNER, 1.0, color);
@@ -524,12 +524,12 @@ impl ThemeEditor {
         match &self.hex_entry {
             Some(field) => {
                 let text = field.text();
-                let color = if theme::parse_hex(text).is_some() {
-                    accent
+                let state = if theme::parse_hex(text).is_some() {
+                    Field::Keys
                 } else {
-                    theme.alerts.caution
+                    Field::Wrong
                 };
-                outline(painter, hex, color);
+                parts::field_box(painter, theme, hex, CORNER, state);
                 // A text longer than a color stays in the box.
                 painter.clip(Some((hx + 1.0, hy, hw - 2.0, hh)));
                 let positions = painter.boundaries(text, CODE_FAMILY, HEX_TEXT, 400);
@@ -551,7 +551,7 @@ impl ThemeEditor {
                 offsets = positions;
             }
             None => {
-                outline(painter, hex, parts::faint(fg));
+                parts::field_box(painter, theme, hex, CORNER, Field::Rest);
                 let text = theme::hex_string(now);
                 painter.text(text_x, text_top, &text, CODE_FAMILY, HEX_TEXT, 400, fg);
             }
@@ -1265,9 +1265,9 @@ mod tests {
         assert_eq!(editor.title(&mut painter, 388.0), "nord");
     }
 
-    /// The box of the hex field has a faint outline at rest, the accent
-    /// while the field has the keys, and the caution color while its
-    /// text is no color.
+    /// The box of the hex field is a field's box: a faint fill and no
+    /// outline at rest, the accent while the field has the keys, and
+    /// the caution color while its text is no color.
     #[test]
     fn the_hex_field_shows_whether_it_has_the_keys() {
         let mut fonts = FontStore::new();
@@ -1278,6 +1278,11 @@ mod tests {
         let top = (hx + hw / 2.0, hy);
         let color = |c: Rgba| (c.r, c.g, c.b);
         assert_ne!(rgb(&rest, top.0, top.1), color(theme.ui.sidebar_dir));
+        assert_ne!(
+            rgb(&rest, top.0, top.1),
+            color(theme.ui.overlay_bg),
+            "the box shows at rest"
+        );
         editor.click(hx + 10.0, hy + 10.0);
         assert!(editor.field_has_keys(), "a click on the box opens it");
         let open = drawn(&mut editor, &mut fonts, 1000, 700);

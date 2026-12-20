@@ -3,9 +3,12 @@
 //! else, so two dialogs cannot look apart. Sizes are in the painter's
 //! logical pixels.
 
-use crate::paint::painter::Painter;
+use std::cell::RefCell;
+
+use crate::paint::painter::{Drawn, Painter};
 use crate::style::fonts::BODY_FAMILY;
 use crate::style::theme::{contrast, Preview, Rgba, Theme};
+use crate::ui::icons::{self, Sign};
 use crate::ui::overlay::{self, accent_fill, hover_pill, secondary, with_alpha, HEADER_H};
 
 /// A dialog's width, in a window that has room for it.
@@ -33,7 +36,7 @@ const TITLE: f32 = 16.0;
 pub const LINE_TEXT: f32 = 12.0;
 const CAP_TEXT: f32 = 11.0;
 /// A key in its frame: the height, and the air at each side of the name.
-const CAP_H: f32 = 18.0;
+pub const CAP_H: f32 = 18.0;
 const CAP_PAD: f32 = 5.0;
 /// Between a key's frame and its word, then between two keys of a line
 /// and between two lines of keys.
@@ -177,26 +180,168 @@ pub fn rule(painter: &mut Painter, theme: &Theme, x: f32, y: f32, w: f32) {
 /// The top a line of body text takes so its capitals are centered in a
 /// box of `h` starting at `y`, from the measured ink of a capital.
 pub fn centered_top(painter: &mut Painter, y: f32, h: f32, size: f32, weight: u16) -> f32 {
-    let (top, bottom) = painter.cap_bounds(BODY_FAMILY, size, weight);
+    centered_top_in(painter, BODY_FAMILY, y, h, size, weight)
+}
+
+/// The same for a line of `family`.
+pub fn centered_top_in(
+    painter: &mut Painter,
+    family: &str,
+    y: f32,
+    h: f32,
+    size: f32,
+    weight: u16,
+) -> f32 {
+    let (top, bottom) = painter.cap_bounds(family, size, weight);
     y + (h - (bottom - top)) / 2.0 - top
+}
+
+/// A part over the page that keeps what it painted: each has a copy of
+/// its own, since a notice shows beside an open panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Slot {
+    /// The search panel, the go to line field or the path field: one
+    /// of them shows at a time.
+    Panel,
+    Notice,
+}
+
+/// What a part painted through `still`, with the painter's scale and
+/// the key it was painted from.
+type Kept = Option<(Vec<u32>, Drawn)>;
+
+thread_local! {
+    static STILL: RefCell<[Kept; 2]> = const { RefCell::new([None, None]) };
+}
+
+/// Paints what a part over the page shows that no typed key changes:
+/// the frame, the boxes and the signs of a panel, a notice whole. Such
+/// a part is painted at each frame while it shows, and its rounded
+/// fills are most of its cost: 0.8 ms of 1.0 for the search panel at a
+/// scale of 1.3. The pixels are kept with `key`, which holds each thing
+/// they are painted from, and a frame with the same key copies them. A
+/// painter that has drawn something paints the part itself: the copy
+/// is the whole of what a painter drew. `paint` does not call `still`.
+pub fn still(painter: &mut Painter, slot: Slot, key: &[u32], paint: impl FnOnce(&mut Painter)) {
+    if painter.dirty().is_some() {
+        paint(painter);
+        return;
+    }
+    let scale = painter.scale().to_bits();
+    let kept = STILL.with_borrow_mut(|slots| slots[slot as usize].take());
+    if let Some((from, drawn)) = kept {
+        if from.split_first() == Some((&scale, key)) && painter.put(&drawn) {
+            STILL.with_borrow_mut(|slots| slots[slot as usize] = Some((from, drawn)));
+            return;
+        }
+    }
+    paint(painter);
+    let from = std::iter::once(scale).chain(key.iter().copied()).collect();
+    let kept = painter.drawn().map(|drawn| (from, drawn));
+    STILL.with_borrow_mut(|slots| slots[slot as usize] = kept);
+}
+
+/// A color as a word of a key of `still`.
+pub fn color_key(color: Rgba) -> u32 {
+    u32::from_be_bytes([color.r, color.g, color.b, color.a])
+}
+
+/// The colors a panel's frame and its boxes are painted from, as words
+/// of a key of `still`.
+pub fn panel_key(theme: &Theme) -> [u32; 4] {
+    let ui = &theme.ui;
+    [
+        ui.overlay_bg,
+        ui.overlay_fg,
+        ui.sidebar_dir,
+        theme.alerts.caution,
+    ]
+    .map(color_key)
+}
+
+/// A rectangle as words of a key of `still`.
+pub fn rect_key(rect: (f32, f32, f32, f32)) -> [u32; 4] {
+    [rect.0, rect.1, rect.2, rect.3].map(f32::to_bits)
+}
+
+/// The height of a field's box in a panel.
+pub const FIELD_H: f32 = 30.0;
+/// The corners of such a box.
+pub const FIELD_RADIUS: f32 = 6.0;
+/// The fill of a field's box, a share of the text's color.
+const FIELD_FILL: f32 = 0.06;
+
+/// What the outline of a field's box says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Field {
+    /// Another part has the keys: no outline.
+    Rest,
+    /// The field has the keys: the accent.
+    Keys,
+    /// The field's text is refused: a regex that does not compile, a
+    /// name that is taken, a hex that is no color.
+    Wrong,
+}
+
+/// The box of a field, over a panel: a faint fill, and the outline of
+/// its state.
+pub fn field_box(
+    painter: &mut Painter,
+    theme: &Theme,
+    rect: (f32, f32, f32, f32),
+    radius: f32,
+    state: Field,
+) {
+    let (x, y, w, h) = rect;
+    if w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    let fill = with_alpha(theme.ui.overlay_fg, FIELD_FILL);
+    painter.fill(x, y, w, h, radius, fill);
+    let edge = match state {
+        Field::Rest => return,
+        Field::Keys => theme.ui.sidebar_dir,
+        Field::Wrong => theme.alerts.caution,
+    };
+    // Half a pixel inside, as the frame of a dialog.
+    painter.stroke(x + 0.5, y + 0.5, w - 1.0, h - 1.0, radius, 1.0, edge);
+}
+
+/// Draws `sign` in a square `side` wide whose top left is at `x`, `y`.
+pub fn sign(painter: &mut Painter, which: Sign, x: f32, y: f32, side: f32, color: Rgba) {
+    let pixels = (side * painter.scale()).round() as u32;
+    if let Some(mask) = icons::sign(which, pixels) {
+        painter.mask(x, y, mask.width, &mask.alpha, color);
+    }
 }
 
 /// A key of a footer: the name in its frame, then what the key does.
 pub type Hint = (&'static str, &'static str);
 
 /// The width of a key's frame. A short name gets a square.
-fn cap_width(painter: &mut Painter, name: &str) -> f32 {
+pub fn cap_width(painter: &mut Painter, name: &str) -> f32 {
     let name_w = painter.measure(name, BODY_FAMILY, CAP_TEXT, 400);
     (name_w + 2.0 * CAP_PAD).max(CAP_H).ceil()
 }
 
 /// Draws a key's name in a frame `w` wide whose top left is at `x`, `y`.
 pub fn key_cap(painter: &mut Painter, x: f32, y: f32, w: f32, name: &str, fg: Rgba) {
+    key_cap_in(painter, x, y, w, name, fg, fg);
+}
+
+/// The same with the name in a color of its own, `ink`: the frame
+/// stays the one of the panel's text, `fg`.
+pub fn key_cap_in(painter: &mut Painter, x: f32, y: f32, w: f32, name: &str, fg: Rgba, ink: Rgba) {
     painter.fill(x, y, w, CAP_H, 4.0, faint(fg));
     let name_w = painter.measure(name, BODY_FAMILY, CAP_TEXT, 400);
     let top = centered_top(painter, y, CAP_H, CAP_TEXT, 400);
     let left = x + (w - name_w) / 2.0;
-    painter.text(left, top, name, BODY_FAMILY, CAP_TEXT, 400, fg);
+    painter.text(left, top, name, BODY_FAMILY, CAP_TEXT, 400, ink);
+}
+
+/// The width a key takes with its word.
+pub fn hint_width(painter: &mut Painter, hint: Hint) -> f32 {
+    hint_widths(painter, &[hint])[0]
 }
 
 /// Where each key of a footer goes in a `room`: its line and its x. A
@@ -573,5 +718,182 @@ mod tests {
         );
         let width = painter.measure(&cut, BODY_FAMILY, TEXT, 400);
         assert!(width <= 200.0, "the cut title fits the row: {width}");
+    }
+
+    fn canvas(theme: &Theme, draw: impl FnOnce(&mut Painter)) -> Pixmap {
+        let mut fonts = FontStore::new();
+        let mut pixmap = Pixmap::new(120, 50).unwrap();
+        let mut painter = Painter::new(&mut pixmap, &mut fonts, None, 1.0);
+        painter.fill(0.0, 0.0, 120.0, 50.0, 0.0, theme.ui.overlay_bg);
+        draw(&mut painter);
+        drop(painter);
+        pixmap
+    }
+
+    fn rgb_at(pixmap: &Pixmap, x: u32, y: u32) -> (u8, u8, u8) {
+        let p = pixmap.pixel(x, y).unwrap();
+        (p.red(), p.green(), p.blue())
+    }
+
+    /// A field's box has its fill in each state, and the outline of
+    /// its state: none at rest, the accent with the keys, the caution
+    /// color for a text that is refused.
+    #[test]
+    fn a_fields_box_has_the_outline_of_its_state() {
+        let theme = Theme::default_dark();
+        let ui = &theme.ui;
+        let rgb = |c: Rgba| (c.r, c.g, c.b);
+        let rect = (10.0, 10.0, 100.0, FIELD_H);
+        let shot =
+            |state: Field| canvas(&theme, |p| field_box(p, &theme, rect, FIELD_RADIUS, state));
+        let (rest, keys, wrong) = (shot(Field::Rest), shot(Field::Keys), shot(Field::Wrong));
+        // The fill is the painter's own mix of the text's color over
+        // the panel: read where it is painted.
+        let fill = rgb_at(&rest, 60, 25);
+        assert_ne!(fill, rgb(ui.overlay_bg), "the fill shows");
+        for (name, pixmap) in [("rest", &rest), ("keys", &keys), ("wrong", &wrong)] {
+            assert_eq!(rgb_at(pixmap, 60, 25), fill, "{name}: the fill");
+            assert_eq!(rgb_at(pixmap, 60, 5), rgb(ui.overlay_bg), "{name}: outside");
+        }
+        // The top edge, at the middle of the box's width.
+        assert_eq!(rgb_at(&rest, 60, 10), fill, "no outline at rest");
+        assert_eq!(rgb_at(&keys, 60, 10), rgb(ui.sidebar_dir));
+        assert_eq!(rgb_at(&wrong, 60, 10), rgb(theme.alerts.caution));
+        // A box with no room paints nothing.
+        let none = canvas(&theme, |p| {
+            field_box(
+                p,
+                &theme,
+                (10.0, 10.0, 0.0, FIELD_H),
+                FIELD_RADIUS,
+                Field::Keys,
+            );
+            field_box(
+                p,
+                &theme,
+                (10.0, 10.0, -5.0, FIELD_H),
+                FIELD_RADIUS,
+                Field::Keys,
+            );
+        });
+        assert_eq!(rgb_at(&none, 10, 25), rgb(ui.overlay_bg));
+    }
+
+    /// In each shipped theme the fill of a field's box shows on the
+    /// panel, and the accent outline shows on the fill.
+    #[test]
+    fn a_fields_box_shows_in_each_shipped_theme() {
+        for entry in theme::scan(std::path::Path::new("themes")) {
+            let ui = theme::load_file(&entry.path).unwrap().ui;
+            let fill = over(with_alpha(ui.overlay_fg, FIELD_FILL), ui.overlay_bg);
+            let shows = contrast(fill, ui.overlay_bg);
+            assert!(shows >= 1.05, "{}: the fill at {shows:.2}", entry.name);
+            let edge = contrast(ui.sidebar_dir, fill);
+            assert!(edge >= 1.9, "{}: the outline at {edge:.2}", entry.name);
+        }
+    }
+
+    /// A key's name can have a color of its own, and its frame stays
+    /// the one of the panel's text.
+    #[test]
+    fn a_keys_name_can_have_its_own_color() {
+        let theme = Theme::default_dark();
+        let fg = theme.ui.overlay_fg;
+        let red = theme.alerts.caution;
+        let plain = canvas(&theme, |p| key_cap(p, 10.0, 10.0, 34.0, "D", fg));
+        let inked = canvas(&theme, |p| key_cap_in(p, 10.0, 10.0, 34.0, "D", fg, red));
+        // A corner of the frame, clear of the letter.
+        assert_eq!(rgb_at(&plain, 13, 12), rgb_at(&inked, 13, 12), "one frame");
+        let reddest = |pixmap: &Pixmap| {
+            (10..44)
+                .flat_map(|x| (10..28).map(move |y| (x, y)))
+                .map(|(x, y)| rgb_at(pixmap, x, y))
+                .map(|(r, g, _)| i32::from(r) - i32::from(g))
+                .max()
+                .unwrap()
+        };
+        assert!(reddest(&inked) > reddest(&plain) + 60, "the letter is red");
+    }
+
+    /// A sign is drawn in the color asked, inside its square.
+    #[test]
+    fn a_sign_is_drawn_in_its_square() {
+        let theme = Theme::default_dark();
+        let fg = theme.ui.overlay_fg;
+        for which in Sign::ALL {
+            let shot = canvas(&theme, |p| sign(p, which, 20.0, 20.0, 12.0, fg));
+            let ground = rgb_at(&shot, 2, 2);
+            let mut inside = 0;
+            for x in 0..120 {
+                for y in 0..50 {
+                    if rgb_at(&shot, x, y) != ground {
+                        assert!(
+                            (20..32).contains(&x) && (20..32).contains(&y),
+                            "{which:?} at {x}, {y}"
+                        );
+                        inside += 1;
+                    }
+                }
+            }
+            assert!(inside > 10, "{which:?} has ink: {inside}");
+        }
+    }
+
+    /// The still part of a panel is painted once for a key and copied
+    /// after it, pixel for pixel. Another key, another scale, another
+    /// canvas or a painter that has drawn already paints it again.
+    #[test]
+    fn the_still_part_is_painted_once_for_a_key() {
+        let theme = Theme::default_dark();
+        let mut fonts = FontStore::new();
+        let rect = (10.0, 10.0, 80.0, 30.0);
+        let paints = std::cell::Cell::new(0);
+        let mut shot = |key: &[u32], scale: f32, size: (u32, u32), first: bool| {
+            let mut pixmap = Pixmap::new(size.0, size.1).unwrap();
+            let mut painter = Painter::new(&mut pixmap, &mut fonts, None, scale);
+            if first {
+                painter.fill(0.0, 0.0, 5.0, 5.0, 0.0, theme.ui.overlay_bg);
+            }
+            still(&mut painter, Slot::Panel, key, |p| {
+                paints.set(paints.get() + 1);
+                frame(p, &theme, rect);
+                field_box(p, &theme, (16.0, 14.0, 60.0, 20.0), 5.0, Field::Keys);
+            });
+            let dirty = painter.dirty();
+            drop(painter);
+            (pixmap.data().to_vec(), dirty)
+        };
+        let a = shot(&[1, 7], 1.0, (120, 60), false);
+        assert_eq!(paints.get(), 1);
+        let b = shot(&[1, 7], 1.0, (120, 60), false);
+        assert_eq!(paints.get(), 1, "the same key copies");
+        assert!(a.0 == b.0, "the copy has the pixels of the paint");
+        assert_eq!(a.1, b.1, "and its painted bounds");
+        shot(&[1, 8], 1.0, (120, 60), false);
+        assert_eq!(paints.get(), 2, "another key paints");
+        shot(&[1, 8], 1.25, (120, 60), false);
+        assert_eq!(paints.get(), 3, "another scale paints");
+        shot(&[1, 8], 1.25, (130, 60), false);
+        assert_eq!(paints.get(), 4, "another canvas paints");
+        shot(&[1, 8], 1.25, (130, 60), false);
+        assert_eq!(paints.get(), 4);
+        shot(&[1, 8], 1.25, (130, 60), true);
+        assert_eq!(paints.get(), 5, "a painter that has drawn paints");
+        shot(&[1, 8], 1.25, (130, 60), false);
+        assert_eq!(paints.get(), 5, "and the copy of before stays");
+        // A notice beside the panel has a copy of its own.
+        let notices = std::cell::Cell::new(0);
+        let mut other = FontStore::new();
+        for _ in 0..3 {
+            let mut pixmap = Pixmap::new(130, 60).unwrap();
+            let mut painter = Painter::new(&mut pixmap, &mut other, None, 1.25);
+            still(&mut painter, Slot::Notice, &[4], |p| {
+                notices.set(notices.get() + 1);
+                frame(p, &theme, rect);
+            });
+            drop(painter);
+            shot(&[1, 8], 1.25, (130, 60), false);
+        }
+        assert_eq!((notices.get(), paints.get()), (1, 5));
     }
 }

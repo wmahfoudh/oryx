@@ -16,7 +16,9 @@ use crate::ui::compose;
 use crate::ui::icons::{self, Mask};
 use crate::ui::list::{List, Shape};
 use crate::ui::overlay::{inside, with_alpha, Action, Overlay, OverlayResult, PanelDrag, HEADER_H};
-use crate::ui::parts::{self, Hint, Pill, CHIP_ROOM, MARGIN, PANEL_W, ROW_H, ROW_TEXT_Y, TEXT};
+use crate::ui::parts::{
+    self, Field, Hint, Pill, CHIP_ROOM, MARGIN, PANEL_W, ROW_H, ROW_TEXT_Y, TEXT,
+};
 use crate::ui::textfield::TextField;
 
 /// A drawn rename field: the caret offsets of its text and its box.
@@ -570,14 +572,11 @@ impl Overlay for ThemeBrowser {
                         .and_then(|dir| rename_target(dir, buffer))
                         .is_some()
                         || buffer.trim() == row.name;
-                    let border = if valid {
-                        theme.text.link
-                    } else {
-                        theme.alerts.caution
-                    };
+                    let state = if valid { Field::Keys } else { Field::Wrong };
                     let (bx, by, bh) = (name_x - 5.0, ry + 1.0, ROW_H - 2.0);
-                    painter.fill(bx, by, field_w, bh, 4.0, ui.overlay_bg);
-                    painter.stroke(bx, by, field_w, bh, 4.0, 1.0, border);
+                    // The box covers the pill of its row.
+                    painter.fill(bx, by, field_w, bh, 5.0, ui.overlay_bg);
+                    parts::field_box(painter, theme, (bx, by, field_w, bh), 5.0, state);
                     let text_y = ry + ROW_TEXT_Y;
                     let positions = painter.boundaries(buffer, BODY_FAMILY, TEXT, 400);
                     if let Some(range) = field.selection() {
