@@ -184,21 +184,6 @@ pub fn panel_shadow(painter: &mut Painter, x: f32, y: f32, w: f32, h: f32, radiu
     }
 }
 
-/// Keeps row `index` visible in a list: the scroll that moves just
-/// enough in the row's direction, or the standing one when the row
-/// already shows.
-pub fn scroll_into_view(index: usize, row_h: f32, scroll: f32, list_h: f32) -> f32 {
-    let top = index as f32 * row_h;
-    let list_h = list_h.max(row_h);
-    if top < scroll {
-        top
-    } else if top + row_h > scroll + list_h {
-        top + row_h - list_h
-    } else {
-        scroll
-    }
-}
-
 /// The fill a selected row wears inside a panel: the theme's selection
 /// role, softened halfway toward the panel surface when the theme
 /// gives selection and highlight one color, so a selected first row
