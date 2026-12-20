@@ -231,10 +231,16 @@ impl ThemeEditor {
         OverlayResult::Apply(Action::PreviewTheme(Box::new(self.theme.clone())))
     }
 
-    fn select(&mut self, role: usize) {
+    /// Makes a color the current one: the hex field closes and the
+    /// picker takes the color. The scroll is the caller's.
+    fn set_current(&mut self, role: usize) {
         self.selected = role.min(theme::ROLES.len() - 1);
         self.hex_entry = None;
         self.sync_picker();
+    }
+
+    fn select(&mut self, role: usize) {
+        self.set_current(role);
         self.list.show(&self.shape, self.selected);
     }
 
@@ -766,7 +772,9 @@ impl Overlay for ThemeEditor {
             return OverlayResult::Open;
         }
         if let Some(index) = self.list.row_at(&self.shape, x, y) {
-            self.select(index);
+            // The row stays under the pointer for a second click.
+            self.set_current(index);
+            self.list.show_clicked(&self.shape, self.selected);
         }
         OverlayResult::Open
     }
@@ -1061,6 +1069,49 @@ mod tests {
         let before = editor.list.scroll();
         editor.scroll(-2.0);
         assert_eq!(editor.list.scroll(), before - 2.0 * ROW);
+    }
+
+    /// A click leaves its row under the pointer: the list moves the
+    /// least that shows the row whole, so two clicks at one place
+    /// select one color. At the list's end, or under the label on a
+    /// row that the label cuts.
+    fn two_clicks_select_one_color(end: bool) {
+        let mut fonts = FontStore::new();
+        let mut editor = nord();
+        drawn(&mut editor, &mut fonts, 1000, 700);
+        editor.list.scroll_by(3.5 * ROW);
+        let x = editor.geometry.panel.0 + 60.0;
+        let (rows_top, rows_end) = editor.list.rows_span();
+        let y = if end { rows_end - 2.0 } else { rows_top + 2.0 };
+        // A label can be at the edge: the rows move until a row is.
+        while editor.list.row_at(&editor.shape, x, y).is_none() {
+            editor.list.scroll_by(4.0);
+        }
+        let row = editor.list.row_at(&editor.shape, x, y).unwrap();
+        editor.click(x, y);
+        assert_eq!(editor.selected, row);
+        assert_eq!(
+            editor.list.row_at(&editor.shape, x, y),
+            Some(row),
+            "the clicked row stays under the pointer"
+        );
+        let mid = row_mid(&editor, row);
+        assert!(
+            mid - ROW / 2.0 >= rows_top && mid + ROW / 2.0 <= rows_end,
+            "the clicked row is whole"
+        );
+        editor.click(x, y);
+        assert_eq!(editor.selected, row, "the second click");
+    }
+
+    #[test]
+    fn two_clicks_in_the_fade_at_the_lists_end_select_one_color() {
+        two_clicks_select_one_color(true);
+    }
+
+    #[test]
+    fn two_clicks_in_the_fade_under_the_label_select_one_color() {
+        two_clicks_select_one_color(false);
     }
 
     /// A press on the strip of the scrollbar takes the thumb: it

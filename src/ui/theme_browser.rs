@@ -193,11 +193,24 @@ impl ThemeBrowser {
         Shape::grouped(self.rows.len(), &[(0, "LIGHT"), (light, "DARK")])
     }
 
-    fn select(&mut self, index: usize) {
+    /// Makes a row the current one. The scroll is the caller's.
+    fn set_current(&mut self, index: usize) {
         self.selected = index.min(self.rows.len().saturating_sub(1));
         self.pending_delete = None;
+    }
+
+    fn select(&mut self, index: usize) {
+        self.set_current(index);
         let shape = self.shape();
         self.list.show(&shape, self.selected);
+    }
+
+    /// The row a click chose stays under the pointer: the second click
+    /// of a double click reaches the same row.
+    fn select_clicked(&mut self, index: usize) {
+        self.set_current(index);
+        let shape = self.shape();
+        self.list.show_clicked(&shape, self.selected);
     }
 
     fn select_by_name(&mut self, name: &str) {
@@ -742,7 +755,7 @@ impl Overlay for ThemeBrowser {
             }
         }
         self.last_name_click = Some((index, now));
-        self.select(index);
+        self.select_clicked(index);
         if let Some(row) = self.rows.get(index) {
             self.saved = row.name.clone();
             return OverlayResult::Apply(Action::SetTheme(row.path.clone()));
@@ -1078,6 +1091,83 @@ mod tests {
         drawn(&mut last, &mut fonts, 460, 320);
         let (_, _, _, list_h) = last.list.place();
         assert_eq!(last.list.scroll(), last.shape().height() - list_h);
+    }
+
+    /// A browser of forty themes of the user, drawn, and a point of a
+    /// row at an edge of its list: 2 px above the list's end, or 2 px
+    /// under the label, on a row that the label cuts.
+    fn at_an_edge(name: &str, end: bool) -> (ThemeBrowser, f32, f32, usize) {
+        let mut fonts = FontStore::new();
+        let mut browser = long_browser(name, "theme-20");
+        drawn(&mut browser, &mut fonts, 460, 320);
+        browser.list.scroll_by(ROW_H / 2.0);
+        let (rows_top, rows_end) = browser.list.rows_span();
+        let y = if end { rows_end - 2.0 } else { rows_top + 2.0 };
+        let x = name_x(&browser);
+        let row = browser
+            .list
+            .row_at(&browser.shape(), x, y)
+            .expect("a row at the edge");
+        (browser, x, y, row)
+    }
+
+    /// A click leaves its row under the pointer: the list moves the
+    /// least that shows the row whole. The second click of a double
+    /// click reaches the same row and opens its rename field.
+    fn a_double_click_renames_its_row(name: &str, end: bool) {
+        let (mut browser, x, y, row) = at_an_edge(name, end);
+        browser.click(x, y);
+        assert_eq!(browser.selected, row);
+        assert_eq!(
+            browser.list.row_at(&browser.shape(), x, y),
+            Some(row),
+            "the clicked row stays under the pointer"
+        );
+        let (rows_top, rows_end) = browser.list.rows_span();
+        let mid = row_mid(&browser, row);
+        assert!(
+            mid - ROW_H / 2.0 >= rows_top && mid + ROW_H / 2.0 <= rows_end,
+            "the clicked row is whole"
+        );
+        browser.click(x, y);
+        assert!(
+            matches!(&browser.renaming, Some((index, _)) if *index == row),
+            "the second click opens the rename field of row {row}"
+        );
+    }
+
+    #[test]
+    fn a_double_click_in_the_fade_at_the_lists_end_renames_its_row() {
+        a_double_click_renames_its_row("twice-end", true);
+    }
+
+    #[test]
+    fn a_double_click_in_the_fade_under_the_label_renames_its_row() {
+        a_double_click_renames_its_row("twice-label", false);
+    }
+
+    /// Two slow clicks at one place in a fade apply one theme, and a
+    /// click on a row clear of the fades moves nothing.
+    #[test]
+    fn two_clicks_at_one_place_apply_one_theme() {
+        let (mut browser, x, y, row) = at_an_edge("one-theme", true);
+        let path = browser.rows[row].path.clone();
+        for click in 1..=2 {
+            // Past the time of a double click.
+            browser.last_name_click = None;
+            assert!(
+                matches!(
+                    browser.click(x, y),
+                    OverlayResult::Apply(Action::SetTheme(applied)) if applied == path
+                ),
+                "click {click} applies row {row}"
+            );
+        }
+        let (rows_top, rows_end) = browser.list.rows_span();
+        let before = browser.list.scroll();
+        browser.last_name_click = None;
+        browser.click(x, (rows_top + rows_end) / 2.0);
+        assert_eq!(browser.list.scroll(), before, "a row clear of the fades");
     }
 
     #[test]

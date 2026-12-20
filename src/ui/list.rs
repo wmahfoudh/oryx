@@ -229,6 +229,28 @@ impl List {
         }
     }
 
+    /// Scrolls the least that shows a clicked row whole under the
+    /// pinned label and above the list's end. The fades are not
+    /// cleared: the row stays under the pointer, so a second click at
+    /// the same place reaches the same row.
+    pub fn show_clicked(&mut self, shape: &Shape, index: usize) {
+        let top = shape.row_top(index);
+        let before = self.scroll;
+        let most = top - self.pinned_h;
+        // In a list lower than a row, the row's top shows: a second
+        // click does not move the list back.
+        let least = (top + shape.row_h - self.place.3).min(most);
+        if self.scroll > most {
+            self.scroll = most;
+        } else if self.scroll < least {
+            self.scroll = least;
+        }
+        self.scroll = self.scroll.clamp(0.0, self.max_scroll());
+        if self.scroll != before {
+            self.bar.scrolled(Instant::now());
+        }
+    }
+
     /// Scrolls by `by` pixels, down when positive.
     pub fn scroll_by(&mut self, by: f32) {
         let before = self.scroll;
@@ -527,6 +549,56 @@ mod tests {
                 let clear = top + shape.pinned_h() + above;
                 prop_assert!(y >= clear - 0.01, "row {} under the label and its fade", index);
                 prop_assert!(y + row_h <= top + view_h - under + 0.01, "row {} above the end", index);
+            }
+        }
+    }
+
+    proptest! {
+        /// A click leaves its row under the pointer. At each scroll,
+        /// with each group empty and at each height of a row, a point
+        /// of a row is on that row after the scroll of a click there,
+        /// a row that was whole does not move, a second click moves
+        /// nothing, and the row is whole under the pinned label and
+        /// above the list's end where the list has the room. The
+        /// values are eighths of a pixel, which f32 adds with no
+        /// rounding: the first and the last line of a row are tried.
+        #[test]
+        fn a_clicked_row_stays_under_the_pointer(
+            light in 0usize..6,
+            dark in 0usize..40,
+            grouped in any::<bool>(),
+            row_h in prop::sample::select(vec![ROW_H, 24.0, 17.5]),
+            view_h in (80u32..4000).prop_map(|n| n as f32 / 8.0),
+            scroll in (0u32..16000).prop_map(|n| n as f32 / 8.0),
+            part in 0u32..240,
+        ) {
+            let shape = if grouped { themes(light, dark) } else { Shape::plain(light + dark) };
+            let shape = shape.rows_of(row_h);
+            let dy = (part % (row_h * 8.0) as u32) as f32 / 8.0;
+            let top = 50.0;
+            let rows_top = top + shape.pinned_h();
+            let end = top + view_h;
+            for index in 0..shape.count() {
+                let mut list = seated(&shape, view_h, scroll);
+                let before = list.scroll;
+                let row_y = top - before + shape.row_top(index);
+                let y = row_y + dy;
+                if list.row_at(&shape, 200.0, y) != Some(index) {
+                    continue;
+                }
+                let whole = row_y >= rows_top && row_y + row_h <= end;
+                list.show_clicked(&shape, index);
+                prop_assert_eq!(list.row_at(&shape, 200.0, y), Some(index), "row {} left the pointer", index);
+                if whole {
+                    prop_assert_eq!(list.scroll, before, "row {} was whole and moved", index);
+                }
+                if view_h >= shape.pinned_h() + row_h {
+                    let row_y = top - list.scroll + shape.row_top(index);
+                    prop_assert!(row_y >= rows_top && row_y + row_h <= end, "row {} is not whole", index);
+                }
+                let once = list.scroll;
+                list.show_clicked(&shape, index);
+                prop_assert_eq!(list.scroll, once, "a second click moved row {}", index);
             }
         }
     }
