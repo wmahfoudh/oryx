@@ -15,9 +15,10 @@ use winit::keyboard::{Key, NamedKey};
 
 use crate::paint::painter::Painter;
 use crate::style::fonts::{BODY_FAMILY, CODE_FAMILY};
-use crate::style::theme::{Rgba, Theme};
-use crate::ui::overlay::{self, accent_fill, dim, hover_fill, inside};
-use crate::ui::parts::centered_top;
+use crate::style::theme::Theme;
+use crate::ui::icons::Sign;
+use crate::ui::overlay::{self, inside, secondary};
+use crate::ui::parts::{self, Hint, Pill, INSET, MARGIN, PANEL_W, ROW_H, TEXT};
 
 /// What the guarded action was, carried by the modal until an answer
 /// decides. An open remembers whether it reroots the sidebar.
@@ -69,22 +70,24 @@ fn decide_with(key: &Key, first: &str) -> Decision {
     }
 }
 
-const PANEL_W: f32 = 420.0;
-const PAD: f32 = 20.0;
-const RADIUS: f32 = 10.0;
-const TITLE_SIZE: f32 = 16.0;
 const NAME_SIZE: f32 = 13.0;
-const LABEL_SIZE: f32 = 15.0;
-const KEY_SIZE: f32 = 12.0;
-/// The header: the mark and the title, then the file's name.
-const HEADER_H: f32 = 56.0;
-const ROW_H: f32 = 36.0;
-const ROW_GAP: f32 = 4.0;
-/// The keycap naming a row's key, a fixed width so the labels align.
-const KEY_W: f32 = 52.0;
-const KEY_H: f32 = 24.0;
-/// How far a row's fill reaches left of the keycap.
-const ROW_INSET: f32 = 6.0;
+/// The title's box starts this far under the panel's top.
+const TITLE_Y: f32 = 2.0;
+/// The line under the title, with its sign: its top and its height.
+const NAME_Y: f32 = 38.0;
+const NAME_H: f32 = 18.0;
+const SIGN: f32 = 12.0;
+const SIGN_GAP: f32 = 6.0;
+/// The top of the first row, and the air under the last one.
+const ROWS_Y: f32 = 66.0;
+const ROWS_AIR: f32 = 8.0;
+/// The frame of a row's key, one width so the labels align, then the
+/// air before the label.
+const KEY_W: f32 = 34.0;
+const KEY_GAP: f32 = 12.0;
+/// The row of Discard, whose mark is red.
+const DISCARD: usize = 1;
+const HINTS: [Hint; 2] = [("Enter", "Choose"), ("\u{2191} \u{2193}", "Move")];
 
 type Rect = (f32, f32, f32, f32);
 
@@ -229,108 +232,80 @@ impl Confirm {
         }
     }
 
-    /// The modal over a dimmed page: the header, then the three
-    /// answers, the focused one in the accent look, the one under the
-    /// mouse lifted.
+    /// The modal over a dimmed page, centered in the window: the
+    /// title, the line that names the file, the three answers, then
+    /// the keys. The focused answer has the sidebar's pill, the one
+    /// under the mouse its hover. Discard is red: the letter of its
+    /// key, and its pill and its label while it has the focus.
     pub fn draw(&mut self, painter: &mut Painter, theme: &Theme, width: f32, height: f32) {
         let ui = &theme.ui;
-        let accent = ui.sidebar_dir;
-        let w = PANEL_W.min(width - 40.0);
-        let h = PAD + HEADER_H + 3.0 * ROW_H + 2.0 * ROW_GAP + PAD;
+        let fg = ui.overlay_fg;
+        let w = PANEL_W.min(width - 40.0).max(0.0);
+        let room = (w - 2.0 * MARGIN).max(0.0);
+        let lines = parts::hint_lines(painter, &HINTS, room);
+        let rule_y = ROWS_Y + 3.0 * ROW_H + ROWS_AIR;
+        let h = rule_y + parts::keys_footer_h(lines);
         let x = ((width - w) / 2.0).floor();
-        let y = ((height - h) / 2.5).floor();
+        let y = ((height - h) / 2.0).floor();
         self.panel = (x, y, w, h);
         painter.fill(0.0, 0.0, width, height, 0.0, overlay::SCRIM);
-        overlay::panel_shadow(painter, x, y, w, h, RADIUS);
-        painter.fill(x, y, w, h, RADIUS, ui.overlay_bg);
-        painter.stroke(x, y, w, h, RADIUS, 1.0, theme.blocks.table_border);
-        draw_mark(painter, x + PAD, y + PAD + 3.0, accent);
-        painter.text(
-            x + PAD + 20.0,
-            y + PAD,
-            self.title(),
-            BODY_FAMILY,
-            TITLE_SIZE,
-            700,
-            ui.overlay_fg,
-        );
+        parts::frame(painter, theme, self.panel);
+        let title = parts::fitted_title(painter, self.title(), room);
+        parts::title(painter, theme, x, y + TITLE_Y, &title);
         if !self.name.is_empty() {
-            painter.text(
-                x + PAD + 20.0,
-                y + PAD + 25.0,
-                &self.name,
-                // A file's name reads in the code face; the recovery
-                // question's line is a sentence.
-                if self.is_recovery() {
-                    BODY_FAMILY
-                } else {
-                    CODE_FAMILY
-                },
-                NAME_SIZE,
-                400,
-                dim(ui.overlay_fg),
-            );
+            // A file's name reads in the code face; the recovery
+            // question's line is a sentence.
+            let (sign, family) = if self.is_recovery() {
+                (Sign::Question, BODY_FAMILY)
+            } else {
+                (Sign::Document, CODE_FAMILY)
+            };
+            let line_y = y + NAME_Y;
+            let dim = secondary(fg);
+            let sign_y = line_y + (NAME_H - SIGN) / 2.0;
+            parts::sign(painter, sign, x + MARGIN, sign_y, SIGN, dim);
+            let taken = SIGN + SIGN_GAP;
+            let name = parts::fit(&self.name, room - taken, |text| {
+                painter.advances(text, family, NAME_SIZE, 400)
+            });
+            let top = parts::centered_top_in(painter, family, line_y, NAME_H, NAME_SIZE, 400);
+            let left = x + MARGIN + taken;
+            painter.text(left, top, &name, family, NAME_SIZE, 400, dim);
         }
         let labels = self.labels();
         let key_names = self.key_names();
-        let row_x = x + PAD - ROW_INSET;
-        let row_w = w - 2.0 * PAD + 2.0 * ROW_INSET;
         for (index, key) in key_names.iter().enumerate() {
-            let ry = y + PAD + HEADER_H + index as f32 * (ROW_H + ROW_GAP);
-            self.rows[index] = (row_x, ry, row_w, ROW_H);
+            let ry = y + ROWS_Y + index as f32 * ROW_H;
+            self.rows[index] = (x + INSET, ry, (w - 2.0 * INSET).max(0.0), ROW_H);
             let focused = index == self.focus;
-            if focused {
-                painter.fill(row_x, ry, row_w, ROW_H, 6.0, accent_fill(accent));
-            } else if self.hover == Some(index) {
-                painter.fill(row_x, ry, row_w, ROW_H, 6.0, hover_fill(ui.overlay_fg));
-            }
-            let (kx, ky) = (x + PAD + 4.0, ry + (ROW_H - KEY_H) / 2.0);
-            self.keys[index] = (kx, ky, KEY_W, KEY_H);
-            let color = if focused { accent } else { ui.overlay_fg };
-            if focused {
-                painter.stroke(
-                    kx + 0.5,
-                    ky + 0.5,
-                    KEY_W - 1.0,
-                    KEY_H - 1.0,
-                    5.0,
-                    1.0,
-                    accent,
-                );
+            let tone = if index == DISCARD {
+                theme.alerts.caution
             } else {
-                painter.fill(kx, ky, KEY_W, KEY_H, 5.0, ui.overlay_highlight);
+                ui.sidebar_dir
+            };
+            if focused {
+                parts::pill(painter, x, ry, w, Pill::Current(tone));
+            } else if self.hover == Some(index) {
+                parts::pill(painter, x, ry, w, Pill::Pointed(fg));
             }
-            let key_w = painter.measure(key, BODY_FAMILY, KEY_SIZE, 600);
-            let key_y = centered_top(painter, ky, KEY_H, KEY_SIZE, 600);
-            painter.text(
-                kx + (KEY_W - key_w) / 2.0,
-                key_y,
-                key,
-                BODY_FAMILY,
-                KEY_SIZE,
-                600,
-                color,
-            );
-            let label_y = centered_top(painter, ry, ROW_H, LABEL_SIZE, 400);
-            painter.text(
-                kx + KEY_W + 14.0,
-                label_y,
-                labels[index],
-                BODY_FAMILY,
-                LABEL_SIZE,
-                400,
-                color,
-            );
+            let (kx, ky) = (x + MARGIN, ry + (ROW_H - parts::CAP_H) / 2.0);
+            self.keys[index] = (kx, ky, KEY_W, parts::CAP_H);
+            let ink = if index == DISCARD { tone } else { fg };
+            parts::key_cap_in(painter, kx, ky, KEY_W, key, fg, ink);
+            let color = if focused {
+                parts::current_text(tone, fg, ui.overlay_bg)
+            } else {
+                fg
+            };
+            let label_x = kx + KEY_W + KEY_GAP;
+            let label_room = (x + w - MARGIN - label_x).max(0.0);
+            let label = parts::truncated(painter, labels[index], BODY_FAMILY, label_room);
+            let label_y = parts::centered_top(painter, ry, ROW_H, TEXT, 400);
+            painter.text(label_x, label_y, &label, BODY_FAMILY, TEXT, 400, color);
         }
+        parts::rule(painter, theme, x, y + rule_y, w);
+        parts::keys_footer(painter, x, y + rule_y, room, &HINTS, fg);
     }
-}
-
-/// The document mark in the header: a page outline with two lines, the
-/// sidebar's markdown mark in the accent.
-fn draw_mark(painter: &mut Painter, x: f32, y: f32, color: Rgba) {
-    painter.stroke(x + 0.5, y + 0.5, 9.0, 11.0, 1.5, 1.2, color);
-    painter.fill(x + 2.5, y + 4.0, 5.0, 1.2, 0.6, color);
-    painter.fill(x + 2.5, y + 7.0, 5.0, 1.2, 0.6, color);
 }
 
 #[cfg(test)]
@@ -591,5 +566,147 @@ mod tests {
             a > 0 && a < 255,
             "the page corner is dimmed, not covered: {a}"
         );
+    }
+
+    fn rgb(pixmap: &Pixmap, x: f32, y: f32) -> (u8, u8, u8) {
+        let p = pixmap.pixel(x as u32, y as u32).unwrap();
+        (p.red(), p.green(), p.blue())
+    }
+
+    /// The dialog is a dialog of the new look: centered in the window,
+    /// in its height too, with three rows of 30 px one under the other
+    /// and the keys of one width in them.
+    #[test]
+    fn the_dialog_is_centered_with_three_rows_of_a_dialog() {
+        let mut c = confirm();
+        let mut fonts = FontStore::new();
+        let theme = Theme::default_dark();
+        drawn(&mut c, &mut fonts, &theme);
+        let (x, y, w, h) = c.panel();
+        assert_eq!(w, PANEL_W);
+        assert_eq!(x, ((700.0 - w) / 2.0).floor());
+        assert_eq!(y, ((500.0 - h) / 2.0).floor(), "centered in the height");
+        let rows = c.rows();
+        for (index, row) in rows.iter().enumerate() {
+            assert_eq!(row.3, ROW_H, "row {index}");
+            assert_eq!(row.1, rows[0].1 + index as f32 * ROW_H, "row {index}");
+            assert!(row.0 >= x && row.0 + row.2 <= x + w, "row {index}");
+        }
+        assert!(rows[2].1 + ROW_H < y + h, "the footer is under the rows");
+        let keys = c.keys();
+        for (key, row) in keys.iter().zip(rows) {
+            assert_eq!((key.0, key.2), (keys[0].0, KEY_W), "one place, one width");
+            assert!(
+                key.1 > row.1 && key.1 + key.3 < row.1 + row.3,
+                "inside its row"
+            );
+        }
+    }
+
+    /// Discard is red: the letter of its key at each focus, and its
+    /// pill while it has the focus. The pill of another row is the
+    /// accent's, and nothing of another row is red.
+    #[test]
+    fn discard_is_red() {
+        let mut fonts = FontStore::new();
+        let theme = Theme::default_dark();
+        let red = theme.alerts.caution;
+        // How far the reddest pixel of a rectangle is from grey.
+        let reddest = |pixmap: &Pixmap, rect: Rect| {
+            let (x, y, w, h) = rect;
+            let mut most = 0;
+            for px in (x as u32)..((x + w) as u32) {
+                for py in (y as u32)..((y + h) as u32) {
+                    let (r, g, _) = rgb(pixmap, px as f32, py as f32);
+                    most = most.max(i32::from(r) - i32::from(g));
+                }
+            }
+            most
+        };
+        let mut c = confirm();
+        let first = drawn(&mut c, &mut fonts, &theme);
+        let (rows, keys) = (c.rows(), c.keys());
+        assert!(reddest(&first, keys[1]) > 100, "the letter D is red");
+        assert!(reddest(&first, keys[0]) < 40, "S is not");
+        assert!(reddest(&first, keys[2]) < 40, "Esc is not");
+        // The pill, at a place clear of the key and of the label.
+        let on_pill = |row: Rect| (row.0 + row.2 - 20.0, row.1 + row.3 / 2.0);
+        let (px, py) = on_pill(rows[1]);
+        assert_eq!(
+            rgb(&first, px, py),
+            rgb(&first, rows[2].0 + rows[2].2 - 20.0, rows[2].1 + 15.0),
+            "no pill on Discard while Save has the focus"
+        );
+        c.key(&Key::Named(NamedKey::ArrowDown));
+        let second = drawn(&mut c, &mut fonts, &theme);
+        let (r, g, b) = rgb(&second, px, py);
+        let ground = theme.ui.overlay_bg;
+        assert!(
+            i32::from(r) - i32::from(ground.r) > i32::from(g) - i32::from(ground.g) + 10
+                && i32::from(r) - i32::from(ground.r) > i32::from(b) - i32::from(ground.b) + 10,
+            "the pill of Discard is tinted with red: {:?} over {ground:?}",
+            (r, g, b)
+        );
+        // The bar at the left of its pill is the caution color.
+        let bar = rgb(&second, rows[1].0 + 1.0, rows[1].1 + rows[1].3 / 2.0);
+        assert_eq!(bar, (red.r, red.g, red.b));
+        let (sx, sy) = on_pill(rows[0]);
+        assert_eq!(
+            rgb(&second, sx, sy),
+            (ground.r, ground.g, ground.b),
+            "Save has no pill left"
+        );
+        // With the focus on Save, its bar is the accent.
+        let accent = theme.ui.sidebar_dir;
+        let bar = rgb(&first, rows[0].0 + 1.0, rows[0].1 + rows[0].3 / 2.0);
+        assert_eq!(bar, (accent.r, accent.g, accent.b));
+    }
+
+    /// The row under the mouse has the hover's pill, and the focused
+    /// row keeps its own.
+    #[test]
+    fn the_row_under_the_mouse_is_lifted() {
+        let mut c = confirm();
+        let mut fonts = FontStore::new();
+        let theme = Theme::default_dark();
+        let rest = drawn(&mut c, &mut fonts, &theme);
+        let rows = c.rows();
+        let at = (rows[2].0 + rows[2].2 - 20.0, rows[2].1 + 15.0);
+        c.hover_at(Some(at));
+        let lifted = drawn(&mut c, &mut fonts, &theme);
+        assert_ne!(rgb(&rest, at.0, at.1), rgb(&lifted, at.0, at.1));
+        let focused = (rows[0].0 + rows[0].2 - 20.0, rows[0].1 + 15.0);
+        assert_eq!(
+            rgb(&rest, focused.0, focused.1),
+            rgb(&lifted, focused.0, focused.1)
+        );
+    }
+
+    /// A file's name too long for the dialog is cut inside it, and the
+    /// dialog paints in a window with no room for it.
+    #[test]
+    fn a_long_name_and_a_small_window_stay_inside() {
+        let mut fonts = FontStore::new();
+        let theme = Theme::default_dark();
+        let long = "a-very-long-file-name-".repeat(12) + ".md";
+        let mut c = Confirm::new(Pending::Quit, long);
+        let pixmap = drawn(&mut c, &mut fonts, &theme);
+        let (x, y, w, _) = c.panel();
+        // Right of the panel, at the height of the name's line, the
+        // page shows with its dim alone: no letter passes the edge.
+        let line_y = y + NAME_Y + NAME_H / 2.0;
+        let page = rgb(&pixmap, x + w + 30.0, 5.0);
+        for px in ((x + w + 6.0) as u32)..700 {
+            assert_eq!(rgb(&pixmap, px as f32, line_y), page, "a letter at {px}");
+        }
+        for (w, h) in [(300u32, 200u32), (60, 40), (30, 30), (1, 1)] {
+            let mut c = confirm();
+            let mut pixmap = Pixmap::new(w, h).unwrap();
+            let mut painter = Painter::new(&mut pixmap, &mut fonts, None, 1.0);
+            c.draw(&mut painter, &theme, w as f32, h as f32);
+            drop(painter);
+            let panel = c.panel();
+            assert!(panel.2 >= 0.0 && panel.2 <= PANEL_W, "{panel:?}");
+        }
     }
 }

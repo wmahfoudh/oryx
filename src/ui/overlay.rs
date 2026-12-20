@@ -165,8 +165,7 @@ pub fn panel_header(
 
 /// Soft shadow lifting a panel off the document: three fills growing
 /// outward, drawn before the panel's own fill, following its corner
-/// radius. The confirm dialog and the search bar keep their own
-/// lighter pair, small chrome deliberately floating lower.
+/// radius.
 pub fn panel_shadow(painter: &mut Painter, x: f32, y: f32, w: f32, h: f32, radius: f32) {
     for (grow, alpha) in [(10.0, 14), (6.0, 22), (3.0, 34)] {
         painter.fill(
@@ -245,12 +244,6 @@ pub fn hover_pill(fg: Rgba) -> Rgba {
 /// The inactive tab and the secondary texts: the text's color at 60%.
 pub fn secondary(color: Rgba) -> Rgba {
     with_alpha(color, 0.6)
-}
-
-/// The fill under the mouse, and under the keyboard's row while a
-/// panel owns the keys: a lift on a dark theme, a tint on a light one.
-pub fn hover_fill(fg: Rgba) -> Rgba {
-    with_alpha(fg, 0.08)
 }
 
 /// Indent guides and the hairline under the sidebar's captions.
@@ -358,7 +351,6 @@ mod tests {
             a: 255,
         };
         assert_eq!(accent_fill(c), Rgba { a: 51, ..c });
-        assert_eq!(hover_fill(c), Rgba { a: 20, ..c });
         assert_eq!(hover_pill(c), Rgba { a: 30, ..c });
         assert_eq!(secondary(c), Rgba { a: 153, ..c });
         assert_eq!(guide(c), Rgba { a: 45, ..c });
