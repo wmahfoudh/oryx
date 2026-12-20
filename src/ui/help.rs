@@ -618,6 +618,11 @@ pub const TIPS: &[Tip] = &[
     Tip {
         kind: TipKind::Tip,
         area: Area::Looks,
+        text: r#"In the theme editor, a small square shows the color before your change beside the color now. You can click its left half to put the color back."#,
+    },
+    Tip {
+        kind: TipKind::Tip,
+        area: Area::Looks,
         text: r#"To make a custom theme, give one of the TOML theme files to an AI assistant, along with a picture whose colors you like, and ask for a matching theme."#,
     },
     Tip {
