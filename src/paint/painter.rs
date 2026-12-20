@@ -389,33 +389,51 @@ impl<'a> Painter<'a> {
         self.fill_shape(&path, &paint, reach);
     }
 
-    /// Fills a rectangle from a per-pixel callback over coordinates
-    /// normalized to [0, 1]; the result is opaque.
-    pub fn shade(&mut self, x: f32, y: f32, w: f32, h: f32, f: impl Fn(f32, f32) -> Rgba) {
+    /// Fills a rectangle with round corners from a per-pixel callback
+    /// over coordinates normalized to [0, 1], 0 on its first pixel and
+    /// 1 on its last. The colors are opaque. A pixel the shape covers
+    /// in part is mixed with what the canvas holds, so its edges are
+    /// where `fill` and `stroke` put theirs.
+    pub fn shade(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+        f: impl Fn(f32, f32) -> Rgba,
+    ) {
         let s = self.scale;
         let (x, y, w, h) = (x * s, y * s, w * s, h * s);
         if w <= 0.0 || h <= 0.0 {
             return;
         }
+        let radius = (radius * s).min(w / 2.0).min(h / 2.0).max(0.0);
         self.mark(x, y, w, h);
         let width = self.pixmap.width() as i32;
         let (bx0, by0, bx1, by1) = self.bounds();
+        let (x0, y0) = (x.floor() as i32, y.floor() as i32);
+        let (x1, y1) = ((x + w).ceil() as i32, (y + h).ceil() as i32);
+        let (last_x, last_y) = ((x1 - x0 - 1).max(1) as f32, (y1 - y0 - 1).max(1) as f32);
         let data = self.pixmap.data_mut();
-        for py in 0..h as i32 {
-            for px in 0..w as i32 {
-                let tx = x as i32 + px;
-                let ty = y as i32 + py;
-                if tx < bx0 || ty < by0 || tx >= bx1 || ty >= by1 {
+        for ty in y0.max(by0)..y1.min(by1) {
+            for tx in x0.max(bx0)..x1.min(bx1) {
+                // The pixel's center, from the rectangle's top left.
+                let center = (tx as f32 + 0.5 - x, ty as f32 + 0.5 - y);
+                let cover = round_cover(center, w, h, radius);
+                if cover <= 0.0 {
                     continue;
                 }
-                let u = px as f32 / (w - 1.0).max(1.0);
-                let v = py as f32 / (h - 1.0).max(1.0);
-                let c = f(u, v);
+                let c = f((tx - x0) as f32 / last_x, (ty - y0) as f32 / last_y);
                 let i = ((ty * width + tx) * 4) as usize;
-                data[i] = c.r;
-                data[i + 1] = c.g;
-                data[i + 2] = c.b;
-                data[i + 3] = 255;
+                // The canvas is premultiplied, and the color is opaque.
+                let mix = |src: u8, dst: u8| {
+                    (f32::from(src) * cover + f32::from(dst) * (1.0 - cover)).round() as u8
+                };
+                data[i] = mix(c.r, data[i]);
+                data[i + 1] = mix(c.g, data[i + 1]);
+                data[i + 2] = mix(c.b, data[i + 2]);
+                data[i + 3] = mix(255, data[i + 3]);
             }
         }
     }
@@ -792,6 +810,20 @@ fn clip_mask(
     mask.as_ref()
 }
 
+/// The share of a pixel that a rectangle of `w` by `h` with corners of
+/// `radius` covers, from the pixel's center counted from the
+/// rectangle's top left: 1 inside, 0 outside, the distance to the edge
+/// at an edge and around a corner.
+fn round_cover(center: (f32, f32), w: f32, h: f32, radius: f32) -> f32 {
+    // How far inside the nearer side the center is, on each axis.
+    let (ix, iy) = (center.0.min(w - center.0), center.1.min(h - center.1));
+    if ix < radius && iy < radius {
+        let (dx, dy) = (radius - ix, radius - iy);
+        return (radius - (dx * dx + dy * dy).sqrt() + 0.5).clamp(0.0, 1.0);
+    }
+    (ix + 0.5).clamp(0.0, 1.0) * (iy + 0.5).clamp(0.0, 1.0)
+}
+
 pub(crate) fn round_rect(x: f32, y: f32, w: f32, h: f32, radius: f32) -> Option<tiny_skia::Path> {
     if w <= 0.0 || h <= 0.0 {
         return None;
@@ -867,6 +899,49 @@ mod tests {
         pixmap
             .pixel(x, y)
             .is_some_and(|p| p.alpha() > 0 || p.red() > 0)
+    }
+
+    /// A shade with no radius fills its rectangle to the corners, the
+    /// callback at 0 on the first pixel and at 1 on the last. With a
+    /// radius the corners keep what the canvas held, and the middle of
+    /// each side is filled.
+    #[test]
+    fn a_shade_fills_its_rectangle_less_its_round_corners() {
+        let mut fonts = FontStore::new();
+        let ramp = |u: f32, v: f32| Rgba {
+            r: (u * 255.0) as u8,
+            g: (v * 255.0) as u8,
+            b: 7,
+            a: 255,
+        };
+        let at = |pixmap: &Pixmap, x: u32, y: u32| {
+            let p = pixmap.pixel(x, y).unwrap();
+            (p.red(), p.green(), p.blue(), p.alpha())
+        };
+        let mut square = Pixmap::new(40, 30).unwrap();
+        let mut painter = Painter::new(&mut square, &mut fonts, None, 1.0);
+        painter.shade(4.0, 3.0, 30.0, 20.0, 0.0, ramp);
+        drop(painter);
+        assert_eq!(at(&square, 4, 3), (0, 0, 7, 255), "the first pixel");
+        assert_eq!(at(&square, 33, 22), (255, 255, 7, 255), "the last pixel");
+        assert_eq!(at(&square, 3, 3).3, 0, "left of it");
+        assert_eq!(at(&square, 34, 22).3, 0, "right of it");
+        assert_eq!(at(&square, 33, 23).3, 0, "under it");
+
+        let mut round = Pixmap::new(40, 30).unwrap();
+        let mut painter = Painter::new(&mut round, &mut fonts, None, 1.0);
+        painter.shade(4.0, 3.0, 30.0, 20.0, 8.0, ramp);
+        drop(painter);
+        for (x, y) in [(4, 3), (33, 3), (4, 22), (33, 22)] {
+            assert_eq!(at(&round, x, y).3, 0, "the corner at {x}, {y}");
+        }
+        for (x, y) in [(19, 3), (19, 22), (4, 12), (33, 12), (19, 12)] {
+            assert_eq!(at(&round, x, y).3, 255, "the side at {x}, {y}");
+        }
+        // A pixel the round edge crosses is mixed with the canvas: its
+        // center is 7.9 from the corner's center, for a radius of 8.
+        let edge = at(&round, 9, 3).3;
+        assert!(edge > 0 && edge < 255, "the edge of a corner: {edge}");
     }
 
     /// The frame's pixels carry 0xFF in their top byte, which KWin 6.8

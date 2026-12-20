@@ -26,11 +26,19 @@ const STRIP_W: f32 = 14.0;
 
 /// The rows of a list and its groups: the first row of each group with
 /// its label, in the order of the rows. A list with no group has no
-/// label.
-#[derive(Debug, Clone, Default, PartialEq)]
+/// label. The rows have the height of a dialog's row unless the list
+/// is told another.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Shape {
     count: usize,
     groups: Vec<(usize, &'static str)>,
+    row_h: f32,
+}
+
+impl Default for Shape {
+    fn default() -> Shape {
+        Shape::plain(0)
+    }
 }
 
 impl Shape {
@@ -39,6 +47,7 @@ impl Shape {
         Shape {
             count,
             groups: Vec::new(),
+            row_h: ROW_H,
         }
     }
 
@@ -54,16 +63,30 @@ impl Shape {
             })
             .map(|(_, group)| *group)
             .collect();
-        Shape { count, groups }
+        Shape {
+            count,
+            groups,
+            row_h: ROW_H,
+        }
+    }
+
+    /// The same list with rows of another height.
+    pub fn rows_of(self, row_h: f32) -> Shape {
+        Shape { row_h, ..self }
     }
 
     pub fn count(&self) -> usize {
         self.count
     }
 
+    /// The height of a row.
+    pub fn row_h(&self) -> f32 {
+        self.row_h
+    }
+
     /// The height of the rows and the labels together.
     pub fn height(&self) -> f32 {
-        self.groups.len() as f32 * LABEL_H + self.count as f32 * ROW_H
+        self.groups.len() as f32 * LABEL_H + self.count as f32 * self.row_h
     }
 
     /// The room the pinned label takes at the top of the list.
@@ -77,7 +100,7 @@ impl Shape {
 
     /// The top of the label of the group at `at`.
     fn label_top(&self, at: usize) -> f32 {
-        at as f32 * LABEL_H + self.groups[at].0 as f32 * ROW_H
+        at as f32 * LABEL_H + self.groups[at].0 as f32 * self.row_h
     }
 
     /// The top of a row, from the top of the first label.
@@ -87,7 +110,7 @@ impl Shape {
             .iter()
             .filter(|(first, _)| *first <= index)
             .count();
-        labels as f32 * LABEL_H + index as f32 * ROW_H
+        labels as f32 * LABEL_H + index as f32 * self.row_h
     }
 
     /// The row at `y` from the top of the first label. None on a label
@@ -97,7 +120,7 @@ impl Shape {
             return None;
         }
         if self.groups.is_empty() {
-            let index = (y / ROW_H).floor() as usize;
+            let index = (y / self.row_h).floor() as usize;
             return (index < self.count).then_some(index);
         }
         let at = (0..self.groups.len())
@@ -112,7 +135,7 @@ impl Shape {
         if inside < 0.0 {
             return None;
         }
-        let index = first + (inside / ROW_H).floor() as usize;
+        let index = first + (inside / self.row_h).floor() as usize;
         (index < end).then_some(index)
     }
 
@@ -175,7 +198,7 @@ impl List {
         if !self.seated {
             self.seated = true;
             if let Some(index) = middle {
-                let room = place.3 - self.pinned_h - ROW_H;
+                let room = place.3 - self.pinned_h - shape.row_h;
                 self.scroll = shape.row_top(index) - self.pinned_h - room / 2.0;
             }
         }
@@ -194,7 +217,7 @@ impl List {
         let view_h = self.place.3;
         let before = self.scroll;
         let most = top - self.pinned_h - FADE_H;
-        let least = top + ROW_H + FADE_H - view_h;
+        let least = top + shape.row_h + FADE_H - view_h;
         if self.scroll > most {
             self.scroll = most;
         } else if self.scroll < least {
@@ -348,7 +371,7 @@ impl List {
             if y >= top + h {
                 break;
             }
-            if y + ROW_H > top {
+            if y + shape.row_h > top {
                 row(painter, index, y);
             }
         }
@@ -411,6 +434,9 @@ mod tests {
         assert_eq!(themes(0, 0).groups, []);
         assert_eq!(themes(2, 3).height(), 2.0 * LABEL_H + 5.0 * ROW_H);
         assert_eq!(Shape::plain(4).height(), 4.0 * ROW_H);
+        assert_eq!(Shape::plain(4).rows_of(24.0).height(), 96.0);
+        assert_eq!(themes(2, 3).rows_of(24.0).row_top(2), 2.0 * LABEL_H + 48.0);
+        assert_eq!(Shape::default(), Shape::plain(0));
     }
 
     #[test]
@@ -426,6 +452,25 @@ mod tests {
             "the second"
         );
         assert_eq!(shape.row_at(shape.height()), None, "past the end");
+    }
+
+    /// A list told another height for its rows finds a row at its
+    /// place, shows a row by that height, and puts the current row in
+    /// the middle by it.
+    #[test]
+    fn rows_of_another_height_are_found_and_shown_by_it() {
+        let shape = themes(2, 3).rows_of(24.0);
+        assert_eq!(shape.row_at(LABEL_H + 25.0), Some(1));
+        assert_eq!(shape.row_at(2.0 * LABEL_H + 48.0 + 47.0), Some(3));
+        assert_eq!(shape.row_at(2.0 * LABEL_H + 48.0 + 48.0), Some(4));
+        let plain = Shape::plain(40).rows_of(24.0);
+        let mut list = seated(&plain, 100.0, 0.0);
+        list.show(&plain, 10);
+        // The end of row 10 is a fade above the list's end.
+        assert_eq!(list.scroll, 11.0 * 24.0 + FADE_H - 100.0);
+        let mut list = List::default();
+        list.seat(&plain, (0.0, 0.0, 420.0, 100.0), Some(20));
+        assert_eq!(list.scroll, 20.0 * 24.0 - (100.0 - 24.0) / 2.0);
     }
 
     #[test]
@@ -450,18 +495,22 @@ mod tests {
 
     proptest! {
         /// The row found at a place of each row that shows is that row,
-        /// at each scroll and with each group empty, and the keys show
-        /// a row whole under the pinned label, clear of a fade.
+        /// at each scroll, with each group empty and at each height of
+        /// a row, and the keys show a row whole under the pinned label,
+        /// clear of a fade.
         #[test]
         fn the_row_at_the_place_of_a_row_is_that_row(
             light in 0usize..6,
             dark in 0usize..40,
             grouped in any::<bool>(),
+            row_h in prop::sample::select(vec![ROW_H, 24.0, 17.5]),
             view_h in 90.0f32..500.0,
             scroll in 0.0f32..2000.0,
-            dy in 0.0f32..ROW_H,
+            part in 0.0f32..1.0,
         ) {
             let shape = if grouped { themes(light, dark) } else { Shape::plain(light + dark) };
+            let shape = shape.rows_of(row_h);
+            let dy = part * row_h;
             let mut list = seated(&shape, view_h, scroll);
             let top = 50.0;
             for index in 0..shape.count() {
@@ -477,7 +526,7 @@ mod tests {
                 let under = if list.scroll < list.max_scroll() { FADE_H } else { 0.0 };
                 let clear = top + shape.pinned_h() + above;
                 prop_assert!(y >= clear - 0.01, "row {} under the label and its fade", index);
-                prop_assert!(y + ROW_H <= top + view_h - under + 0.01, "row {} above the end", index);
+                prop_assert!(y + row_h <= top + view_h - under + 0.01, "row {} above the end", index);
             }
         }
     }

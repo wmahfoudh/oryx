@@ -87,16 +87,21 @@ pub enum Pill {
 
 /// Marks the row at `y` of a panel that starts at `x` and is `w` wide.
 pub fn pill(painter: &mut Painter, x: f32, y: f32, w: f32, pill: Pill) {
+    pill_in(painter, x, y, w, ROW_H, pill);
+}
+
+/// Marks a row of the height `row_h`, as `pill` marks a dialog's row.
+pub fn pill_in(painter: &mut Painter, x: f32, y: f32, w: f32, row_h: f32, pill: Pill) {
     let (left, width) = (x + INSET, w - 2.0 * INSET);
     let color = match pill {
         Pill::Current(accent) => accent_fill(accent),
         Pill::Pointed(fg) => hover_pill(fg),
     };
-    painter.fill(left, y + 1.0, width, ROW_H - 2.0, 5.0, color);
+    painter.fill(left, y + 1.0, width, row_h - 2.0, 5.0, color);
     if let Pill::Current(accent) = pill {
         // The bar spans the pill's straight edge, between its rounded
         // corners.
-        painter.fill(left, y + 6.0, BAR_W, ROW_H - 12.0, 1.5, accent);
+        painter.fill(left, y + 6.0, BAR_W, row_h - 12.0, 1.5, accent);
     }
 }
 
@@ -143,6 +148,18 @@ pub fn frame(painter: &mut Painter, theme: &Theme, rect: (f32, f32, f32, f32)) {
     // Half a pixel inside, so the line is on whole pixels at a scale
     // of 1.
     painter.stroke(x + 0.5, y + 0.5, w - 1.0, h - 1.0, RADIUS, 1.0, edge);
+}
+
+/// A title cut with an ellipsis to the `room` it has in its header.
+pub fn fitted_title(painter: &mut Painter, text: &str, room: f32) -> String {
+    fit(text, room, |text| {
+        painter.advances(text, BODY_FAMILY, TITLE, 700)
+    })
+}
+
+/// The width of a title.
+pub fn title_width(painter: &mut Painter, text: &str) -> f32 {
+    painter.measure(text, BODY_FAMILY, TITLE, 700)
 }
 
 /// A dialog's title, at the left of its header.
@@ -235,6 +252,40 @@ pub fn keys_footer(painter: &mut Painter, x: f32, top: f32, room: f32, keys: &[H
     hints(painter, x + MARGIN, top + KEYS_ALONE_Y, room, keys, fg);
 }
 
+/// A footer with a line of text above its keys: the top of the text
+/// under the footer's line, then the top of the keys.
+const HELP_Y: f32 = 9.0;
+const KEYS_Y: f32 = 32.0;
+
+/// The height of a footer with a line of text above its keys, from its
+/// line to the panel's end, with `lines` lines of keys.
+pub fn help_footer_h(lines: usize) -> f32 {
+    KEYS_Y + hints_h(lines) + FOOT_AIR
+}
+
+/// Draws the text of such a footer whose line is at `top`, in a panel
+/// that starts at `x`, cut with an ellipsis to its `room`.
+pub fn help_line(painter: &mut Painter, x: f32, top: f32, room: f32, text: &str, fg: Rgba) {
+    let help = fit(text, room, |text| {
+        painter.advances(text, BODY_FAMILY, LINE_TEXT, 400)
+    });
+    let color = secondary(fg);
+    painter.text(
+        x + MARGIN,
+        top + HELP_Y,
+        &help,
+        BODY_FAMILY,
+        LINE_TEXT,
+        400,
+        color,
+    );
+}
+
+/// Draws the keys of such a footer, under its text.
+pub fn help_keys(painter: &mut Painter, x: f32, top: f32, room: f32, keys: &[Hint], fg: Rgba) {
+    hints(painter, x + MARGIN, top + KEYS_Y, room, keys, fg);
+}
+
 /// Draws the keys of a footer from `x`, `y`.
 pub fn hints(painter: &mut Painter, x: f32, y: f32, room: f32, hints: &[Hint], fg: Rgba) {
     let widths = hint_widths(painter, hints);
@@ -301,13 +352,31 @@ fn over(color: Rgba, ground: Rgba) -> Rgba {
 /// The room a chip takes before the name of its theme.
 pub const CHIP_ROOM: f32 = CHIP_W + 9.0;
 
+/// The outline of a chip and of a swatch, a share of the text's color:
+/// it shows a color that is the dialog's own.
+pub const SWATCH_EDGE: f32 = 0.25;
+
+/// A color in a box with round corners and the outline of a swatch.
+pub fn swatch(
+    painter: &mut Painter,
+    fg: Rgba,
+    rect: (f32, f32, f32, f32),
+    radius: f32,
+    color: Rgba,
+) {
+    let (x, y, w, h) = rect;
+    painter.fill(x, y, w, h, radius, color);
+    let edge = with_alpha(fg, SWATCH_EDGE);
+    painter.stroke(x + 0.5, y + 0.5, w - 1.0, h - 1.0, radius, 1.0, edge);
+}
+
 /// A theme in small, at `x` in the row at `row_top`: two letters in its
 /// text color over its background, and a dot in the color of its first
 /// heading. The outline shows a chip of the dialog's own color.
 pub fn theme_chip(painter: &mut Painter, theme: &Theme, x: f32, row_top: f32, colors: Preview) {
     let y = row_top + (ROW_H - CHIP_H) / 2.0;
     painter.fill(x, y, CHIP_W, CHIP_H, 5.0, colors.background);
-    let edge = with_alpha(theme.ui.overlay_fg, 0.25);
+    let edge = with_alpha(theme.ui.overlay_fg, SWATCH_EDGE);
     painter.stroke(x + 0.5, y + 0.5, CHIP_W - 1.0, CHIP_H - 1.0, 5.0, 1.0, edge);
     let top = centered_top(painter, y, CHIP_H, 10.0, 700);
     painter.text(

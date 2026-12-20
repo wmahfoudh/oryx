@@ -16,17 +16,12 @@ use crate::paint::painter::Painter;
 use crate::style::fonts::BODY_FAMILY;
 use crate::style::theme::{self, Rgba, Theme};
 use crate::ui::list::{List, Shape};
-use crate::ui::overlay::{secondary, with_alpha, HEADER_H};
+use crate::ui::overlay::{with_alpha, HEADER_H};
 use crate::ui::overlay::{Action, Overlay, OverlayResult, PanelDrag};
 use crate::ui::parts::{self, Hint, Pill, MARGIN, PANEL_W, ROW_H, TABS_H, TAB_GAP};
 
 /// The air above and below the rows, and above and below a list.
 const GAP: f32 = 8.0;
-/// The footer, from its line to the panel's end: the air above the
-/// help text, the place of the keys under the line, with the help text
-/// and without it, and the air under the keys.
-const HELP_Y: f32 = 9.0;
-const KEYS_Y: f32 = 32.0;
 /// The room of the right arrow, between the values and the margin.
 const SLOT_W: f32 = 18.0;
 /// From a value to the left arrow's center.
@@ -286,12 +281,7 @@ fn most_rows() -> usize {
 /// The height of the panel while it shows the rows: sized for the tab
 /// with the most rows, so that the panel is the same on each tab.
 fn rows_panel_h(hint_lines: usize) -> f32 {
-    HEADER_H + TABS_H + GAP + most_rows() as f32 * ROW_H + GAP + foot_h(KEYS_Y, hint_lines)
-}
-
-/// The height of a footer whose keys start `keys_y` under its line.
-fn foot_h(keys_y: f32, hint_lines: usize) -> f32 {
-    keys_y + parts::hints_h(hint_lines) + parts::FOOT_AIR
+    HEADER_H + TABS_H + GAP + most_rows() as f32 * ROW_H + GAP + parts::help_footer_h(hint_lines)
 }
 
 /// Font size bounds for both families.
@@ -1021,7 +1011,7 @@ impl Settings {
                 let least = HEADER_H + 4.0 * ROW_H + 2.0 * GAP + foot;
                 ((h * 0.7).floor().max(least), foot)
             }
-            None => (rows_panel_h(hint_lines), foot_h(KEYS_Y, hint_lines)),
+            None => (rows_panel_h(hint_lines), parts::help_footer_h(hint_lines)),
         };
         let center = (((w - panel_w) / 2.0).floor(), ((h - panel_h) / 2.0).floor());
         let (px, py) = self.drag.place(center, panel_w, w, h);
@@ -1183,18 +1173,7 @@ impl Settings {
         }
         if let Some(row) = self.current() {
             let room = panel_w - 2.0 * MARGIN;
-            let help = parts::fit(row.applies_to(), room, |text| {
-                painter.advances(text, BODY_FAMILY, parts::LINE_TEXT, 400)
-            });
-            painter.text(
-                px + MARGIN,
-                foot_top + HELP_Y,
-                &help,
-                BODY_FAMILY,
-                parts::LINE_TEXT,
-                400,
-                secondary(fg),
-            );
+            parts::help_line(painter, px, foot_top, room, row.applies_to(), fg);
         }
     }
 
@@ -1244,8 +1223,7 @@ impl Overlay for Settings {
                 self.draw_rows(painter, theme);
                 if let Some(row) = self.current() {
                     let hints = row.hints(self.current_state());
-                    let keys_y = foot_top + KEYS_Y;
-                    parts::hints(painter, px + MARGIN, keys_y, room, &hints, fg);
+                    parts::help_keys(painter, px, foot_top, room, &hints, fg);
                 }
             }
         }
