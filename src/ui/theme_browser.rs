@@ -1,41 +1,74 @@
-//! Theme browser overlay: the scanned collection with preview swatches,
-//! keyboard navigation, pixel-smooth scrolling, and per-row duplicate,
-//! delete, and rename actions.
+//! Theme browser overlay: the scanned collection, light then dark, each
+//! with its chip, keyboard navigation with a live preview, and per-row
+//! edit, duplicate, delete and rename.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use winit::keyboard::{Key, NamedKey};
 
 use crate::input::DOUBLE_CLICK;
-use crate::layout::DocY;
 use crate::paint::painter::Painter;
 use crate::style::fonts::BODY_FAMILY;
-use crate::style::theme::{self, Rgba, Theme};
+use crate::style::theme::{self, Theme};
 use crate::ui::compose;
-use crate::ui::overlay::{self, inside, Action, Overlay, OverlayResult, PanelDrag};
-use crate::ui::scrollbar;
+use crate::ui::icons::{self, Mask};
+use crate::ui::list::{List, Shape};
+use crate::ui::overlay::{inside, with_alpha, Action, Overlay, OverlayResult, PanelDrag, HEADER_H};
+use crate::ui::parts::{self, Hint, Pill, CHIP_ROOM, MARGIN, PANEL_W, ROW_H, ROW_TEXT_Y, TEXT};
 use crate::ui::textfield::TextField;
 
 /// A drawn rename field: the caret offsets of its text and its box.
 type RenameBox = (Vec<f32>, (f32, f32, f32, f32));
 
-const ROW_H: f32 = 36.0;
-const PAD: f32 = 12.0;
-const HEADER_H: f32 = 46.0;
-const PANEL_W: f32 = 400.0;
-const SWATCH: f32 = 16.0;
+/// The air between the list and the footer.
+const GAP: f32 = 8.0;
+/// The side of an icon of a row, and the width of the place a click
+/// takes it in.
+const ICON: f32 = 12.0;
 const ICON_BOX: f32 = 22.0;
-const RADIUS: f32 = 8.0;
-/// The scrollbar thumb: its width and its distance from the panel's
-/// right edge, centered in the pad beside the rows.
-const THUMB_W: f32 = 6.0;
-const THUMB_INSET: f32 = 3.0;
+/// The room of the dot of the saved theme at the right end of a row,
+/// and the dot's radius.
+const DOT_SLOT: f32 = 14.0;
+const DOT_R: f32 = 3.0;
+/// The share of the text's color an icon has, and the full color under
+/// the pointer: the sidebar's.
+const ICON_IDLE: f32 = 0.65;
+/// The panel's height at most, a share of the window's.
+const MOST_H: f32 = 0.8;
+
+const HINTS: [Hint; 3] = [
+    ("\u{2191} \u{2193}", "Preview"),
+    ("Enter", "Apply"),
+    ("Esc", "Close"),
+];
+const RENAME_HINTS: [Hint; 2] = [("Enter", "Rename"), ("Esc", "Cancel")];
+
+/// An icon of a row, from left to right.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Tool {
+    Edit,
+    Duplicate,
+    Delete,
+}
+
+impl Tool {
+    const ALL: [Tool; 3] = [Tool::Edit, Tool::Duplicate, Tool::Delete];
+
+    fn svg(self) -> &'static str {
+        match self {
+            Tool::Edit => include_str!("../../assets/icons/theme-edit.svg"),
+            Tool::Duplicate => include_str!("../../assets/icons/theme-copy.svg"),
+            Tool::Delete => include_str!("../../assets/icons/theme-delete.svg"),
+        }
+    }
+}
 
 struct Row {
     name: String,
     path: PathBuf,
-    swatches: Option<(Rgba, Rgba)>,
+    colors: Option<theme::Preview>,
 }
 
 /// Panel geometry cached at draw time for click hit testing.
@@ -43,12 +76,21 @@ struct Row {
 struct Geometry {
     panel: (f32, f32, f32, f32),
     center: (f32, f32),
-    list_top: f32,
-    list_h: f32,
     name_x: f32,
-    delete_x: f32,
-    duplicate_x: f32,
-    edit_x: f32,
+    /// The left of the place of each icon, in the order of `Tool::ALL`.
+    tools_x: [f32; 3],
+    dot_x: f32,
+}
+
+impl Geometry {
+    /// The icon whose place holds `x`.
+    fn tool_at(&self, x: f32) -> Option<Tool> {
+        Tool::ALL
+            .into_iter()
+            .zip(self.tools_x)
+            .find(|(_, left)| x >= *left && x < left + ICON_BOX)
+            .map(|(tool, _)| tool)
+    }
 }
 
 enum Commit {
@@ -64,8 +106,10 @@ pub struct ThemeBrowser {
     user_dir: Option<PathBuf>,
     rows: Vec<Row>,
     selected: usize,
-    /// List scroll offset in pixels.
-    scroll: f32,
+    /// The theme saved as the window's: the one the browser opened
+    /// with, then the one a click applied.
+    saved: String,
+    list: List,
     pending_delete: Option<usize>,
     /// Inline rename in progress: row index and the edited name.
     renaming: Option<(usize, TextField)>,
@@ -77,11 +121,9 @@ pub struct ThemeBrowser {
     last_name_click: Option<(usize, Instant)>,
     drag: PanelDrag,
     geometry: Geometry,
-    /// The cursor's offset from the thumb's top while the thumb is held.
-    thumb_grab: Option<f32>,
-    /// Whether the first draw has seated the list on the current theme;
-    /// the panel learns its height only there.
-    seated: bool,
+    /// Where the pointer is, None out of the window.
+    pointer: Option<(f32, f32)>,
+    masks: HashMap<(Tool, u32), Option<Mask>>,
 }
 
 impl ThemeBrowser {
@@ -91,7 +133,8 @@ impl ThemeBrowser {
             user_dir,
             rows: Vec::new(),
             selected: 0,
-            scroll: 0.0,
+            saved: active.to_string(),
+            list: List::default(),
             pending_delete: None,
             renaming: None,
             rename_offsets: Vec::new(),
@@ -100,8 +143,8 @@ impl ThemeBrowser {
             last_name_click: None,
             drag: PanelDrag::default(),
             geometry: Geometry::default(),
-            thumb_grab: None,
-            seated: false,
+            pointer: None,
+            masks: HashMap::new(),
         };
         browser.rescan();
         if let Some(index) = browser.rows.iter().position(|r| r.name == active) {
@@ -120,7 +163,7 @@ impl ThemeBrowser {
                     continue;
                 }
                 rows.push(Row {
-                    swatches: theme::preview(&entry.path),
+                    colors: theme::preview(&entry.path),
                     name: entry.name,
                     path: entry.path,
                 });
@@ -129,7 +172,7 @@ impl ThemeBrowser {
         // Light themes first, dark after, names inside each group, so
         // the two halves of the collection read as two shelves.
         rows.sort_by(|a, b| {
-            (theme::dark_rank(&a.swatches), &a.name).cmp(&(theme::dark_rank(&b.swatches), &b.name))
+            (theme::dark_rank(&a.colors), &a.name).cmp(&(theme::dark_rank(&b.colors), &b.name))
         });
         self.rows = rows;
         if self.selected >= self.rows.len() {
@@ -138,50 +181,52 @@ impl ThemeBrowser {
         self.pending_delete = None;
     }
 
-    fn max_scroll(&self) -> f32 {
-        (self.rows.len() as f32 * ROW_H - self.geometry.list_h).max(0.0)
-    }
-
-    /// The thumb as `(y, height)` from the list's top, or None when the
-    /// list fits its viewport.
-    fn thumb(&self) -> Option<(f32, f32)> {
-        let list_h = self.geometry.list_h;
-        scrollbar::thumb(
-            DocY::from(self.rows.len() as f32 * ROW_H),
-            list_h,
-            DocY::from(self.scroll),
-            list_h,
-            1.0,
-        )
-    }
-
-    /// Moves the list so the held thumb follows the cursor at `y`.
-    fn drag_thumb(&mut self, y: f32) {
-        let (Some(grab), Some((_, th))) = (self.thumb_grab, self.thumb()) else {
-            return;
-        };
-        let list_h = self.geometry.list_h;
-        // A list's scroll is a screen value and stays f32.
-        self.scroll = scrollbar::scroll_for_thumb(
-            y - self.geometry.list_top - grab,
-            th,
-            list_h,
-            DocY::from(self.rows.len() as f32 * ROW_H),
-            list_h,
-        ) as f32;
+    /// The rows in their two groups, light then dark.
+    fn shape(&self) -> Shape {
+        let light = self
+            .rows
+            .iter()
+            .take_while(|row| !theme::dark_rank(&row.colors))
+            .count();
+        Shape::grouped(self.rows.len(), &[(0, "LIGHT"), (light, "DARK")])
     }
 
     fn select(&mut self, index: usize) {
         self.selected = index.min(self.rows.len().saturating_sub(1));
         self.pending_delete = None;
-        self.scroll =
-            overlay::scroll_into_view(self.selected, ROW_H, self.scroll, self.geometry.list_h);
+        let shape = self.shape();
+        self.list.show(&shape, self.selected);
     }
 
     fn select_by_name(&mut self, name: &str) {
         if let Some(index) = self.rows.iter().position(|r| r.name == name) {
             self.select(index);
         }
+    }
+
+    /// The row under the pointer.
+    fn pointed(&self) -> Option<usize> {
+        self.list.pointed(&self.shape())
+    }
+
+    /// Whether a row shows its icons: the current row and the row under
+    /// the pointer. A click reaches an icon only where it shows, so a
+    /// touch, which points at nothing, reaches the current row's alone.
+    fn shows_tools(&self, index: usize) -> bool {
+        index == self.selected || self.pointed() == Some(index)
+    }
+
+    /// The icon a row offers at `x`: delete is a theme of the user's.
+    fn tool_at(&self, index: usize, x: f32) -> Option<Tool> {
+        let tool = self.geometry.tool_at(x)?;
+        (tool != Tool::Delete || !self.shipped(index)).then_some(tool)
+    }
+
+    /// The icon under the pointer, on a row that shows its icons.
+    fn pointed_tool(&self) -> Option<(usize, Tool)> {
+        let index = self.pointed()?;
+        let (x, _) = self.pointer?;
+        self.tool_at(index, x).map(|tool| (index, tool))
     }
 
     /// The highlighted theme as a live preview. Nothing persists: the app
@@ -262,7 +307,8 @@ impl ThemeBrowser {
         self.renaming = Some((index, field));
     }
 
-    /// Attempts to finish the rename in progress.
+    /// Attempts to finish the rename in progress. The saved theme
+    /// follows its file.
     fn commit_rename(&mut self) -> Commit {
         let Some((index, buffer)) = self
             .renaming
@@ -298,6 +344,9 @@ impl ThemeBrowser {
             return Commit::Unchanged;
         }
         self.renaming = None;
+        if self.saved == from {
+            self.saved = to.clone();
+        }
         self.rescan();
         self.select_by_name(&to);
         Commit::Renamed(from, to)
@@ -367,6 +416,56 @@ impl ThemeBrowser {
         }
         OverlayResult::Open
     }
+
+    /// Places the panel in a window of `w` by `h` and records where its
+    /// parts are, for the frame and for the clicks after it. The panel
+    /// is as high as its rows, up to a share of the window.
+    fn seat(&mut self, w: f32, h: f32, hint_lines: usize) {
+        let shape = self.shape();
+        let panel_w = PANEL_W.min(w - 40.0);
+        let foot = parts::keys_footer_h(hint_lines);
+        let want = HEADER_H + shape.height() + GAP + foot;
+        let least = HEADER_H + 4.0 * ROW_H + GAP + foot;
+        let panel_h = want.min((h * MOST_H).floor()).max(least);
+        let center = (((w - panel_w) / 2.0).floor(), ((h - panel_h) / 2.0).floor());
+        let (px, py) = self.drag.place(center, panel_w, w, h);
+        let list_top = py + HEADER_H;
+        let list_h = panel_h - HEADER_H - GAP - foot;
+        let right = px + panel_w - MARGIN;
+        let dot_x = right - DOT_SLOT;
+        let delete_x = dot_x - ICON_BOX;
+        self.geometry = Geometry {
+            panel: (px, py, panel_w, panel_h),
+            center,
+            name_x: px + MARGIN + CHIP_ROOM,
+            tools_x: [delete_x - 2.0 * ICON_BOX, delete_x - ICON_BOX, delete_x],
+            dot_x,
+        };
+        // The first frame puts the current theme in the middle, so its
+        // neighbors show; the arrows keep their manner after.
+        let place = (px, list_top, panel_w, list_h);
+        self.list.seat(&shape, place, Some(self.selected));
+    }
+
+    /// Draws `tool` in its place on the row at `row_top`.
+    fn draw_tool(
+        painter: &mut Painter,
+        masks: &mut HashMap<(Tool, u32), Option<Mask>>,
+        tool: Tool,
+        left: f32,
+        row_top: f32,
+        color: theme::Rgba,
+    ) {
+        let side = (ICON * painter.scale()).round() as u32;
+        let mask = masks
+            .entry((tool, side))
+            .or_insert_with(|| icons::render_svg(tool.svg(), side));
+        if let Some(mask) = mask {
+            let x = left + (ICON_BOX - ICON) / 2.0;
+            let y = row_top + (ROW_H - ICON) / 2.0;
+            painter.mask(x, y, mask.width, &mask.alpha, color);
+        }
+    }
 }
 
 impl Overlay for ThemeBrowser {
@@ -393,9 +492,11 @@ impl Overlay for ThemeBrowser {
         let [x, _, _, _] = self.caret_area()?;
         // The rename field as `draw` fills it, and its text's top.
         let (left, top, width, height) = self.rename_rect;
-        // A field cut by the list's edge is clipped there, and the box
-        // is drawn after the list, with no clip.
-        let list = self.geometry.list_top..=self.geometry.list_top + self.geometry.list_h;
+        // A field cut by the pinned label or by the list's end is
+        // clipped there, and the box is drawn after the list, with no
+        // clip.
+        let (rows_top, rows_end) = self.list.rows_span();
+        let list = rows_top..=rows_end;
         if !list.contains(&top) || !list.contains(&(top + height)) {
             return None;
         }
@@ -406,7 +507,7 @@ impl Overlay for ThemeBrowser {
             text_top: top + 4.0,
             room: (left + 2.0, left + width - 2.0),
             family: BODY_FAMILY,
-            size: 15.0,
+            size: TEXT,
             weight: 400,
             // The field's own background, so the box has an edge.
             bg: theme.ui.overlay_bg,
@@ -416,88 +517,53 @@ impl Overlay for ThemeBrowser {
     }
 
     fn draw(&mut self, painter: &mut Painter, theme: &Theme, caret_lit: bool) {
-        let mut rename_box: Option<RenameBox> = None;
         let (w, h) = (painter.width(), painter.height());
-        let panel_w = PANEL_W.min(w - 40.0);
-        let max_h = (h * 0.8).max(ROW_H + HEADER_H + 2.0 * PAD);
-        let want_h = HEADER_H + PAD + self.rows.len() as f32 * ROW_H + PAD;
-        let panel_h = want_h.min(max_h);
-        let center = (((w - panel_w) / 2.0).floor(), ((h - panel_h) / 2.0).floor());
-        let (px, py) = self.drag.place(center, panel_w, w, h);
-        let list_top = py + HEADER_H + PAD;
-        let list_h = panel_h - HEADER_H - 2.0 * PAD;
-        let list_bottom = list_top + list_h;
+        let room = PANEL_W.min(w - 40.0) - 2.0 * MARGIN;
+        let lines = parts::hint_lines(painter, &HINTS, room).max(parts::hint_lines(
+            painter,
+            &RENAME_HINTS,
+            room,
+        ));
+        self.seat(w, h, lines);
+        let shape = self.shape();
+        let pointed = self.pointed();
+        let pointed_tool = self.pointed_tool();
+        let geometry = self.geometry;
+        let (px, py, panel_w, panel_h) = geometry.panel;
+        let ui = &theme.ui;
+        let (fg, accent) = (ui.overlay_fg, ui.sidebar_dir);
+        let current_color = parts::current_text(accent, fg, ui.overlay_bg);
+        parts::frame(painter, theme, geometry.panel);
+        parts::title(painter, theme, px, py, "Themes");
 
-        self.geometry = Geometry {
-            panel: (px, py, panel_w, panel_h),
-            center,
-            list_top,
-            list_h,
-            name_x: px + PAD + 2.0 * SWATCH + 16.0,
-            delete_x: px + panel_w - PAD - ICON_BOX,
-            duplicate_x: px + panel_w - PAD - 2.0 * ICON_BOX - 6.0,
-            edit_x: px + panel_w - PAD - 3.0 * ICON_BOX - 12.0,
-        };
-        // The first draw seats the list on the current theme, centered
-        // so its neighbors show; the arrows keep their manner after.
-        if !self.seated {
-            self.scroll = self.selected as f32 * ROW_H - (list_h - ROW_H) / 2.0;
-            self.seated = true;
-        }
-        self.scroll = self.scroll.clamp(0.0, self.max_scroll());
-
-        // Soft shadow lifts the panel off the untouched document.
-        overlay::panel_shadow(painter, px, py, panel_w, panel_h, RADIUS);
-        painter.fill(px, py, panel_w, panel_h, RADIUS, theme.ui.overlay_bg);
-
-        // The rows are drawn under a clip to the list's viewport: a row
-        // cut by either edge ends there, never over the header or past
-        // the panel's bottom pad.
-        painter.clip(Some((px, list_top, panel_w, list_h)));
-        let first = (self.scroll / ROW_H).floor() as usize;
-        let offset = -(self.scroll - first as f32 * ROW_H);
-        let mut slot = 0usize;
-        loop {
-            let index = first + slot;
-            let ry = list_top + offset + slot as f32 * ROW_H;
-            if index >= self.rows.len() || ry >= list_bottom {
-                break;
+        let mut rename_box: Option<RenameBox> = None;
+        let Self {
+            rows,
+            selected,
+            saved,
+            renaming,
+            pending_delete,
+            masks,
+            list,
+            ..
+        } = self;
+        let selected = *selected;
+        list.paint(painter, theme, &shape, |painter, index, ry| {
+            let row = &rows[index];
+            let current = index == selected;
+            if current {
+                parts::pill(painter, px, ry, panel_w, Pill::Current(accent));
+            } else if pointed == Some(index) {
+                parts::pill(painter, px, ry, panel_w, Pill::Pointed(fg));
             }
-            slot += 1;
-            let row = &self.rows[index];
-            let row_bg = if index == self.selected {
-                painter.fill(
-                    px + PAD / 2.0,
-                    ry,
-                    panel_w - PAD,
-                    ROW_H - 4.0,
-                    6.0,
-                    theme.ui.selection_bg,
-                );
-                theme.ui.selection_bg
-            } else {
-                theme.ui.overlay_bg
-            };
-
-            if let Some((bg, h1)) = row.swatches {
-                let sy = ry + (ROW_H - 4.0 - SWATCH) / 2.0;
-                painter.fill(px + PAD, sy, SWATCH, SWATCH, 4.0, bg);
-                painter.stroke(
-                    px + PAD,
-                    sy,
-                    SWATCH,
-                    SWATCH,
-                    4.0,
-                    1.0,
-                    theme.blocks.table_border,
-                );
-                painter.fill(px + PAD + SWATCH + 6.0, sy, SWATCH, SWATCH, 4.0, h1);
+            if let Some(colors) = row.colors {
+                parts::theme_chip(painter, theme, px + MARGIN, ry, colors);
             }
-
-            match &self.renaming {
+            let name_x = geometry.name_x;
+            match renaming {
                 Some((rename_index, field)) if *rename_index == index => {
                     let buffer = field.text();
-                    let field_w = self.geometry.edit_x - self.geometry.name_x - 10.0;
+                    let field_w = geometry.tools_x[0] - name_x;
                     let valid = row
                         .path
                         .parent()
@@ -509,160 +575,76 @@ impl Overlay for ThemeBrowser {
                     } else {
                         theme.alerts.caution
                     };
-                    painter.fill(
-                        self.geometry.name_x - 5.0,
-                        ry + 2.0,
-                        field_w,
-                        ROW_H - 8.0,
-                        4.0,
-                        theme.ui.overlay_bg,
-                    );
-                    painter.stroke(
-                        self.geometry.name_x - 5.0,
-                        ry + 2.0,
-                        field_w,
-                        ROW_H - 8.0,
-                        4.0,
-                        1.0,
-                        border,
-                    );
-                    let positions = painter.boundaries(buffer, BODY_FAMILY, 15.0, 400);
+                    let (bx, by, bh) = (name_x - 5.0, ry + 1.0, ROW_H - 2.0);
+                    painter.fill(bx, by, field_w, bh, 4.0, ui.overlay_bg);
+                    painter.stroke(bx, by, field_w, bh, 4.0, 1.0, border);
+                    let text_y = ry + ROW_TEXT_Y;
+                    let positions = painter.boundaries(buffer, BODY_FAMILY, TEXT, 400);
                     if let Some(range) = field.selection() {
                         let from = field.offset_of(range.start, &positions);
                         let to = field.offset_of(range.end, &positions);
                         // On right-to-left text the end stands left of the start.
                         let (from, to) = (from.min(to), from.max(to));
-                        painter.fill(
-                            self.geometry.name_x + from,
-                            ry + 7.0,
-                            to - from,
-                            17.0,
-                            0.0,
-                            theme.ui.selection_bg,
-                        );
+                        let fill = ui.selection_bg;
+                        painter.fill(name_x + from, text_y + 1.0, to - from, 17.0, 0.0, fill);
                     }
-                    painter.text(
-                        self.geometry.name_x,
-                        ry + 6.0,
-                        buffer,
-                        BODY_FAMILY,
-                        15.0,
-                        400,
-                        theme.ui.overlay_fg,
-                    );
+                    painter.text(name_x, text_y, buffer, BODY_FAMILY, TEXT, 400, fg);
                     if caret_lit {
                         let caret = field.caret_offset(&positions);
-                        painter.fill(
-                            self.geometry.name_x + caret + 1.5,
-                            ry + 7.0,
-                            1.5,
-                            17.0,
-                            0.0,
-                            theme.ui.overlay_fg,
-                        );
+                        painter.fill(name_x + caret + 1.5, text_y + 1.0, 1.5, 17.0, 0.0, fg);
                     }
-                    rename_box = Some((
-                        positions,
-                        (self.geometry.name_x - 5.0, ry + 2.0, field_w, ROW_H - 8.0),
-                    ));
+                    rename_box = Some((positions, (bx, by, field_w, bh)));
                 }
                 _ => {
+                    let shows = current || pointed == Some(index);
+                    let end = if shows {
+                        geometry.tools_x[0]
+                    } else {
+                        geometry.dot_x
+                    };
+                    let text = parts::truncated(painter, &row.name, BODY_FAMILY, end - name_x);
+                    let color = if current { current_color } else { fg };
                     painter.text(
-                        self.geometry.name_x,
-                        ry + 6.0,
-                        &row.name,
+                        name_x,
+                        ry + ROW_TEXT_Y,
+                        &text,
                         BODY_FAMILY,
-                        15.0,
-                        if index == self.selected { 700 } else { 400 },
-                        theme.ui.overlay_fg,
+                        TEXT,
+                        400,
+                        color,
                     );
                 }
             }
-
-            // Pencil icon: diagonal shaft with a nib dot.
-            let icon_y = ry + (ROW_H - 4.0 - 13.0) / 2.0;
-            let pen_x = self.geometry.edit_x + 4.0;
-            painter.line(
-                pen_x + 3.0,
-                icon_y + 10.0,
-                pen_x + 10.0,
-                icon_y + 3.0,
-                2.2,
-                theme.ui.overlay_fg,
-            );
-            painter.fill(
-                pen_x + 0.5,
-                icon_y + 11.0,
-                2.5,
-                2.5,
-                1.0,
-                theme.ui.overlay_fg,
-            );
-
-            // Duplicate icon: two offset squares, front one masking the back.
-            let dup_x = self.geometry.duplicate_x + 4.0;
-            painter.stroke(dup_x + 4.0, icon_y, 9.0, 9.0, 2.0, 1.2, theme.ui.overlay_fg);
-            painter.fill(dup_x, icon_y + 4.0, 9.0, 9.0, 2.0, row_bg);
-            painter.stroke(dup_x, icon_y + 4.0, 9.0, 9.0, 2.0, 1.2, theme.ui.overlay_fg);
-
-            if self.shipped(index) {
-                continue;
+            let shipped = theme::is_bundled(&row.name);
+            if current || pointed == Some(index) {
+                for (tool, left) in Tool::ALL.into_iter().zip(geometry.tools_x) {
+                    if tool == Tool::Delete && shipped {
+                        continue;
+                    }
+                    let color = if tool == Tool::Delete && *pending_delete == Some(index) {
+                        theme.alerts.caution
+                    } else if pointed_tool == Some((index, tool)) {
+                        fg
+                    } else {
+                        with_alpha(fg, ICON_IDLE)
+                    };
+                    Self::draw_tool(painter, masks, tool, left, ry, color);
+                }
             }
-            let pending = self.pending_delete == Some(index);
-            let cross_w = painter.measure("\u{00D7}", BODY_FAMILY, 19.0, 400);
-            painter.text(
-                self.geometry.delete_x + (ICON_BOX - cross_w) / 2.0,
-                ry + 4.0,
-                "\u{00D7}",
-                BODY_FAMILY,
-                19.0,
-                if pending { 700 } else { 400 },
-                if pending {
-                    theme.alerts.caution
-                } else {
-                    theme.ui.overlay_fg
-                },
-            );
-        }
+            if row.name == *saved {
+                let cx = geometry.dot_x + DOT_SLOT / 2.0;
+                painter.disc(cx, ry + ROW_H / 2.0, DOT_R, accent);
+            }
+        });
 
-        painter.clip(None);
-        if let Some((ty, th)) = self.thumb() {
-            let color = if self.thumb_grab.is_some() {
-                theme.ui.scrollbar_hover
-            } else {
-                theme.ui.scrollbar
-            };
-            painter.fill(
-                px + panel_w - THUMB_INSET - THUMB_W,
-                list_top + ty,
-                THUMB_W,
-                th,
-                THUMB_W / 2.0,
-                color,
-            );
-        }
-        overlay::panel_header(painter, px, py, panel_w, HEADER_H, RADIUS, theme);
-
-        let title = "Themes";
-        let title_w = painter.measure(title, BODY_FAMILY, 17.0, 700);
-        painter.text(
-            px + (panel_w - title_w) / 2.0,
-            py + 13.0,
-            title,
-            BODY_FAMILY,
-            17.0,
-            700,
-            theme.ui.overlay_fg,
-        );
-        painter.stroke(
-            px,
-            py,
-            panel_w,
-            panel_h,
-            RADIUS,
-            1.0,
-            theme.blocks.table_border,
-        );
+        let foot_top = py + panel_h - parts::keys_footer_h(lines);
+        parts::rule(painter, theme, px, foot_top, panel_w);
+        let hints: &[Hint] = if self.renaming.is_some() {
+            &RENAME_HINTS
+        } else {
+            &HINTS
+        };
+        parts::keys_footer(painter, px, foot_top, room, hints, fg);
         let (offsets, rect) = rename_box.unwrap_or_default();
         self.rename_offsets = offsets;
         self.rename_rect = rect;
@@ -725,45 +707,29 @@ impl Overlay for ThemeBrowser {
             self.drag.press(x, y, px, py);
             return OverlayResult::Open;
         }
-        if y < self.geometry.list_top || y > self.geometry.list_top + self.geometry.list_h {
+        // The strip of the scrollbar takes the thumb, and no icon.
+        if self.list.press(x, y) {
+            self.pending_delete = None;
             return OverlayResult::Open;
         }
-        // The pad beside the rows is the bar: a press on the thumb keeps
-        // the cursor's offset, a press on the track jumps the thumb to
-        // center on the cursor; neither reaches the delete icon.
-        if x >= px + pw - PAD {
-            if let Some((ty, th)) = self.thumb() {
-                let at = y - self.geometry.list_top;
-                let grab = if at >= ty && at < ty + th {
-                    at - ty
+        let Some(index) = self.list.row_at(&self.shape(), x, y) else {
+            return OverlayResult::Open;
+        };
+        let tool = self.tool_at(index, x).filter(|_| self.shows_tools(index));
+        match tool {
+            Some(Tool::Delete) => {
+                if self.pending_delete == Some(index) {
+                    self.delete(index);
                 } else {
-                    th / 2.0
-                };
-                self.thumb_grab = Some(grab);
-                self.drag_thumb(y);
-            }
-            return OverlayResult::Open;
-        }
-        let index = ((y - self.geometry.list_top + self.scroll) / ROW_H).floor() as usize;
-        if index >= self.rows.len() {
-            return OverlayResult::Open;
-        }
-        if x >= self.geometry.delete_x {
-            if self.shipped(index) {
+                    self.pending_delete = Some(index);
+                }
                 return OverlayResult::Open;
             }
-            if self.pending_delete == Some(index) {
-                self.delete(index);
-            } else {
-                self.pending_delete = Some(index);
+            Some(Tool::Duplicate) => return self.duplicate(index),
+            Some(Tool::Edit) => {
+                return OverlayResult::Apply(Action::EditTheme(self.rows[index].path.clone()));
             }
-            return OverlayResult::Open;
-        }
-        if x >= self.geometry.duplicate_x {
-            return self.duplicate(index);
-        }
-        if x >= self.geometry.edit_x {
-            return OverlayResult::Apply(Action::EditTheme(self.rows[index].path.clone()));
+            None => {}
         }
         // Double click on the name starts an inline rename.
         let now = Instant::now();
@@ -779,28 +745,57 @@ impl Overlay for ThemeBrowser {
         self.last_name_click = Some((index, now));
         self.select(index);
         if let Some(row) = self.rows.get(index) {
+            self.saved = row.name.clone();
             return OverlayResult::Apply(Action::SetTheme(row.path.clone()));
         }
         OverlayResult::Open
     }
 
     fn drag(&mut self, x: f32, y: f32) -> OverlayResult {
-        if self.thumb_grab.is_some() {
-            self.drag_thumb(y);
-        } else {
+        if !self.list.drag(y) {
             self.drag.to(x, y, self.geometry.center);
         }
         OverlayResult::Open
     }
 
     fn release(&mut self) {
-        self.thumb_grab = None;
+        self.list.release();
         self.drag.release();
     }
 
+    /// The row and the icon under the pointer are worked out by the
+    /// frame. An armed delete is let go when the pointer leaves its
+    /// row, and when its row no longer shows its icons. A touch points
+    /// at nothing: a delete armed by one stays armed on the current row.
+    fn point(&mut self, at: Option<(f32, f32)>) -> bool {
+        let before = (self.pointed(), self.pointed_tool());
+        self.pointer = at;
+        let shape = self.shape();
+        let mut changed = self.list.point(&shape, at);
+        let after = (self.pointed(), self.pointed_tool());
+        if let Some(index) = self.pending_delete {
+            let left = before.0 == Some(index) && after.0 != Some(index);
+            if left || !self.shows_tools(index) {
+                self.pending_delete = None;
+                changed = true;
+            }
+        }
+        changed || after != before
+    }
+
     fn scroll(&mut self, lines: f32) -> OverlayResult {
-        self.scroll = (self.scroll + lines * ROW_H).clamp(0.0, self.max_scroll());
+        // The rows move under the pointer: an armed delete is let go.
+        self.pending_delete = None;
+        self.list.scroll_by(lines * ROW_H);
         OverlayResult::Open
+    }
+
+    fn bar_hides_at(&self) -> Option<Instant> {
+        self.list.bar_hides_at()
+    }
+
+    fn end_bar_time(&mut self, now: Instant) -> bool {
+        self.list.end_bar_time(now)
     }
 }
 
@@ -845,53 +840,41 @@ mod tests {
         dir
     }
 
+    /// The middle of row `index` in the window, as the last frame
+    /// placed the list.
+    fn row_mid(browser: &ThemeBrowser, index: usize) -> f32 {
+        let (_, top, _, _) = browser.list.place();
+        top - browser.list.scroll() + browser.shape().row_top(index) + ROW_H / 2.0
+    }
+
+    /// A point of the list away from its strip.
+    fn name_x(browser: &ThemeBrowser) -> f32 {
+        browser.geometry.name_x + 4.0
+    }
+
     /// The rows are drawn under a clip to the list's viewport, so a
-    /// row cut by the list's bottom ends inside the panel and never
-    /// shows over the document below it.
+    /// row cut by an edge of the list ends there: the header and the
+    /// footer are the same at each scroll.
     #[test]
-    fn a_partly_visible_row_never_shows_below_the_panel() {
-        let dir = temp_dir("spill");
-        for n in 0..40 {
-            std::fs::write(
-                dir.join(format!("theme-{n:02}.toml")),
-                "[surface]\nbackground = \"#282a36\"\n",
-            )
-            .unwrap();
-        }
-        let mut browser = ThemeBrowser::new(vec![dir.clone()], None, "theme-00");
-        std::fs::remove_dir_all(&dir).unwrap();
-        let theme = Theme::default_dark();
+    fn a_row_cut_by_an_edge_of_the_list_ends_there() {
+        let mut browser = long_browser("spill", "theme-00");
         let mut fonts = FontStore::new();
         let (w, h) = (460, 320);
-        // Scrolled to the end, the last row sits flush with the list's
-        // bottom: nothing reaches below the panel but its shadow.
-        let mut aligned = Pixmap::new(w, h).unwrap();
-        browser.scroll = f32::MAX;
-        browser.draw(
-            &mut Painter::new(&mut aligned, &mut fonts, None, 1.0),
-            &theme,
-            true,
-        );
-        let mut spilling = Pixmap::new(w, h).unwrap();
-        browser.scroll = 0.0;
-        browser.draw(
-            &mut Painter::new(&mut spilling, &mut fonts, None, 1.0),
-            &theme,
-            true,
-        );
+        let aligned = drawn(&mut browser, &mut fonts, w, h);
+        assert_eq!(browser.list.scroll(), 0.0);
+        browser.list.scroll_by(ROW_H / 2.0);
+        let cut = drawn(&mut browser, &mut fonts, w, h);
+        assert_eq!(browser.list.scroll(), ROW_H / 2.0, "half a row shows");
         let (_, py, _, ph) = browser.geometry.panel;
-        let overflow = ROW_H - browser.geometry.list_h % ROW_H;
-        assert!(
-            overflow > PAD,
-            "at scroll 0 the last drawn row reaches {overflow} below the list, past the panel's pad"
-        );
-        let bottom = (py + ph) as u32;
-        for y in bottom + 1..(bottom + ROW_H as u32).min(h) {
+        let (_, top, _, list_h) = browser.list.place();
+        let header = py as u32 + 1..top as u32;
+        let footer = (top + list_h) as u32..(py + ph) as u32;
+        for y in header.chain(footer) {
             for x in 0..w {
                 assert_eq!(
                     aligned.pixel(x, y),
-                    spilling.pixel(x, y),
-                    "pixel ({x}, {y}) below the panel changed with the scroll"
+                    cut.pixel(x, y),
+                    "pixel ({x}, {y}) outside the list changed with the scroll"
                 );
             }
         }
@@ -960,9 +943,9 @@ mod tests {
         assert!(spot.edged, "the field's own color, with an edge");
     }
 
-    /// A rename field cut by the list's edge is clipped there, and a
-    /// box drawn after the list would stand over the header: such a
-    /// field has no place for the composing box.
+    /// A rename field cut by the pinned label or by the list's end is
+    /// clipped there, and a box drawn after the list would stand over
+    /// the label: such a field has no place for the composing box.
     #[test]
     fn a_rename_field_cut_by_the_lists_edge_has_no_composing_box() {
         let mut browser = long_browser("rename-cut", "theme-00");
@@ -970,21 +953,20 @@ mod tests {
         let mut fonts = FontStore::new();
         drawn(&mut browser, &mut fonts, 600, 400);
         browser.start_rename(0, "theme-00".to_string());
-        browser.scroll = 0.0;
         drawn(&mut browser, &mut fonts, 600, 400);
         assert!(
             browser.compose_spot(&theme).is_some(),
             "the row whole in the list"
         );
-        browser.scroll = ROW_H / 2.0;
+        browser.list.scroll_by(ROW_H / 2.0);
         drawn(&mut browser, &mut fonts, 600, 400);
         assert!(
-            browser.rename_rect.1 < browser.geometry.list_top,
-            "the field is cut"
+            browser.rename_rect.1 < browser.list.rows_span().0,
+            "the field is cut by the pinned label"
         );
         assert!(
             browser.compose_spot(&theme).is_none(),
-            "no box over the header"
+            "no box over the label"
         );
     }
 
@@ -1011,8 +993,8 @@ mod tests {
     }
 
     /// The editor saves a copy of a shipped theme and leaves its file
-    /// alone. The browser follows the same rule: the cross and the
-    /// rename work on the themes of the user only.
+    /// alone. The browser follows the same rule: the delete icon and
+    /// the rename work on the themes of the user only.
     #[test]
     fn a_shipped_theme_is_not_deleted_or_renamed_from_the_browser() {
         let dir = temp_dir("shipped");
@@ -1028,16 +1010,17 @@ mod tests {
         drawn(&mut browser, &mut fonts, 460, 320);
         let row_y = |browser: &ThemeBrowser, name: &str| {
             let index = browser.rows.iter().position(|r| r.name == name).unwrap();
-            browser.geometry.list_top - browser.scroll + index as f32 * ROW_H + ROW_H / 2.0
+            row_mid(browser, index)
         };
-        let cross = browser.geometry.delete_x + 2.0;
-        let name_x = browser.geometry.name_x + 4.0;
+        let cross = browser.geometry.tools_x[2] + 2.0;
+        let name_x = name_x(&browser);
 
         let y = row_y(&browser, "dracula");
+        browser.point(Some((cross, y)));
         browser.click(cross, y);
         assert_eq!(
             browser.pending_delete, None,
-            "the cross of a shipped theme arms nothing"
+            "the empty place of delete on a shipped theme arms nothing"
         );
         browser.click(cross, y);
         assert!(dir.join("dracula.toml").exists(), "the shipped file stays");
@@ -1053,7 +1036,9 @@ mod tests {
         browser.click(name_x, y);
         assert!(browser.renaming.is_some(), "a theme of the user is renamed");
         browser.renaming = None;
+        browser.point(Some((cross, y)));
         browser.click(cross, y);
+        assert!(browser.pending_delete.is_some(), "the first click arms");
         browser.click(cross, y);
         assert!(
             !dir.join("mine.toml").exists(),
@@ -1068,65 +1053,407 @@ mod tests {
         let mut browser = long_browser("seat", "theme-30");
         assert_eq!(browser.selected, 30);
         drawn(&mut browser, &mut fonts, 460, 320);
-        let list_h = browser.geometry.list_h;
-        let centered = 30.0 * ROW_H - (list_h - ROW_H) / 2.0;
+        let (_, top, _, list_h) = browser.list.place();
+        let rows_top = browser.list.rows_span().0;
+        let middle = (rows_top + top + list_h) / 2.0;
+        let centered = browser.list.scroll();
         assert!(
-            (browser.scroll - centered).abs() < 0.5,
-            "the current row sits in the middle: {} against {centered}",
-            browser.scroll
+            (row_mid(&browser, 30) - middle).abs() < 0.5,
+            "the current row is in the middle of the rows: {} against {middle}",
+            row_mid(&browser, 30)
         );
         // The arrows keep their manner: a step down moves the list only
         // when the row leaves the view.
         browser.key(&Key::Named(NamedKey::ArrowDown), false, false);
-        assert!(
-            (browser.scroll - centered).abs() < 0.5,
+        assert_eq!(
+            browser.list.scroll(),
+            centered,
             "a step inside the view moves nothing"
         );
         // A theme on the first page opens at the top, one at the end
         // at the end: the seat is clamped like any scroll.
         let mut first = long_browser("seat-first", "theme-01");
         drawn(&mut first, &mut fonts, 460, 320);
-        assert_eq!(first.scroll, 0.0);
+        assert_eq!(first.list.scroll(), 0.0);
         let mut last = long_browser("seat-last", "theme-39");
         drawn(&mut last, &mut fonts, 460, 320);
-        assert_eq!(last.scroll, last.max_scroll());
+        let (_, _, _, list_h) = last.list.place();
+        assert_eq!(last.list.scroll(), last.shape().height() - list_h);
     }
 
     #[test]
     fn the_bar_scrolls_the_list_and_never_arms_a_delete() {
         let mut fonts = FontStore::new();
         let mut browser = long_browser("bar", "theme-00");
-        let pixmap = drawn(&mut browser, &mut fonts, 460, 320);
+        let rest = drawn(&mut browser, &mut fonts, 460, 320);
         let (px, _, pw, _) = browser.geometry.panel;
-        let list_top = browser.geometry.list_top;
-        let list_h = browser.geometry.list_h;
-        let (ty, th) = browser.thumb().expect("a long list shows a thumb");
-        assert_eq!(ty, 0.0, "at the top the thumb sits at the top");
-        let sb = Theme::default_dark().ui.scrollbar;
-        let p = pixmap
-            .pixel(
-                (px + pw - THUMB_INSET - THUMB_W / 2.0) as u32,
-                (list_top + th / 2.0) as u32,
-            )
-            .unwrap();
-        assert_eq!(
-            (p.red(), p.green(), p.blue()),
-            (sb.r, sb.g, sb.b),
-            "the thumb in the scrollbar color"
+        let (_, list_top, _, list_h) = browser.list.place();
+        // The bar shows while the pointer is over the list.
+        assert!(browser.point(Some((name_x(&browser), list_top + 50.0))));
+        let pointed = drawn(&mut browser, &mut fonts, 460, 320);
+        let at = ((px + pw - 5.0) as u32, (list_top + 10.0) as u32);
+        assert_ne!(
+            rest.pixel(at.0, at.1),
+            pointed.pixel(at.0, at.1),
+            "the thumb at the top of the strip"
         );
-        // A press on the track's bottom jumps there, takes the thumb and arms nothing.
-        browser.click(px + pw - 6.0, list_top + list_h - 2.0);
-        assert!(browser.scroll > 0.0, "the list jumped");
-        assert!(browser.thumb_grab.is_some(), "the thumb is held");
+        // A press on the strip's bottom jumps there, takes the thumb and arms nothing.
+        let strip = px + pw - 6.0;
+        browser.point(Some((strip, list_top + list_h - 2.0)));
+        browser.click(strip, list_top + list_h - 2.0);
+        assert!(browser.list.scroll() > 0.0, "the list jumped");
         assert_eq!(
             browser.pending_delete, None,
             "the strip is no delete button"
         );
-        let jumped = browser.scroll;
-        browser.drag(px + pw - 6.0, list_top + 10.0);
-        assert!(browser.scroll < jumped, "dragging up scrolls back");
+        assert_eq!(browser.pointed(), None, "no row while the thumb is held");
+        let jumped = browser.list.scroll();
+        browser.drag(strip, list_top + 10.0);
+        assert!(browser.list.scroll() < jumped, "dragging up scrolls back");
+        let panel = browser.geometry.panel;
         browser.release();
-        assert!(browser.thumb_grab.is_none());
+        browser.drag(strip, list_top + 40.0);
+        drawn(&mut browser, &mut fonts, 460, 320);
+        assert_eq!(
+            browser.geometry.panel, panel,
+            "the thumb did not move the panel"
+        );
+    }
+
+    /// An icon acts where it is painted, on the current row and on the
+    /// row under the pointer. At its place on another row a click is a
+    /// click on the row: a touch points at nothing.
+    #[test]
+    fn an_icon_acts_where_it_is_painted_and_nowhere_else() {
+        let dir = temp_dir("tools");
+        for name in ["mine-a", "mine-b"] {
+            std::fs::write(
+                dir.join(format!("{name}.toml")),
+                "[surface]\nbackground = \"#282a36\"\n",
+            )
+            .unwrap();
+        }
+        let mut fonts = FontStore::new();
+        let mut browser = ThemeBrowser::new(vec![dir.clone()], None, "mine-a");
+        drawn(&mut browser, &mut fonts, 460, 320);
+        let [edit, _, delete] = browser.geometry.tools_x.map(|left| left + 2.0);
+        let (first, second) = (row_mid(&browser, 0), row_mid(&browser, 1));
+        // The other row, with no pointer: its icons are not painted.
+        assert!(!browser.shows_tools(1));
+        browser.click(delete, second);
+        assert_eq!(browser.pending_delete, None, "no delete armed unseen");
+        assert_eq!(browser.selected, 1, "the click chose the row");
+        // The row is now the current one, and its icons act.
+        browser.last_name_click = None;
+        assert!(matches!(
+            browser.click(edit, second),
+            OverlayResult::Apply(Action::EditTheme(_))
+        ));
+        // The row under the pointer.
+        browser.point(Some((edit, first)));
+        assert!(browser.shows_tools(0));
+        assert!(matches!(
+            browser.click(edit, first),
+            OverlayResult::Apply(Action::EditTheme(_))
+        ));
+        assert_eq!(browser.selected, 1, "an icon chooses no row");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// An armed delete is let go when the pointer leaves its row, the
+    /// current row too, and when the wheel moves the rows. Armed with no
+    /// pointer, by a touch, it stays armed on the current row.
+    #[test]
+    fn an_armed_delete_is_let_go_when_its_row_shows_no_icon() {
+        let dir = temp_dir("armed");
+        for name in ["mine-a", "mine-b", "mine-c"] {
+            std::fs::write(
+                dir.join(format!("{name}.toml")),
+                "[surface]\nbackground = \"#282a36\"\n",
+            )
+            .unwrap();
+        }
+        let mut fonts = FontStore::new();
+        let mut browser = ThemeBrowser::new(vec![dir.clone()], None, "mine-a");
+        drawn(&mut browser, &mut fonts, 460, 320);
+        let delete = browser.geometry.tools_x[2] + 2.0;
+        let (second, third) = (row_mid(&browser, 1), row_mid(&browser, 2));
+        browser.point(Some((delete, second)));
+        browser.click(delete, second);
+        assert_eq!(browser.pending_delete, Some(1), "armed");
+        assert!(
+            !browser.point(Some((delete + 1.0, second))),
+            "the same icon"
+        );
+        assert_eq!(browser.pending_delete, Some(1), "still armed");
+        assert!(browser.point(Some((delete, third))), "a frame is owed");
+        assert_eq!(browser.pending_delete, None, "let go");
+        browser.click(delete, third);
+        assert_eq!(browser.pending_delete, Some(2));
+        browser.scroll(1.0);
+        assert_eq!(browser.pending_delete, None, "the wheel lets it go");
+        // The current row, the pointer on it, then away.
+        let first = row_mid(&browser, 0);
+        browser.point(Some((delete, first)));
+        browser.click(delete, first);
+        assert_eq!(browser.pending_delete, Some(0), "armed on the current row");
+        assert!(browser.point(Some((delete, second))), "a frame is owed");
+        assert_eq!(
+            browser.pending_delete, None,
+            "let go on the current row too"
+        );
+        // No pointer: a touch arms, and the second one deletes.
+        browser.point(None);
+        browser.click(delete, first);
+        assert_eq!(browser.pending_delete, Some(0));
+        assert!(!browser.point(None), "nothing changed");
+        assert_eq!(browser.pending_delete, Some(0), "still armed");
+        assert!(dir.join("mine-b.toml").exists() && dir.join("mine-c.toml").exists());
+        browser.click(delete, first);
+        assert!(
+            !dir.join("mine-a.toml").exists(),
+            "the second touch deletes"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The dot marks the saved theme: the one the browser opened with,
+    /// then the one a click applied, under its new name after a rename.
+    /// A preview with the keys saves nothing.
+    #[test]
+    fn the_dot_follows_the_saved_theme() {
+        let dir = temp_dir("saved");
+        for name in ["mine-a", "mine-b", "mine-c"] {
+            std::fs::write(
+                dir.join(format!("{name}.toml")),
+                "[surface]\nbackground = \"#282a36\"\n",
+            )
+            .unwrap();
+        }
+        let theme = Theme::default_dark();
+        let mut fonts = FontStore::new();
+        let mut browser = ThemeBrowser::new(vec![dir.clone()], None, "mine-a");
+        let dot = |browser: &ThemeBrowser, pixmap: &Pixmap, index: usize| {
+            let x = browser.geometry.dot_x + DOT_SLOT / 2.0;
+            let pixel = pixmap
+                .pixel(x as u32, row_mid(browser, index) as u32)
+                .unwrap();
+            let accent = theme.ui.sidebar_dir;
+            (pixel.red(), pixel.green(), pixel.blue()) == (accent.r, accent.g, accent.b)
+        };
+        let pixmap = drawn(&mut browser, &mut fonts, 460, 320);
+        assert!(
+            dot(&browser, &pixmap, 0),
+            "the theme the browser opened with"
+        );
+        assert!(!dot(&browser, &pixmap, 1));
+        browser.key(&Key::Named(NamedKey::ArrowDown), false, false);
+        let pixmap = drawn(&mut browser, &mut fonts, 460, 320);
+        assert!(dot(&browser, &pixmap, 0), "a preview saves nothing");
+        assert!(!dot(&browser, &pixmap, 1));
+        let y = row_mid(&browser, 2);
+        assert!(matches!(
+            browser.click(name_x(&browser), y),
+            OverlayResult::Apply(Action::SetTheme(_))
+        ));
+        let pixmap = drawn(&mut browser, &mut fonts, 460, 320);
+        assert!(dot(&browser, &pixmap, 2), "the theme a click applied");
+        assert!(!dot(&browser, &pixmap, 0));
+        browser.start_rename(2, "mine-c".to_string());
+        if let Some((_, field)) = browser.renaming.as_mut() {
+            field.insert("zulu");
+        }
+        assert!(matches!(browser.commit_rename(), Commit::Renamed(..)));
+        assert_eq!(browser.saved, "zulu", "the saved theme follows its file");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The pointer asks for a frame when the row or the icon under it
+    /// changes, and for none while it moves inside one.
+    #[test]
+    fn the_pointer_asks_for_a_frame_when_what_is_under_it_changes() {
+        let mut fonts = FontStore::new();
+        let mut browser = long_browser("pointer", "theme-00");
+        drawn(&mut browser, &mut fonts, 460, 320);
+        let x = name_x(&browser);
+        let edit = browser.geometry.tools_x[0] + 2.0;
+        let (second, third) = (row_mid(&browser, 1), row_mid(&browser, 2));
+        assert!(browser.point(Some((x, second))), "a row and the bar");
+        assert_eq!(browser.pointed(), Some(1));
+        assert!(
+            !browser.point(Some((x + 20.0, second + 3.0))),
+            "the same row"
+        );
+        assert!(browser.point(Some((x, third))), "another row");
+        assert!(browser.point(Some((edit, third))), "an icon of the row");
+        assert_eq!(browser.pointed_tool(), Some((2, Tool::Edit)));
+        assert!(!browser.point(Some((edit + 3.0, third))), "the same icon");
+        let delete = browser.geometry.tools_x[2] + 2.0;
+        browser.point(Some((delete, third)));
+        assert_eq!(
+            browser.pointed_tool(),
+            Some((2, Tool::Delete)),
+            "a theme of the user has its delete"
+        );
+        assert!(browser.point(None), "the pointer left the window");
+        assert_eq!(browser.pointed(), None);
+    }
+
+    /// The two groups are the light themes then the dark ones, and a
+    /// group with no theme has no label. The keys of the footer fit one
+    /// line of the dialog.
+    #[test]
+    fn the_list_has_a_group_per_kind_of_theme_that_it_holds() {
+        let dark = long_browser("groups", "theme-00");
+        assert_eq!(dark.shape(), Shape::grouped(40, &[(0, "DARK")]));
+        let dir = temp_dir("groups-both");
+        for (name, background) in [("a", "#282a36"), ("b", "#ffffff"), ("c", "#fdf6e3")] {
+            std::fs::write(
+                dir.join(format!("{name}.toml")),
+                format!("[surface]\nbackground = \"{background}\"\n"),
+            )
+            .unwrap();
+        }
+        let both = ThemeBrowser::new(vec![dir.clone()], None, "a");
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            both.shape(),
+            Shape::grouped(3, &[(0, "LIGHT"), (2, "DARK")])
+        );
+        let mut pixmap = Pixmap::new(460, 320).unwrap();
+        let mut fonts = FontStore::new();
+        let mut painter = Painter::new(&mut pixmap, &mut fonts, None, 1.0);
+        let room = PANEL_W - 2.0 * MARGIN;
+        assert_eq!(parts::hint_lines(&mut painter, &HINTS, room), 1);
+        assert_eq!(parts::hint_lines(&mut painter, &RENAME_HINTS, room), 1);
+    }
+
+    /// Keys, clicks, the pointer, the thumb, the wheel and resizes in
+    /// any order, on a folder of the user's themes, which the steps
+    /// duplicate, rename and delete. After each step the current row
+    /// and the name under edit are rows of the list, an armed delete is
+    /// a theme of the user, each row has its file, the scroll is inside
+    /// the list, and the saved theme is the one of before or a row.
+    #[test]
+    #[ignore]
+    fn fuzz_theme_browser() {
+        use proptest::prelude::*;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        #[derive(Debug, Clone)]
+        enum Step {
+            Key(NamedKey),
+            Letter,
+            Click(f32, f32),
+            Point(Option<(f32, f32)>),
+            Drag(f32, f32),
+            Release,
+            Wheel(f32),
+            Resize(f32, f32),
+        }
+
+        fn step() -> impl Strategy<Value = Step> {
+            let key = prop::sample::select(vec![
+                NamedKey::ArrowDown,
+                NamedKey::ArrowUp,
+                NamedKey::Enter,
+                NamedKey::Escape,
+                NamedKey::Backspace,
+            ]);
+            let spot = || (0.0f32..1.0, 0.0f32..1.0);
+            prop_oneof![
+                4 => key.prop_map(Step::Key),
+                1 => Just(Step::Letter),
+                // Two clicks at one place make a double click.
+                6 => spot().prop_map(|(x, y)| Step::Click(x, y)),
+                4 => prop::option::weighted(0.8, spot()).prop_map(Step::Point),
+                1 => spot().prop_map(|(x, y)| Step::Drag(x, y)),
+                1 => Just(Step::Release),
+                1 => (-5.0f32..5.0).prop_map(Step::Wheel),
+                1 => (0.0f32..1400.0, 0.0f32..900.0).prop_map(|(w, h)| Step::Resize(w, h)),
+            ]
+        }
+
+        static CASE: AtomicUsize = AtomicUsize::new(0);
+        proptest!(|(steps in prop::collection::vec(step(), 1..60), twice in any::<bool>())| {
+            let dir = temp_dir(&format!("fuzz-{}", CASE.fetch_add(1, Ordering::Relaxed)));
+            let themes = [
+                ("a", "#ffffff"), ("b", "#282a36"), ("c", "#fdf6e3"), ("d", "#101418"),
+                ("e", "#1e1e2e"), ("f", "#f5f5f5"), ("g", "#000000"), ("h", "#2e3440"),
+            ];
+            for (name, background) in themes {
+                let text = format!("[surface]\nbackground = \"{background}\"\n");
+                std::fs::write(dir.join(format!("{name}.toml")), text).unwrap();
+            }
+            let mut browser = ThemeBrowser::new(vec![dir.clone()], None, "d");
+            // A window in which eight themes do not fit, so the list scrolls.
+            let (mut w, mut h) = (600.0, 300.0);
+            for step in steps {
+                // A frame comes before each event, as in the window.
+                browser.seat(w, h, 1);
+                let (px, py, pw, ph) = browser.geometry.panel;
+                // A point of the unit square, over the panel and the
+                // 20 px around it.
+                let at = |fx: f32, fy: f32| {
+                    (px - 20.0 + fx * (pw + 40.0), py - 20.0 + fy * (ph + 40.0))
+                };
+                let saved = browser.saved.clone();
+                match step {
+                    Step::Key(key) => {
+                        browser.key(&Key::Named(key), false, false);
+                    }
+                    Step::Letter => {
+                        browser.key(&Key::Character("z".into()), false, false);
+                    }
+                    Step::Click(fx, fy) => {
+                        let (x, y) = at(fx, fy);
+                        browser.click(x, y);
+                        browser.release();
+                        if twice {
+                            browser.click(x, y);
+                            browser.release();
+                        }
+                    }
+                    Step::Point(spot) => {
+                        browser.point(spot.map(|(fx, fy)| at(fx, fy)));
+                    }
+                    Step::Drag(fx, fy) => {
+                        let (x, y) = at(fx, fy);
+                        browser.click(x, y);
+                        browser.drag(x, y + 30.0);
+                    }
+                    Step::Release => browser.release(),
+                    Step::Wheel(lines) => {
+                        browser.scroll(lines);
+                    }
+                    Step::Resize(nw, nh) => {
+                        w = nw;
+                        h = nh;
+                    }
+                }
+                let rows = browser.rows.len();
+                prop_assert!(rows == 0 || browser.selected < rows, "the current row");
+                if let Some(index) = browser.pending_delete {
+                    prop_assert!(index < rows && !browser.shipped(index), "the armed row");
+                }
+                if let Some((index, _)) = &browser.renaming {
+                    prop_assert!(*index < rows, "the row under edit");
+                }
+                for row in &browser.rows {
+                    prop_assert!(row.path.is_file(), "{} has no file", row.name);
+                }
+                prop_assert!(
+                    browser.saved == saved || browser.rows.iter().any(|r| r.name == browser.saved),
+                    "the saved theme {} is no row", browser.saved
+                );
+                browser.seat(w, h, 1);
+                let (_, _, _, list_h) = browser.list.place();
+                let most = (browser.shape().height() - list_h).max(0.0);
+                let scroll = browser.list.scroll();
+                prop_assert!((0.0..=most + 0.01).contains(&scroll), "the scroll {scroll} of {most}");
+            }
+            std::fs::remove_dir_all(&dir).unwrap();
+        });
     }
 
     #[test]

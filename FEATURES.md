@@ -298,7 +298,7 @@ Oryx comes with 34 themes, 12 of them made for Oryx. A theme is a TOML file that
 
 `Ctrl+T` opens the list of themes. The arrow keys move through the list and show each theme on your document, `Enter` keeps the selected theme, and `Escape` goes back to the one you had.
 
-In the list, each theme has small icons at its right: one opens the theme in the theme editor, and one duplicates it. A custom theme also has a cross that deletes it, and a double click on its name renames it.
+The list has the light themes first, then the dark ones, and a dot marks the theme in use. The selected theme and the theme under the pointer have small icons at their right: one opens the theme in the theme editor, and one duplicates it. A custom theme also has a delete icon: the first click turns it red, and the second click deletes the theme. A double click on the name of a custom theme renames it.
 
 The theme editor changes any of the 51 colors with a color picker, and the document updates as you change them. Editing a theme that ships with Oryx creates a copy, so the original stays unchanged. Your themes are saved in `~/.local/share/oryx/themes` on Linux, in `%APPDATA%\oryx\themes` on Windows (with the MSI or `install.ps1`; `data\themes` in a portable copy) and in `~/Library/Application Support/oryx/themes` on a Mac. Oryx also reads the themes installed by a package, in folders like `/usr/share/oryx/themes`.
 

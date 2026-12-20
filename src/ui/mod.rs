@@ -6,6 +6,7 @@ pub mod goto;
 pub mod help;
 pub mod history;
 pub mod icons;
+pub mod list;
 pub mod notice;
 pub mod occurrences;
 pub mod outline;

@@ -5,7 +5,7 @@
 
 use crate::paint::painter::Painter;
 use crate::style::fonts::BODY_FAMILY;
-use crate::style::theme::{contrast, Rgba, Theme};
+use crate::style::theme::{contrast, Preview, Rgba, Theme};
 use crate::ui::overlay::{self, accent_fill, hover_pill, secondary, with_alpha, HEADER_H};
 
 /// A dialog's width, in a window that has room for it.
@@ -40,6 +40,10 @@ const CAP_PAD: f32 = 5.0;
 const CAP_GAP: f32 = 6.0;
 const HINT_GAP: f32 = 16.0;
 const HINT_LEAD: f32 = 6.0;
+/// A footer of keys alone: the place of the keys under its line, and
+/// the air under them.
+const KEYS_ALONE_Y: f32 = 12.0;
+pub const FOOT_AIR: f32 = 12.0;
 pub const SWITCH_W: f32 = 30.0;
 const SWITCH_H: f32 = 16.0;
 const KNOB: f32 = 12.0;
@@ -219,6 +223,18 @@ pub fn hints_h(lines: usize) -> f32 {
     lines as f32 * (CAP_H + HINT_LEAD) - if lines > 0 { HINT_LEAD } else { 0.0 }
 }
 
+/// The height of a footer of keys alone, from its line to the panel's
+/// end, with `lines` lines of keys.
+pub fn keys_footer_h(lines: usize) -> f32 {
+    KEYS_ALONE_Y + hints_h(lines) + FOOT_AIR
+}
+
+/// Draws the keys of a footer of keys alone whose line is at `top`, in
+/// a panel that starts at `x`.
+pub fn keys_footer(painter: &mut Painter, x: f32, top: f32, room: f32, keys: &[Hint], fg: Rgba) {
+    hints(painter, x + MARGIN, top + KEYS_ALONE_Y, room, keys, fg);
+}
+
 /// Draws the keys of a footer from `x`, `y`.
 pub fn hints(painter: &mut Painter, x: f32, y: f32, room: f32, hints: &[Hint], fg: Rgba) {
     let widths = hint_widths(painter, hints);
@@ -282,21 +298,13 @@ fn over(color: Rgba, ground: Rgba) -> Rgba {
     }
 }
 
-/// The three colors a theme's chip shows.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ChipColors {
-    pub background: Rgba,
-    pub foreground: Rgba,
-    pub heading: Rgba,
-}
-
 /// The room a chip takes before the name of its theme.
 pub const CHIP_ROOM: f32 = CHIP_W + 9.0;
 
 /// A theme in small, at `x` in the row at `row_top`: two letters in its
 /// text color over its background, and a dot in the color of its first
 /// heading. The outline shows a chip of the dialog's own color.
-pub fn theme_chip(painter: &mut Painter, theme: &Theme, x: f32, row_top: f32, colors: ChipColors) {
+pub fn theme_chip(painter: &mut Painter, theme: &Theme, x: f32, row_top: f32, colors: Preview) {
     let y = row_top + (ROW_H - CHIP_H) / 2.0;
     painter.fill(x, y, CHIP_W, CHIP_H, 5.0, colors.background);
     let edge = with_alpha(theme.ui.overlay_fg, 0.25);

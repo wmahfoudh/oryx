@@ -608,7 +608,7 @@ pub const TIPS: &[Tip] = &[
     Tip {
         kind: TipKind::Tip,
         area: Area::Looks,
-        text: r#"In the theme browser, each row has small icons at its right: one opens the theme in the color editor and one duplicates it. A custom theme also has a cross that deletes it, and a double click on its name renames it."#,
+        text: r#"In the theme browser, the selected theme and the theme under the pointer have small icons at their right: one opens the theme in the color editor and one duplicates it. A custom theme also has one that deletes it, and a double click on its name renames it."#,
     },
     Tip {
         kind: TipKind::Tip,

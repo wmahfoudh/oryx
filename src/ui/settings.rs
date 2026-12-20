@@ -15,9 +15,10 @@ use crate::layout::FrontMatterLook;
 use crate::paint::painter::Painter;
 use crate::style::fonts::BODY_FAMILY;
 use crate::style::theme::{self, Rgba, Theme};
-use crate::ui::overlay::{self, secondary, with_alpha, HEADER_H};
+use crate::ui::list::{List, Shape};
+use crate::ui::overlay::{secondary, with_alpha, HEADER_H};
 use crate::ui::overlay::{Action, Overlay, OverlayResult, PanelDrag};
-use crate::ui::parts::{self, ChipColors, Hint, Pill, MARGIN, PANEL_W, ROW_H, TABS_H, TAB_GAP};
+use crate::ui::parts::{self, Hint, Pill, MARGIN, PANEL_W, ROW_H, TABS_H, TAB_GAP};
 
 /// The air above and below the rows, and above and below a list.
 const GAP: f32 = 8.0;
@@ -26,8 +27,6 @@ const GAP: f32 = 8.0;
 /// and without it, and the air under the keys.
 const HELP_Y: f32 = 9.0;
 const KEYS_Y: f32 = 32.0;
-const KEYS_ALONE_Y: f32 = 12.0;
-const FOOT_AIR: f32 = 12.0;
 /// The room of the right arrow, between the values and the margin.
 const SLOT_W: f32 = 18.0;
 /// From a value to the left arrow's center.
@@ -292,7 +291,7 @@ fn rows_panel_h(hint_lines: usize) -> f32 {
 
 /// The height of a footer whose keys start `keys_y` under its line.
 fn foot_h(keys_y: f32, hint_lines: usize) -> f32 {
-    keys_y + parts::hints_h(hint_lines) + FOOT_AIR
+    keys_y + parts::hints_h(hint_lines) + parts::FOOT_AIR
 }
 
 /// Font size bounds for both families.
@@ -411,7 +410,7 @@ pub fn ui_scale_label(scale: f32) -> String {
 struct Pick {
     row: Row,
     selected: usize,
-    scroll: f32,
+    list: List,
 }
 
 /// What a row shows beside its label.
@@ -426,9 +425,10 @@ enum Shown {
     Switch(bool),
 }
 
-/// Where the name of a theme starts in its list, past the room of its
-/// two preview colors.
-const SWATCHES_W: f32 = 40.0;
+/// The room of the dot of the name a row holds at the right end of a
+/// row of its list, and the dot's radius.
+const DOT_SLOT: f32 = 14.0;
+const DOT_R: f32 = 3.0;
 
 #[derive(Default, Clone, Copy)]
 struct Geometry {
@@ -442,8 +442,6 @@ struct Geometry {
     values_end: f32,
     /// The line above the footer.
     foot_top: f32,
-    list_top: f32,
-    list_h: f32,
 }
 
 /// The value of a row, counted to the left from where the values end.
@@ -515,7 +513,7 @@ pub struct Settings {
     pointer: Option<(f32, f32)>,
     /// The colors of the PDF's theme by its name, read from its file
     /// once. None for a theme that no longer has a file.
-    chip: Option<(String, Option<ChipColors>)>,
+    chip: Option<(String, Option<theme::Preview>)>,
 }
 
 /// What the dialog opens on: the settings as the app holds them.
@@ -671,18 +669,14 @@ impl Settings {
     }
 
     /// The colors of the PDF's theme, for its chip.
-    fn chip_colors(&mut self) -> Option<ChipColors> {
+    fn chip_colors(&mut self) -> Option<theme::Preview> {
         let name = self.pdf().theme.clone();
         if let Some((read, colors)) = &self.chip {
             if *read == name {
                 return *colors;
             }
         }
-        let colors = theme::find(&self.theme_dirs, &name).map(|theme| ChipColors {
-            background: theme.surface.background,
-            foreground: theme.surface.foreground,
-            heading: theme.headings.h1,
-        });
+        let colors = theme::find(&self.theme_dirs, &name).map(|theme| theme::Preview::of(&theme));
         self.chip = Some((name, colors));
         colors
     }
@@ -818,7 +812,7 @@ impl Settings {
         self.pick = Some(Pick {
             row,
             selected,
-            scroll: selected as f32 * ROW_H,
+            list: List::default(),
         });
     }
 
@@ -975,6 +969,7 @@ impl Settings {
             return OverlayResult::Open;
         };
         let count = self.options(row);
+        let shape = self.shape(row);
         let Some(pick) = self.pick.as_mut() else {
             return OverlayResult::Open;
         };
@@ -984,21 +979,11 @@ impl Settings {
             }
             Key::Named(NamedKey::ArrowDown) => {
                 pick.selected = (pick.selected + 1).min(count.saturating_sub(1));
-                pick.scroll = overlay::scroll_into_view(
-                    pick.selected,
-                    ROW_H,
-                    pick.scroll,
-                    self.geometry.list_h,
-                );
+                pick.list.show(&shape, pick.selected);
             }
             Key::Named(NamedKey::ArrowUp) => {
                 pick.selected = pick.selected.saturating_sub(1);
-                pick.scroll = overlay::scroll_into_view(
-                    pick.selected,
-                    ROW_H,
-                    pick.scroll,
-                    self.geometry.list_h,
-                );
+                pick.list.show(&shape, pick.selected);
             }
             Key::Named(NamedKey::Enter) => {
                 let index = pick.selected;
@@ -1009,9 +994,20 @@ impl Settings {
         OverlayResult::Open
     }
 
-    fn max_list_scroll(&self) -> f32 {
-        let count = self.pick.as_ref().map_or(0, |pick| self.options(pick.row));
-        (count as f32 * ROW_H - self.geometry.list_h).max(0.0)
+    /// The names of the list of a row in their groups: the themes light
+    /// then dark, the fonts in one group with no label.
+    fn shape(&self, row: Row) -> Shape {
+        let count = self.options(row);
+        match (row, &self.themes) {
+            (Row::PdfTheme, Some(themes)) => {
+                let light = themes
+                    .iter()
+                    .take_while(|(_, colors)| !theme::dark_rank(colors))
+                    .count();
+                Shape::grouped(count, &[(0, "LIGHT"), (light, "DARK")])
+            }
+            _ => Shape::plain(count),
+        }
     }
 
     /// Places the panel in a window of `w` by `h` and records where
@@ -1021,7 +1017,7 @@ impl Settings {
         let panel_w = PANEL_W.min(w - 40.0);
         let (panel_h, foot) = match &self.pick {
             Some(_) => {
-                let foot = foot_h(KEYS_ALONE_Y, hint_lines);
+                let foot = parts::keys_footer_h(hint_lines);
                 let least = HEADER_H + 4.0 * ROW_H + 2.0 * GAP + foot;
                 ((h * 0.7).floor().max(least), foot)
             }
@@ -1040,63 +1036,63 @@ impl Settings {
             rows_top: tabs_top + TABS_H + GAP,
             values_end: px + panel_w - MARGIN - SLOT_W,
             foot_top,
-            list_top,
-            list_h: foot_top - GAP - list_top,
         };
-        // A list opened on a name of its last screen asks for a scroll
-        // past its end. The scroll is held here, once the list has its
-        // height: the frame, a click and the wheel then read one value.
-        let most = self.max_list_scroll();
+        // The scroll is held here, once the list has its height: the
+        // frame, a click and the wheel then read one value. The first
+        // frame puts the name the row holds in the middle.
+        let Some(row) = self.pick.as_ref().map(|pick| pick.row) else {
+            return;
+        };
+        let shape = self.shape(row);
+        let place = (px, list_top, panel_w, foot_top - GAP - list_top);
         if let Some(pick) = self.pick.as_mut() {
-            pick.scroll = pick.scroll.clamp(0.0, most);
+            pick.list.seat(&shape, place, Some(pick.selected));
         }
     }
 
-    /// Draws the list of a row: its names in the order of the list, the
-    /// selected one marked.
+    /// Draws the list of a row: its names in the order of the list, in
+    /// their groups, the selected one marked, the one under the pointer
+    /// lit, and a dot on the name the row holds.
     fn draw_list(&self, painter: &mut Painter, theme: &Theme, pick: &Pick) {
         let (px, _, panel_w, _) = self.geometry.panel;
-        let (list_top, list_h) = (self.geometry.list_top, self.geometry.list_h);
         let ui = &theme.ui;
-        painter.clip(Some((px, list_top, panel_w, list_h)));
-        let first = (pick.scroll / ROW_H).floor() as usize;
-        let offset = first as f32 * ROW_H - pick.scroll;
-        for index in first..self.options(pick.row) {
-            let ry = list_top + offset + (index - first) as f32 * ROW_H;
-            let Some(name) = self
-                .option(pick.row, index)
-                .filter(|_| ry < list_top + list_h)
-            else {
-                break;
-            };
-            let selected = index == pick.selected;
-            if selected {
-                let pill = Pill::Current(ui.sidebar_dir);
-                parts::pill(painter, px, ry, panel_w, pill);
-            }
-            // A family is drawn in itself, as its own preview. A theme
-            // is drawn after its two colors, and the names of a list of
-            // themes start at one place, with or without colors.
-            let (name_x, family) = if pick.row.is_font() {
-                (px + MARGIN, name)
-            } else {
-                let colors = self.themes.as_ref().and_then(|themes| themes.get(index));
-                if let Some((_, Some((background, heading)))) = colors {
-                    let top = ry + (ROW_H - 14.0) / 2.0;
-                    painter.fill(px + MARGIN, top, 14.0, 14.0, 3.0, *background);
-                    painter.fill(px + MARGIN + 17.0, top, 14.0, 14.0, 3.0, *heading);
+        let (fg, accent) = (ui.overlay_fg, ui.sidebar_dir);
+        let shape = self.shape(pick.row);
+        let pointed = pick.list.pointed(&shape);
+        let held = self.listed(pick.row);
+        let dot_x = px + panel_w - MARGIN - DOT_SLOT;
+        let current_color = parts::current_text(accent, fg, ui.overlay_bg);
+        pick.list
+            .paint(painter, theme, &shape, |painter, index, ry| {
+                let Some(name) = self.option(pick.row, index) else {
+                    return;
+                };
+                let selected = index == pick.selected;
+                if selected {
+                    parts::pill(painter, px, ry, panel_w, Pill::Current(accent));
+                } else if pointed == Some(index) {
+                    parts::pill(painter, px, ry, panel_w, Pill::Pointed(fg));
                 }
-                (px + MARGIN + SWATCHES_W, BODY_FAMILY)
-            };
-            let text = parts::truncated(painter, name, family, px + panel_w - MARGIN - name_x);
-            let color = if selected {
-                parts::current_text(ui.sidebar_dir, ui.overlay_fg, ui.overlay_bg)
-            } else {
-                ui.overlay_fg
-            };
-            draw_value(painter, name_x, ry, &text, family, color);
-        }
-        painter.clip(None);
+                // A family is drawn in itself, as its own preview. A theme
+                // is drawn after its chip, and the names of a list of themes
+                // start at one place, with or without a chip.
+                let (name_x, family) = if pick.row.is_font() {
+                    (px + MARGIN, name)
+                } else {
+                    let colors = self.themes.as_ref().and_then(|themes| themes.get(index));
+                    if let Some((_, Some(colors))) = colors {
+                        parts::theme_chip(painter, theme, px + MARGIN, ry, *colors);
+                    }
+                    (px + MARGIN + parts::CHIP_ROOM, BODY_FAMILY)
+                };
+                let text = parts::truncated(painter, name, family, dot_x - name_x);
+                let color = if selected { current_color } else { fg };
+                draw_value(painter, name_x, ry, &text, family, color);
+                if held.as_deref() == Some(name) {
+                    let cx = dot_x + DOT_SLOT / 2.0;
+                    painter.disc(cx, ry + ROW_H / 2.0, DOT_R, accent);
+                }
+            });
     }
 
     /// Draws the tabs, the rows of the open one and the help text of the
@@ -1241,8 +1237,7 @@ impl Overlay for Settings {
             Some(pick) => {
                 self.draw_list(painter, theme, pick);
                 parts::title(painter, theme, px, py, pick.row.label());
-                let keys_y = foot_top + KEYS_ALONE_Y;
-                parts::hints(painter, px + MARGIN, keys_y, room, &PICK_HINTS, fg);
+                parts::keys_footer(painter, px, foot_top, room, &PICK_HINTS, fg);
             }
             None => {
                 parts::title(painter, theme, px, py, "Settings");
@@ -1293,19 +1288,21 @@ impl Overlay for Settings {
             self.drag.press(x, y, px, py);
             return OverlayResult::Open;
         }
-        if let Some(pick) = self.pick.as_mut() {
-            // The pad above the list and the hint below it are no rows:
-            // the rows scrolled out of sight lie under them.
-            let list_top = self.geometry.list_top;
-            if y < list_top || y >= list_top + self.geometry.list_h {
+        if let Some(row) = self.pick.as_ref().map(|pick| pick.row) {
+            // The footer under the list is no row: the rows scrolled out
+            // of sight lie under it. The strip of the scrollbar takes the
+            // thumb.
+            let shape = self.shape(row);
+            let Some(pick) = self.pick.as_mut() else {
+                return OverlayResult::Open;
+            };
+            if pick.list.press(x, y) {
                 return OverlayResult::Open;
             }
-            let (row, scroll) = (pick.row, pick.scroll);
-            let index = ((y - list_top + scroll) / ROW_H).floor() as usize;
-            if index < self.options(row) {
-                return self.choose(index);
-            }
-            return OverlayResult::Open;
+            return match pick.list.row_at(&shape, x, y) {
+                Some(index) => self.choose(index),
+                None => OverlayResult::Open,
+            };
         }
         if let Some(tab) = self.tab_at(x, y) {
             self.select_tab(tab);
@@ -1337,26 +1334,46 @@ impl Overlay for Settings {
     }
 
     fn drag(&mut self, x: f32, y: f32) -> OverlayResult {
-        self.drag.to(x, y, self.geometry.center);
+        let held = self.pick.as_mut().is_some_and(|pick| pick.list.drag(y));
+        if !held {
+            self.drag.to(x, y, self.geometry.center);
+        }
         OverlayResult::Open
     }
 
     fn release(&mut self) {
+        if let Some(pick) = self.pick.as_mut() {
+            pick.list.release();
+        }
         self.drag.release();
     }
 
     fn point(&mut self, at: Option<(f32, f32)>) -> bool {
         let before = self.pointed();
         self.pointer = at;
-        self.pointed() != before
+        let shape = self.pick.as_ref().map(|pick| self.shape(pick.row));
+        let listed = match (self.pick.as_mut(), shape) {
+            (Some(pick), Some(shape)) => pick.list.point(&shape, at),
+            _ => false,
+        };
+        listed || self.pointed() != before
     }
 
     fn scroll(&mut self, lines: f32) -> OverlayResult {
-        let max = self.max_list_scroll();
         if let Some(pick) = self.pick.as_mut() {
-            pick.scroll = (pick.scroll + lines * ROW_H).clamp(0.0, max);
+            pick.list.scroll_by(lines * ROW_H);
         }
         OverlayResult::Open
+    }
+
+    fn bar_hides_at(&self) -> Option<std::time::Instant> {
+        self.pick.as_ref()?.list.bar_hides_at()
+    }
+
+    fn end_bar_time(&mut self, now: std::time::Instant) -> bool {
+        self.pick
+            .as_mut()
+            .is_some_and(|pick| pick.list.end_bar_time(now))
     }
 
     fn column_fits(&mut self, chars: f32) {
@@ -1438,7 +1455,14 @@ mod tests {
     /// one with its two colors, and three whose file gave none.
     fn themes() -> Vec<theme::Choice> {
         vec![
-            ("paper".to_string(), Some((PAPER, INK))),
+            (
+                "paper".to_string(),
+                Some(theme::Preview {
+                    background: PAPER,
+                    foreground: INK,
+                    heading: INK,
+                }),
+            ),
             ("black-and-white".to_string(), None),
             ("dracula".to_string(), None),
             ("nord".to_string(), None),
@@ -2297,19 +2321,21 @@ mod tests {
         assert!(none.pick.is_none(), "a list with no theme does not open");
     }
 
+    /// The middle of the name at `index` of the open list, in the
+    /// window, as the last frame placed the list.
+    fn name_mid(s: &Settings, index: usize) -> f32 {
+        let pick = s.pick.as_ref().expect("the list is open");
+        let (_, top, _, _) = pick.list.place();
+        top - pick.list.scroll() + s.shape(pick.row).row_top(index) + ROW_H / 2.0
+    }
+
     /// A list is painted, clicked and scrolled from one scroll. A list
-    /// opened on a name of its last screen asks for a scroll past its
-    /// end: a click then chooses the name painted under it, and the
-    /// first notch of the wheel moves the list by a row.
+    /// opens with the name its row holds in the middle, or as near as
+    /// its two ends allow: a click then chooses the name painted under
+    /// it, and the first notch of the wheel moves the list by a row.
     #[test]
     fn a_click_in_a_list_chooses_the_name_painted_under_it() {
         let names: Vec<String> = (0..60).map(|i| format!("Name {i:02}")).collect();
-        // The first name the frame paints.
-        let top = |s: &Settings| {
-            let pick = s.pick.as_ref().expect("the list is open");
-            let scroll = pick.scroll.clamp(0.0, s.max_list_scroll());
-            ((scroll / ROW_H).floor() as usize, scroll)
-        };
         // The list of a row, open on the name at `held`, after a frame.
         let open = |row: Row, held: usize| {
             let name = names[held].clone();
@@ -2332,18 +2358,30 @@ mod tests {
             seated(&mut s);
             s
         };
+        let list = |s: &Settings| {
+            let pick = s.pick.as_ref().expect("the list is open");
+            (pick.list.place(), pick.list.rows_span(), pick.list.scroll())
+        };
         for row in [Row::BodyFont, Row::PdfCodeFont, Row::PdfTheme] {
             for held in [0, 30, 59] {
-                // A click on the third name the frame paints.
                 let mut s = open(row, held);
-                let (first, scroll) = top(&s);
-                let offset = first as f32 * ROW_H - scroll;
-                let y = s.geometry.list_top + offset + 2.5 * ROW_H;
-                s.click(s.geometry.panel.0 + 100.0, y);
+                let ((x, _, _, _), (rows_top, rows_end), scroll) = list(&s);
+                let mid = name_mid(&s, held);
+                assert!(
+                    mid > rows_top && mid < rows_end,
+                    "{row:?} on {held}: the name the row holds shows"
+                );
+                if held == 30 {
+                    let middle = (rows_top + rows_end) / 2.0;
+                    assert!((mid - middle).abs() < 0.5, "{row:?}: in the middle");
+                }
+                // A click on the name two rows from the one held.
+                let other = if held == 59 { held - 2 } else { held + 2 };
+                s.click(x + 100.0, name_mid(&s, other));
                 assert!(s.pick.is_none(), "{row:?} on {held}: the click chooses");
                 assert_eq!(
                     s.listed(row).as_deref(),
-                    Some(names[first + 2].as_str()),
+                    Some(names[other].as_str()),
                     "{row:?} on {held}: the click"
                 );
                 // A notch of the wheel.
@@ -2351,8 +2389,8 @@ mod tests {
                 s.scroll(-1.0);
                 seated(&mut s);
                 assert_eq!(
-                    top(&s).0,
-                    first.saturating_sub(1),
+                    scroll - list(&s).2,
+                    ROW_H.min(scroll),
                     "{row:?} on {held}: a notch of the wheel"
                 );
             }
@@ -2360,10 +2398,10 @@ mod tests {
     }
 
     /// The PDF tab and its three lists are painted: each theme of the
-    /// list after the room of its two colors, and the two colors where
-    /// the file gave them.
+    /// list after the room of its chip, the chip where the file gave
+    /// its colors, and a dot on the name the row holds.
     #[test]
-    fn the_list_of_themes_shows_the_two_colors_of_a_theme() {
+    fn the_list_of_themes_shows_the_chip_of_a_theme() {
         let mut fonts = FontStore::new();
         let theme = Theme::default_dark();
         let mut s = settings_with_table();
@@ -2379,19 +2417,26 @@ mod tests {
             let mut painter = Painter::new(&mut pixmap, &mut fonts, None, 1.0);
             s.draw(&mut painter, &theme, false);
             drop(painter);
+            let g = s.geometry;
+            let at = |x: f32, index: usize| {
+                let pixel = pixmap
+                    .pixel((g.panel.0 + x) as u32, name_mid(&s, index) as u32)
+                    .unwrap();
+                (pixel.red(), pixel.green(), pixel.blue())
+            };
+            let rgb = |c: Rgba| (c.r, c.g, c.b);
+            let held = s.pick.as_ref().map(|pick| pick.selected).unwrap();
+            let dot = g.panel.2 - MARGIN - DOT_SLOT / 2.0;
+            assert_eq!(at(dot, held), rgb(theme.ui.sidebar_dir), "{row:?}: the dot");
+            let other = (0..s.options(row)).find(|index| *index != held).unwrap();
+            assert_ne!(at(dot, other), rgb(theme.ui.sidebar_dir), "{row:?}: no dot");
             if row == Row::PdfTheme {
-                let g = s.geometry;
-                let at = |x: f32, slot: usize| {
-                    let y = g.list_top + slot as f32 * ROW_H + 13.0;
-                    let pixel = pixmap
-                        .pixel((g.panel.0 + MARGIN + x) as u32, y as u32)
-                        .unwrap();
-                    (pixel.red(), pixel.green(), pixel.blue())
-                };
-                assert_eq!(at(7.0, 0), (PAPER.r, PAPER.g, PAPER.b), "the background");
-                assert_eq!(at(24.0, 0), (INK.r, INK.g, INK.b), "the heading");
+                assert_eq!(s.option(row, 0), Some("paper"));
+                assert_eq!(at(MARGIN + 3.0, 0), rgb(PAPER), "the background");
+                assert_eq!(at(MARGIN + 25.0, 0), rgb(INK), "the heading's dot");
+                let plain = (1..s.options(row)).find(|index| *index != held).unwrap();
                 let bg = theme.ui.overlay_bg;
-                assert_eq!(at(7.0, 1), (bg.r, bg.g, bg.b), "a theme with no colors");
+                assert_eq!(at(MARGIN + 3.0, plain), rgb(bg), "a theme with no colors");
             }
             press(&mut s, NamedKey::Escape);
         }
@@ -2411,26 +2456,60 @@ mod tests {
         select(&mut s, Row::BodyFont);
         press(&mut s, NamedKey::Enter);
         assert!(s.pick.is_some(), "the font list is open");
-        s.geometry = Geometry {
-            panel: (0.0, 0.0, 420.0, 400.0),
-            list_top: 51.0,
-            list_h: 300.0,
-            ..Geometry::default()
-        };
-        // The hint under the list, and the pad between the header and
-        // the first row: neither is a row of the list.
-        for y in [380.0, 47.0] {
+        seated(&mut s);
+        let (px, py, _, _) = s.geometry.panel;
+        // The footer under the list and the air above it, and the
+        // header: none is a row of the list.
+        for y in [
+            s.geometry.foot_top + 5.0,
+            s.geometry.foot_top - 3.0,
+            py + 20.0,
+        ] {
             assert!(
-                matches!(s.click(200.0, y), OverlayResult::Open),
+                matches!(s.click(px + 200.0, y), OverlayResult::Open),
                 "a click at y {y} chooses nothing"
             );
             assert!(s.pick.is_some(), "and the list stays open");
+            s.release();
         }
         // A row of the list still answers.
         assert!(matches!(
-            s.click(200.0, 60.0),
+            s.click(px + 200.0, name_mid(&s, 5)),
             OverlayResult::Apply(Action::SetView { .. })
         ));
+    }
+
+    /// The name under the pointer is lit, and the list asks for a frame
+    /// when it changes. A press on the strip of the scrollbar takes the
+    /// thumb and chooses nothing.
+    #[test]
+    fn the_pointer_and_the_bar_of_a_list() {
+        let families = (0..60).map(|i| format!("Family {i:02}")).collect();
+        let mut s = Settings::new(families, values());
+        select(&mut s, Row::BodyFont);
+        assert_eq!(s.bar_hides_at(), None, "no list, no bar");
+        press(&mut s, NamedKey::Enter);
+        seated(&mut s);
+        let (px, _, pw, _) = s.geometry.panel;
+        let shape = s.shape(Row::BodyFont);
+        let y = name_mid(&s, 3);
+        assert!(s.point(Some((px + 100.0, y))), "a name under the pointer");
+        let pointed = |s: &Settings| s.pick.as_ref().and_then(|pick| pick.list.pointed(&shape));
+        assert_eq!(pointed(&s), Some(3));
+        assert!(!s.point(Some((px + 120.0, y + 2.0))), "the same name");
+        assert!(s.point(Some((px + 100.0, y + ROW_H))), "the next name");
+        let strip = px + pw - 5.0;
+        s.point(Some((strip, y)));
+        assert!(matches!(s.click(strip, y), OverlayResult::Open));
+        assert!(s.pick.is_some(), "the strip chooses no name");
+        s.drag(strip, y + 40.0);
+        let scrolled = s.pick.as_ref().map(|pick| pick.list.scroll()).unwrap();
+        assert!(scrolled > 0.0, "the thumb follows the pointer");
+        s.release();
+        assert!(
+            s.bar_hides_at().is_some(),
+            "the bar stays a time after a scroll"
+        );
     }
 
     #[test]

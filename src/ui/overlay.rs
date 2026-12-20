@@ -302,6 +302,16 @@ pub trait Overlay {
     fn scroll(&mut self, _lines: f32) -> OverlayResult {
         OverlayResult::Open
     }
+    /// When the scrollbar of the overlay's list, shown for a scroll, is
+    /// due to hide: the window wakes then.
+    fn bar_hides_at(&self) -> Option<std::time::Instant> {
+        None
+    }
+    /// Ends the time of a scroll that is over at `now`. Answers whether
+    /// the scrollbar then goes, so that the window paints a frame.
+    fn end_bar_time(&mut self, _now: std::time::Instant) -> bool {
+        false
+    }
     /// The whole characters a row of the text column holds at the page's
     /// width, told before each `draw`: it changes with the window, the
     /// sidebar, the zoom and the font. The settings dialog counts the

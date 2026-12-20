@@ -11567,6 +11567,12 @@ impl ApplicationHandler for App {
                 wake.by(at);
             }
         }
+        if let Some(overlay) = self.overlay.as_mut() {
+            bar_went |= overlay.end_bar_time(now);
+            if let Some(at) = overlay.bar_hides_at() {
+                wake.by(at);
+            }
+        }
         if bar_went {
             self.request_redraw();
         }

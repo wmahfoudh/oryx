@@ -22,10 +22,20 @@ impl Rgba {
     }
 }
 
+/// The three colors of a theme that its chip shows in a list.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Preview {
+    pub background: Rgba,
+    pub foreground: Rgba,
+    pub heading: Rgba,
+}
+
 /// Sort rank for a theme list: light themes first, dark after; a theme
 /// whose preview failed to load ranks dark.
-pub fn dark_rank(preview: &Option<(Rgba, Rgba)>) -> bool {
-    !preview.as_ref().is_some_and(|(bg, _)| bg.is_light())
+pub fn dark_rank(preview: &Option<Preview>) -> bool {
+    !preview
+        .as_ref()
+        .is_some_and(|colors| colors.background.is_light())
 }
 
 /// Guarantees at least one theme file exists: when no scanned directory
@@ -655,13 +665,22 @@ pub fn scan(dir: &Path) -> Vec<ThemeEntry> {
     themes
 }
 
-pub fn preview(path: &Path) -> Option<(Rgba, Rgba)> {
-    let theme = load_file(path)?;
-    Some((theme.surface.background, theme.headings.h1))
+pub fn preview(path: &Path) -> Option<Preview> {
+    load_file(path).map(|theme| Preview::of(&theme))
 }
 
-/// A theme as a list offers it: its name and its two preview colors.
-pub type Choice = (String, Option<(Rgba, Rgba)>);
+impl Preview {
+    pub fn of(theme: &Theme) -> Preview {
+        Preview {
+            background: theme.surface.background,
+            foreground: theme.surface.foreground,
+            heading: theme.headings.h1,
+        }
+    }
+}
+
+/// A theme as a list offers it: its name and its preview colors.
+pub type Choice = (String, Option<Preview>);
 
 /// The themes of `dirs` as a list offers them, in the order of the
 /// theme browser: the light ones, then the dark ones, by name in each
@@ -879,7 +898,7 @@ selection_bg = "#33445566"
         let names: Vec<&str> = listed.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(names, ["paper", "zinc", "ash", "night"]);
         assert_eq!(
-            listed[0].1.map(|(background, _)| background),
+            listed[0].1.map(|colors| colors.background),
             Some(hex("#ffffff")),
             "the paper of the first directory"
         );
@@ -887,15 +906,16 @@ selection_bg = "#33445566"
     }
 
     #[test]
-    fn preview_returns_background_and_h1() {
+    fn preview_returns_background_text_and_h1() {
         let path = temp_theme(
             "preview",
-            "[surface]\nbackground = \"#111111\"\n\n[headings]\nh1 = \"#222222\"\n",
+            "[surface]\nbackground = \"#111111\"\nforeground = \"#333333\"\n\n[headings]\nh1 = \"#222222\"\n",
         );
-        let (bg, h1) = preview(&path).unwrap();
+        let colors = preview(&path).unwrap();
         std::fs::remove_file(&path).unwrap();
-        assert_eq!(bg, hex("#111111"));
-        assert_eq!(h1, hex("#222222"));
+        assert_eq!(colors.background, hex("#111111"));
+        assert_eq!(colors.foreground, hex("#333333"));
+        assert_eq!(colors.heading, hex("#222222"));
     }
 
     #[test]
