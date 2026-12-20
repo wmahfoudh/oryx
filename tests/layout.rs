@@ -2642,6 +2642,100 @@ fn math_fallback_runs_in_courier_and_math_color() {
     assert!(!l.math_glyphs.is_empty(), "the known tail still typesets");
 }
 
+/// The runs of a layout whose text is one of `texts`, from left to right.
+fn runs_of<'a>(doc: &Document, l: &'a LayoutDoc, texts: &[&str]) -> Vec<&'a TextRun> {
+    let mut runs: Vec<&TextRun> = l
+        .runs
+        .iter()
+        .filter(|r| texts.contains(&l.run_text(doc, r)))
+        .collect();
+    runs.sort_by(|a, b| a.x.total_cmp(&b.x));
+    runs
+}
+
+/// GitHub issue 22: a character the math font lacks takes the width it
+/// is drawn at, so it does not run over the next one. It is text of
+/// the formula: the body family and the ink, not the code family and
+/// the math color of TeX shown as written.
+#[test]
+fn characters_the_math_font_lacks_take_the_width_they_are_drawn_at() {
+    let t = Theme::default_dark();
+    for source in ["$$测试内容$$", "a line with $测试内容$ in it"] {
+        let (doc, l) = lay2(source, 800.0);
+        let runs = runs_of(&doc, &l, &["测", "试", "内", "容"]);
+        assert_eq!(runs.len(), 4, "{source}");
+        for pair in runs.windows(2) {
+            let gap = pair[1].x - (pair[0].x + pair[0].width);
+            assert!(
+                gap.abs() < 0.01,
+                "{source}: {gap} px between two characters"
+            );
+        }
+        for run in runs {
+            assert_eq!(run.color, t.surface.foreground, "{source}");
+            assert_eq!(l.run_family(run), BODY_FAMILY, "{source}");
+        }
+    }
+}
+
+/// The sample of the issue: the Chinese text of a `\text{}` ends where
+/// "back" starts, and "front" and "back" stay glyphs of the math font.
+#[test]
+fn a_text_the_math_font_lacks_ends_where_the_next_text_starts() {
+    let t = Theme::default_dark();
+    let (doc, l) = lay2("$$\\text{front}\\text{测试内容}\\text{back}$$", 800.0);
+    let text = runs_of(&doc, &l, &["测试内容"]);
+    assert_eq!(text.len(), 1);
+    let text = text[0];
+    let mut glyphs: Vec<f32> = l.math_glyphs.iter().map(|g| g.x).collect();
+    glyphs.sort_by(|a, b| a.total_cmp(b));
+    assert_eq!(glyphs.len(), 9, "front and back");
+    assert!(glyphs[4] < text.x, "the text is after front");
+    let gap = glyphs[5] - (text.x + text.width);
+    assert!(gap.abs() < 0.01, "{gap} px between the text and back");
+    assert_eq!(text.color, t.surface.foreground);
+    assert_eq!(l.run_family(text), BODY_FAMILY);
+    // One text holds glyphs and such characters: the glyphs stay.
+    let (doc, l) = lay2("$$\\text{front测试back}$$", 800.0);
+    assert_eq!(l.math_glyphs.len(), 9);
+    assert_eq!(runs_of(&doc, &l, &["测试"]).len(), 1);
+}
+
+/// A color of the formula applies to the text the math font lacks.
+#[test]
+fn a_color_of_the_formula_applies_to_the_text_the_math_font_lacks() {
+    let (doc, l) = lay2("$$\\textcolor{red}{\\text{测试}} + \\text{内容}$$", 800.0);
+    let red = runs_of(&doc, &l, &["测试"])[0];
+    assert_eq!((red.color.r, red.color.g, red.color.b), (255, 0, 0));
+    let plain = runs_of(&doc, &l, &["内容"])[0];
+    assert_eq!(plain.color, Theme::default_dark().surface.foreground);
+}
+
+/// A command Oryx does not know keeps the place it is drawn in, in a
+/// code family of any advance: the sign after it is a medium space
+/// from its end.
+#[test]
+fn an_unknown_command_reserves_the_width_it_is_drawn_at() {
+    let t = Theme::default_dark();
+    for family in [CODE_FAMILY, BODY_FAMILY] {
+        let config = ViewConfig {
+            code_family: family.to_string(),
+            ..cfg()
+        };
+        let (doc, l) = lay_with("$$\\foobar + x$$", &config);
+        let lit = runs_of(&doc, &l, &["\\foobar"])[0];
+        assert_eq!(lit.color, t.text.math);
+        assert_eq!(l.run_family(lit), family);
+        let plus = l.math_glyphs.iter().map(|g| g.x).fold(f32::MAX, f32::min);
+        let gap = plus - (lit.x + lit.width);
+        let medium = config.body_size * 4.0 / 18.0;
+        assert!(
+            (gap - medium).abs() < 0.1,
+            "{family}: {gap} px against {medium}"
+        );
+    }
+}
+
 #[test]
 fn math_rules_paint_anti_aliased() {
     let l = lay("$$\\frac{1}{2}$$", 800.0);

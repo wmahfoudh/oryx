@@ -5,7 +5,17 @@
 //! in font design units; the engine scales them by the requested size over
 //! [`MathFont::units_per_em`]. The one exception is
 //! [`MathFont::measure_literal`], which measures text the host will render
-//! itself in its own fallback face, in pixels at the given size.
+//! itself in a face of its own, in pixels at the given size.
+
+/// What a literal is: it decides the face and the ink the host gives it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LiteralKind {
+    /// TeX the engine does not know, shown as written.
+    Source,
+    /// Characters of text that the math font cannot draw: the host sets
+    /// them in its text face, in the formula's ink.
+    Text,
+}
 
 /// A glyph index in the math font.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -129,9 +139,9 @@ pub trait MathFont {
     /// Cut-in kern at a corner for an attachment at `height` above the
     /// baseline (negative below), design units.
     fn kern(&self, glyph: GlyphId, corner: Corner, height: f32) -> f32;
-    /// Width of literal fallback text the host renders itself, in pixels at
-    /// `size` pixels per em.
-    fn measure_literal(&self, text: &str, size: f32) -> f32;
+    /// Width of a literal the host renders itself, in the face it gives
+    /// that kind of literal, in pixels at `size` pixels per em.
+    fn measure_literal(&self, text: &str, kind: LiteralKind, size: f32) -> f32;
 }
 
 #[cfg(feature = "ttf")]
@@ -367,7 +377,7 @@ mod ttf {
             table.kern(idx).map(|v| f32::from(v.value)).unwrap_or(0.0)
         }
 
-        fn measure_literal(&self, text: &str, size: f32) -> f32 {
+        fn measure_literal(&self, text: &str, _kind: LiteralKind, size: f32) -> f32 {
             let upem = self.units_per_em();
             let units: f32 = text
                 .chars()
@@ -504,8 +514,8 @@ mod tests {
     #[test]
     fn literal_measure_grows_with_text() {
         let f = font();
-        let short = f.measure_literal("\\a", 20.0);
-        let long = f.measure_literal("\\alphabet", 20.0);
+        let short = f.measure_literal("\\a", LiteralKind::Source, 20.0);
+        let long = f.measure_literal("\\alphabet", LiteralKind::Source, 20.0);
         assert!(short > 0.0);
         assert!(long > short);
     }

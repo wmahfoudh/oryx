@@ -39,7 +39,7 @@ Oryx renders the HTML that GitHub allows in a README: tables with or without a h
 
 Oryx typesets math written in TeX with the STIX Two Math font: fractions, roots, matrices, delimiters that grow with their content, and limits stacked above and below. STIX Two Math is used for math only, and is not in the font list of the settings. Oryx reads the four notations GitHub uses: `$...$`, `$$...$$`, a `math` code block, and ``$`...`$``. For example, `$E = mc^2$` gives $E = mc^2$. Prices such as `$5-$10` stay text.
 
-Formulas accept the commands of TeX, LaTeX, AMS and MediaWiki, the math of Wikipedia: Greek letters, operators, relations and their negations, arrows, accents, the math alphabets, operator names, spacing, the matrix environments, and `\newcommand` macros. An unknown command is shown as written, and the rest of the formula renders normally. A formula wider than the window is reduced to fit, within a limit.
+Formulas accept the commands of TeX, LaTeX, AMS and MediaWiki, the math of Wikipedia: Greek letters, operators, relations and their negations, arrows, accents, the math alphabets, operator names, spacing, the matrix environments, and `\newcommand` macros. An unknown command is shown as written, and the rest of the formula renders normally. Text in a script that the math font does not have, such as Chinese or Arabic, is drawn in the body font. A formula wider than the window is reduced to fit, within a limit.
 
 Math is included in the PDF export, and text copied from the PDF reads back as the formula's characters. [MATH.md](MATH.md) teaches the math from the first formula to the advanced ones and lists every command, with how it renders and where it comes from. `F1` opens the same page from the quick reference.
 

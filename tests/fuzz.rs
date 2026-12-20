@@ -1304,10 +1304,13 @@ fn fuzz_edge_scroll() {
 /// The math font noad lays out with, the one the app ships.
 const MATH_FONT: &[u8] = include_bytes!("../assets/fonts/STIXTwoMath-Regular.otf");
 
-/// What a mutation inserts into a formula: TeX's syntax characters and a
-/// character of two bytes.
+/// What a mutation inserts into a formula: TeX's syntax characters, a
+/// character of two bytes, and what a writer types that the math font
+/// lacks or joins: a Chinese character, an Arabic letter, a combining
+/// mark the font lacks, the zero-width joiner.
 const MATH_SPECIALS: &[char] = &[
-    '\\', '{', '}', '^', '_', '&', '#', '[', ']', '%', '\'', '$', '~', 'é',
+    '\\', '{', '}', '^', '_', '&', '#', '[', ']', '%', '\'', '$', '~', 'é', '测', 'م', '\u{036F}',
+    '\u{200D}',
 ];
 const MATH_SYMBOLS: &[&str] = &[
     "+", "-", "=", "<", ">", ",", ";", ":", "!", "(", ")", "[", "]", "|", "/", "*", ".",
@@ -1489,7 +1492,11 @@ fn math_formula() -> impl Strategy<Value = String> {
             1 => (0..ACCENTS.len(), i()).prop_map(|(k, a)| format!("\\{}{{{a}}}", ACCENTS[k].0)),
             2 => (prop::sample::select(MATH_ALPHABETS), i())
                 .prop_map(|(al, a)| format!("\\{al}{{{a}}}")),
+            // A text of letters and spaces, and one with the characters
+            // the math font lacks or joins among them.
             1 => (prop::sample::select(MATH_TEXT), "[a-z ]{1,6}")
+                .prop_map(|(t, s)| format!("\\{t}{{{s}}}")),
+            1 => (prop::sample::select(MATH_TEXT), "[a-c 测试م\u{036F}\u{200D}]{1,8}")
                 .prop_map(|(t, s)| format!("\\{t}{{{s}}}")),
             1 => "[a-z]".prop_map(|t| format!("\\mathrm {t}")),
             1 => "[a-z]{1,5}".prop_map(|t| format!("\\operatorname{{{t}}}")),

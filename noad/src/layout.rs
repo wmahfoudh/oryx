@@ -9,7 +9,7 @@
 //! `size` is the em size of text style in pixels; display and text render
 //! at it, script and scriptscript at the font's percentage scale-downs.
 
-use crate::font::MathFont;
+use crate::font::{LiteralKind, MathFont};
 use crate::mlist::{Atom, AtomClass, ColAlign, Field, MathList, Noad, TableGaps};
 use std::ops::Range;
 
@@ -44,15 +44,20 @@ pub struct Rule {
     pub color: Option<[u8; 3]>,
 }
 
-/// A box reserved for literal TeX the host renders in its own face.
+/// A box reserved for what the host renders in a face of its own: TeX
+/// shown as written, or text the math font cannot draw.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Literal {
     pub text: String,
+    pub kind: LiteralKind,
     pub x: f32,
     pub y: f32,
     pub size: f32,
     pub width: f32,
     pub source: Range<usize>,
+    /// The color a `\color` or `\textcolor` gave it; `None` is the host's
+    /// ink for the kind.
+    pub color: Option<[u8; 3]>,
 }
 
 /// The laid-out expression.
@@ -209,10 +214,10 @@ impl Ctx<'_> {
         let mut prev: Option<AtomClass> = None;
         let mut style = style;
         let mut cramped = cramped;
-        // `\color`: the glyphs and rules laid after it in this list take the
-        // color, from the next color noad or to the end, an inner color
-        // (already set) winning.
-        let mut tint: Option<([u8; 3], usize, usize)> = None;
+        // `\color`: the glyphs, rules and literals laid after it in this
+        // list take the color, from the next color noad or to the end, an
+        // inner color (already set) winning.
+        let mut tint: Option<([u8; 3], usize, usize, usize)> = None;
         for noad in &list.0 {
             let atom = match noad {
                 Noad::Atom(atom) => atom,
@@ -224,10 +229,15 @@ impl Ctx<'_> {
                     continue;
                 }
                 Noad::Color(color) => {
-                    if let Some((c, g, r)) = tint.take() {
-                        paint(&mut out, g, r, c);
+                    if let Some((c, g, r, l)) = tint.take() {
+                        paint(&mut out, g, r, l, c);
                     }
-                    tint = Some((*color, out.glyphs.len(), out.rules.len()));
+                    tint = Some((
+                        *color,
+                        out.glyphs.len(),
+                        out.rules.len(),
+                        out.literals.len(),
+                    ));
                     continue;
                 }
             };
@@ -251,8 +261,8 @@ impl Ctx<'_> {
             cursor += width;
             prev = Some(atom.class);
         }
-        if let Some((c, g, r)) = tint {
-            paint(&mut out, g, r, c);
+        if let Some((c, g, r, l)) = tint {
+            paint(&mut out, g, r, l, c);
         }
         out.width = cursor;
         out
@@ -263,9 +273,9 @@ impl Ctx<'_> {
             Field::Symbol(c) => {
                 let mapped = math_italic(*c);
                 let Some(glyph) = self.font.glyph(mapped) else {
-                    // A codepoint the font cannot draw degrades to a literal
-                    // box the host renders, same as an unknown command.
-                    return self.literal_box(&c.to_string(), atom, style);
+                    // A codepoint the font cannot draw is text the host
+                    // draws in its own face, as wide as it measures it.
+                    return self.literal_box(&c.to_string(), LiteralKind::Text, atom, style);
                 };
                 if atom.class == AtomClass::Op {
                     return self.operator_box(atom, glyph, mapped, style);
@@ -297,7 +307,7 @@ impl Ctx<'_> {
                 geom: self.hlist(inner, style, cramped),
                 italic: 0.0,
             },
-            Field::Literal(text) => self.literal_box(text, atom, style),
+            Field::Literal(text) => self.literal_box(text, LiteralKind::Source, atom, style),
             Field::Text(text) => self.text_box(text, atom, style),
             Field::Sized { ch, size } => self.sized_box(atom, *ch, *size, style),
             Field::Line { base, under } => self.line_box(base, *under, style, cramped),
@@ -323,7 +333,7 @@ impl Ctx<'_> {
                         italic: 0.0,
                     },
                 };
-                paint(&mut laid.geom, 0, 0, *color);
+                paint(&mut laid.geom, 0, 0, 0, *color);
                 laid
             }
             Field::Negated { base } => self.negated_box(atom, base, style, cramped),
@@ -660,7 +670,7 @@ impl Ctx<'_> {
             .max(low.as_ref().map_or(0.0, |b| b.width));
         let target = (texts + 2.0 * ARROW_PAD_EM * em).max(ARROW_MIN_EM * em);
         let Some(arrow) = self.stretch_horizontal(ch, target, style) else {
-            return self.literal_box(&ch.to_string(), atom, style);
+            return self.literal_box(&ch.to_string(), LiteralKind::Text, atom, style);
         };
         let mut geom = MathLayout::default();
         for (g, dx) in &arrow.glyphs {
@@ -755,21 +765,63 @@ impl Ctx<'_> {
     /// own glyph with no italic remap, spaces taking the font's space
     /// advance. A character the font cannot draw degrades the whole run
     /// to a literal.
+    /// Upright text: a glyph of the math font for each character it has,
+    /// at the font's advance. The characters it lacks are text the host
+    /// draws (`LiteralKind::Text`): a run of them is one literal, with
+    /// the spaces between its words, so that the host shapes whole a
+    /// script that joins its letters or reads right to left.
     fn text_box(&self, text: &str, atom: &Atom, style: MathStyle) -> LaidBox {
         let u = self.unit(style);
+        let em = self.em(style);
+        let chars: Vec<char> = text.chars().collect();
+        let host = self.host_drawn(&chars);
         let mut geom = MathLayout::default();
         let mut x = 0.0;
         let mut italic = 0.0;
-        for c in text.chars() {
+        let mut i = 0;
+        while i < chars.len() {
+            if host[i] {
+                // The run ends at the last such character that spaces
+                // alone part from this one.
+                let mut end = i;
+                let mut next = i + 1;
+                while next < chars.len() && (host[next] || chars[next] == ' ') {
+                    if host[next] {
+                        end = next;
+                    }
+                    next += 1;
+                }
+                let run: String = chars[i..=end].iter().collect();
+                let width = self.font.measure_literal(&run, LiteralKind::Text, em);
+                geom.literals.push(Literal {
+                    text: run,
+                    kind: LiteralKind::Text,
+                    x,
+                    y: 0.0,
+                    size: em,
+                    width,
+                    source: atom.nucleus_span.clone(),
+                    color: None,
+                });
+                geom.ascent = geom.ascent.max(em * 0.8);
+                geom.descent = geom.descent.max(em * 0.2);
+                x += width;
+                italic = 0.0;
+                i = end + 1;
+                continue;
+            }
+            let c = chars[i];
+            i += 1;
             if c == ' ' {
                 x += match self.font.glyph(' ') {
                     Some(g) => self.font.advance(g) * u,
-                    None => 0.25 * self.em(style),
+                    None => 0.25 * em,
                 };
                 continue;
             }
+            // A character the host does not draw has a glyph.
             let Some(glyph) = self.font.glyph(c) else {
-                return self.literal_box(text, atom, style);
+                continue;
             };
             self.push_glyph(&mut geom, glyph, x, 0.0, style, Some(c), &atom.nucleus_span);
             x += self.font.advance(glyph) * u;
@@ -777,6 +829,30 @@ impl Ctx<'_> {
         }
         geom.width = x;
         LaidBox { geom, italic }
+    }
+
+    /// Which characters of a text the host draws: those the font lacks,
+    /// and what is shaped with them. A mark, the joiner or a variation
+    /// selector goes with the character before it, the character after
+    /// a joiner with the joiner, and a base with the mark the font lacks
+    /// after it. A space is never the host's on its own.
+    fn host_drawn(&self, chars: &[char]) -> Vec<bool> {
+        let mut host: Vec<bool> = chars
+            .iter()
+            .map(|&c| c != ' ' && self.font.glyph(c).is_none())
+            .collect();
+        for i in 1..chars.len() {
+            let joined = joins_previous(chars[i]) || chars[i - 1] == JOINER;
+            if host[i - 1] && joined && chars[i] != ' ' {
+                host[i] = true;
+            }
+        }
+        for i in (1..chars.len()).rev() {
+            if host[i] && joins_previous(chars[i]) && chars[i - 1] != ' ' {
+                host[i - 1] = true;
+            }
+        }
+        host
     }
 
     /// Rule 12 with the MATH table's attachment points: the base sets
@@ -796,7 +872,7 @@ impl Ctx<'_> {
         let u = self.unit(style);
         let base = self.hlist(base_list, style, true);
         let Some(mut glyph) = self.font.glyph(accent) else {
-            return self.literal_box(&accent.to_string(), atom, style);
+            return self.literal_box(&accent.to_string(), LiteralKind::Text, atom, style);
         };
         let ink_w = |g: crate::font::GlyphId| {
             let b = self.font.bounds(g);
@@ -991,7 +1067,7 @@ impl Ctx<'_> {
         let t = c.radical_rule_thickness * u;
         let target = inner.ascent + inner.descent + gap + t;
         let Some(surd) = self.stretch_vertical('\u{221A}', target, style) else {
-            return self.literal_box("\\sqrt", atom, style);
+            return self.literal_box("\\sqrt", LiteralKind::Source, atom, style);
         };
         // Rule 11: the bar joins the surd's top; a surd taller than the
         // target splits its excess, half widening the clearance above the
@@ -1254,6 +1330,7 @@ impl Ctx<'_> {
         x += body_w;
         if let Some(ch) = close {
             let from = geom.glyphs.len();
+            let literals = geom.literals.len();
             x += self.place_delimiter(&mut geom, ch, target, axis, x, style, &atom.nucleus_span);
             // A color set in the body holds to the group's end, as TeX's
             // does: the closing delimiter takes it.
@@ -1263,7 +1340,7 @@ impl Ctx<'_> {
             });
             if let Some(color) = trailing {
                 let rules = geom.rules.len();
-                paint(&mut geom, from, rules, color);
+                paint(&mut geom, from, rules, literals, color);
             }
         }
         geom.width = x;
@@ -1286,14 +1363,16 @@ impl Ctx<'_> {
         let Some(stretched) = self.stretch_vertical(ch, target, style) else {
             let em = self.em(style);
             let text = ch.to_string();
-            let width = self.font.measure_literal(&text, em);
+            let width = self.font.measure_literal(&text, LiteralKind::Text, em);
             geom.literals.push(Literal {
                 text,
+                kind: LiteralKind::Text,
                 x,
                 y: 0.0,
                 size: em,
                 width,
                 source: span.clone(),
+                color: None,
             });
             geom.ascent = geom.ascent.max(em * 0.8);
             geom.descent = geom.descent.max(em * 0.2);
@@ -1418,19 +1497,23 @@ impl Ctx<'_> {
         LaidBox { geom, italic: 0.0 }
     }
 
-    fn literal_box(&self, text: &str, atom: &Atom, style: MathStyle) -> LaidBox {
+    /// A box for what the host renders itself, as wide as the host
+    /// measures it in the face of its kind.
+    fn literal_box(&self, text: &str, kind: LiteralKind, atom: &Atom, style: MathStyle) -> LaidBox {
         let em = self.em(style);
-        let width = self.font.measure_literal(text, em);
+        let width = self.font.measure_literal(text, kind, em);
         let geom = MathLayout {
             glyphs: Vec::new(),
             rules: Vec::new(),
             literals: vec![Literal {
                 text: text.to_string(),
+                kind,
                 x: 0.0,
                 y: 0.0,
                 size: em,
                 width,
                 source: atom.nucleus_span.clone(),
+                color: None,
             }],
             width,
             ascent: em * 0.8,
@@ -1530,14 +1613,43 @@ impl Ctx<'_> {
 
 /// Gives the color to the glyphs and rules from the given indices on that
 /// have none yet: an inner color was set first and wins.
-fn paint(geom: &mut MathLayout, glyphs_from: usize, rules_from: usize, color: [u8; 3]) {
+fn paint(
+    geom: &mut MathLayout,
+    glyphs_from: usize,
+    rules_from: usize,
+    literals_from: usize,
+    color: [u8; 3],
+) {
     for g in geom.glyphs.iter_mut().skip(glyphs_from) {
         g.color.get_or_insert(color);
     }
     for r in geom.rules.iter_mut().skip(rules_from) {
         r.color.get_or_insert(color);
     }
+    for l in geom.literals.iter_mut().skip(literals_from) {
+        l.color.get_or_insert(color);
+    }
 }
+
+/// Whether a character is shaped with the one before it: a combining
+/// mark, the joiner, a variation selector.
+fn joins_previous(c: char) -> bool {
+    matches!(
+        c,
+        '\u{0300}'..='\u{036F}'
+            | '\u{1AB0}'..='\u{1AFF}'
+            | '\u{1DC0}'..='\u{1DFF}'
+            | '\u{20D0}'..='\u{20FF}'
+            | JOINER
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FE20}'..='\u{FE2F}'
+            | '\u{E0100}'..='\u{E01EF}'
+    )
+}
+
+/// The zero-width joiner: the character after it is shaped with the one
+/// before it.
+const JOINER: char = '\u{200D}';
 
 /// Translates `src` by (dx, dy) into `dst`, extending the vertical extents.
 /// Widths stay the caller's business.
@@ -1844,10 +1956,115 @@ mod tests {
         let lit = &l.literals[0];
         assert_eq!(lit.text, "\\foobar");
         assert_eq!(lit.x, 0.0);
-        assert!((lit.width - f.measure_literal("\\foobar", SIZE)).abs() < EPS);
+        assert_eq!(lit.kind, LiteralKind::Source);
+        assert!((lit.width - f.measure_literal("\\foobar", LiteralKind::Source, SIZE)).abs() < EPS);
         assert_eq!(lit.source, 0..7);
         let x = l.glyphs.first().expect("x renders");
         assert!(x.x >= lit.width);
+    }
+
+    /// The characters of the glyphs, in the order they were laid.
+    fn drawn(l: &MathLayout) -> String {
+        l.glyphs.iter().filter_map(|g| g.ch).collect()
+    }
+
+    fn text_width(text: &str) -> f32 {
+        use crate::MathFont as _;
+        font().measure_literal(text, LiteralKind::Text, SIZE)
+    }
+
+    /// A character the font lacks, typed in math mode, is text the host
+    /// draws: an ordinary atom, as wide as the host measures it.
+    #[test]
+    fn a_character_the_font_lacks_is_text_for_the_host() {
+        let l = lay("a\u{6D4B}b");
+        assert_eq!(l.literals.len(), 1);
+        let lit = &l.literals[0];
+        assert_eq!(
+            (lit.text.as_str(), lit.kind),
+            ("\u{6D4B}", LiteralKind::Text)
+        );
+        assert!((lit.width - text_width("\u{6D4B}")).abs() < EPS);
+        let (a, b) = (&l.glyphs[0], &l.glyphs[1]);
+        assert!(lit.x > a.x);
+        assert!(b.x + EPS >= lit.x + lit.width, "b starts after the text");
+    }
+
+    /// `\text{}` keeps the glyphs of the math font around the characters
+    /// it lacks. Their run goes to the host as one text, with the space
+    /// between its words, and the glyphs after it start at its end.
+    #[test]
+    fn a_text_keeps_its_glyphs_around_the_characters_the_font_lacks() {
+        let l = lay("\\text{front\u{6D4B}\u{8BD5} \u{5185}\u{5BB9}back}");
+        assert_eq!(drawn(&l), "frontback");
+        assert_eq!(l.literals.len(), 1);
+        let lit = &l.literals[0];
+        let host = "\u{6D4B}\u{8BD5} \u{5185}\u{5BB9}";
+        assert_eq!((lit.text.as_str(), lit.kind), (host, LiteralKind::Text));
+        let front: f32 = "front".chars().map(adv).sum();
+        let back: f32 = "back".chars().map(adv).sum();
+        assert!((lit.x - front).abs() < EPS);
+        assert!((lit.width - text_width(host)).abs() < EPS);
+        let b = l.glyphs.iter().find(|g| g.ch == Some('b')).unwrap();
+        assert!((b.x - (front + lit.width)).abs() < EPS);
+        assert!((l.width - (front + lit.width + back)).abs() < EPS);
+        assert!(l.ascent >= 0.8 * SIZE - EPS && l.descent >= 0.2 * SIZE - EPS);
+    }
+
+    /// A text of such characters alone is one text for the host, and a
+    /// space between a glyph and that text is the math font's.
+    #[test]
+    fn a_space_beside_a_text_for_the_host_is_the_math_font_s() {
+        let l = lay("\\text{\u{6D4B}\u{8BD5}}");
+        assert!(l.glyphs.is_empty());
+        assert_eq!(l.literals[0].text, "\u{6D4B}\u{8BD5}");
+        assert_eq!(l.literals[0].kind, LiteralKind::Text);
+        assert!((l.width - text_width("\u{6D4B}\u{8BD5}")).abs() < EPS);
+        let l = lay("\\text{a \u{6D4B} b}");
+        assert_eq!(drawn(&l), "ab");
+        let lit = &l.literals[0];
+        assert_eq!(lit.text, "\u{6D4B}");
+        assert!((lit.x - (adv('a') + adv(' '))).abs() < EPS);
+        let b = l.glyphs.iter().find(|g| g.ch == Some('b')).unwrap();
+        assert!((b.x - (lit.x + lit.width + adv(' '))).abs() < EPS);
+    }
+
+    /// A combining mark the font lacks takes its base to the host, and
+    /// a joiner the font has stays with the characters it joins.
+    #[test]
+    fn a_mark_the_font_lacks_takes_its_base_to_the_host() {
+        use crate::MathFont as _;
+        let f = font();
+        let mark = ['\u{036F}', '\u{FE0F}', '\u{1AB0}']
+            .into_iter()
+            .find(|c| f.glyph(*c).is_none())
+            .expect("a mark the test font lacks");
+        let l = lay(&format!("\\text{{ax{mark}b}}"));
+        assert_eq!(drawn(&l), "ab");
+        assert_eq!(l.literals.len(), 1);
+        assert_eq!(l.literals[0].text, format!("x{mark}"));
+        // A joined emoji: the joiner is in the test font, its people are
+        // not, and the three go to the host as one text.
+        assert!(
+            f.glyph('\u{200D}').is_some(),
+            "the test font has the joiner"
+        );
+        let family = "\u{1F468}\u{200D}\u{1F469}";
+        let l = lay(&format!("\\text{{a{family}b}}"));
+        assert_eq!(drawn(&l), "ab");
+        assert_eq!(l.literals.len(), 1);
+        assert_eq!(l.literals[0].text, family);
+    }
+
+    /// A color applies to the text the host draws, as to the glyphs.
+    #[test]
+    fn a_color_tints_the_text_the_font_lacks() {
+        let l = lay("\\textcolor{red}{\u{6D4B}}\u{8BD5}");
+        assert_eq!(l.literals[0].color, Some([255, 0, 0]));
+        assert_eq!(l.literals[1].color, None);
+        let l = lay("{\\color{blue} a \\text{\u{6D4B}}} \\text{\u{8BD5}}");
+        assert_eq!(l.literals[0].color, Some([0, 0, 255]));
+        assert_eq!(l.literals[1].color, None);
     }
 
     #[test]

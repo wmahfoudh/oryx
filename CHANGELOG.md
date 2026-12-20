@@ -158,6 +158,11 @@
 - In a window 400 px wide, the names of the settings no longer cover the left arrow of their value. Before, `Save after a pause` did when it was selected.
 - On a Mac, the list of fonts no longer shows the hidden fonts of the system, whose names start with a dot. Before, picking one, such as LastResort, could show each character as a placeholder.
 
+#### Math
+
+- Chinese, Japanese and Korean text in a formula now has the room it needs, inside `\text{...}` and outside it. Before, the characters overlapped each other and the text after them.
+- In a formula, a character that the math font does not have is now drawn in the body font, in the color of the formula. A `\text{...}` keeps the math font for its other characters. Before, the whole `\text{...}` was drawn in the code font, in the color of an unknown command.
+
 #### Windows
 
 - The Task Manager now shows Oryx as `Oryx Editor`. Before, it showed `Fast editor for markdown and code, reader for ebooks and comics`.

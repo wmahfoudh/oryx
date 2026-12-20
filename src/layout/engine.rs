@@ -6618,33 +6618,63 @@ fn front_cell(
 /// background, scripts rendered like inline math.
 #[allow(clippy::too_many_arguments)]
 /// noad's font handle: the embedded STIX face answers every metric and
-/// glyph question, and the code face's fixed advance measures the literal
-/// boxes the engine renders itself as fallback runs.
-struct OryxMathFont {
+/// glyph question, and the layout's shaper measures the literals the
+/// engine renders itself as runs, each in the family of its kind
+/// (`literal_family`). A literal so takes the width it is drawn at,
+/// whichever face the family or the system gives its characters.
+struct OryxMathFont<'a> {
     stix: noad::font::TtfMathFont<'static>,
-    /// The code face's advance as a fraction of its em; Courier Prime is
-    /// monospace, so one number measures any literal.
-    literal_em: f32,
+    fonts: std::cell::RefCell<&'a mut FontStore>,
+    cfg: &'a ViewConfig,
+    /// The literals as the shaper placed them when they were measured.
+    /// `emit_math_layout` makes their runs from these, so a literal is
+    /// shaped once: shaping a text of the system's fonts is the cost
+    /// of a formula that holds one.
+    shaped: std::cell::RefCell<ShapedLiterals>,
 }
 
-impl OryxMathFont {
-    fn new() -> OryxMathFont {
+/// The lines of the literals of one formula, by kind, size and text.
+type ShapedLiterals =
+    std::collections::HashMap<(noad::font::LiteralKind, u32, String), Vec<SideLine>>;
+
+impl<'a> OryxMathFont<'a> {
+    fn new(fonts: &'a mut FontStore, cfg: &'a ViewConfig) -> OryxMathFont<'a> {
         let stix = noad::font::TtfMathFont::from_bytes(crate::style::fonts::MATH_FONT)
             .expect("the embedded math face parses and carries MATH");
-        let face = ttf_parser::Face::parse(crate::style::fonts::CODE_REGULAR, 0)
-            .expect("the embedded code face parses");
-        let advance = face
-            .glyph_index('x')
-            .and_then(|g| face.glyph_hor_advance(g))
-            .unwrap_or(600);
         OryxMathFont {
             stix,
-            literal_em: f32::from(advance) / f32::from(face.units_per_em()),
+            fonts: std::cell::RefCell::new(fonts),
+            cfg,
+            shaped: std::cell::RefCell::default(),
         }
     }
 }
 
-impl noad::MathFont for OryxMathFont {
+/// Lays out a formula, and answers with it the literals as the shaper
+/// placed them, for `emit_math_layout`.
+fn layout_formula(
+    fonts: &mut FontStore,
+    cfg: &ViewConfig,
+    tex: &str,
+    style: noad::layout::MathStyle,
+    size: f32,
+) -> (noad::layout::MathLayout, ShapedLiterals) {
+    let font = OryxMathFont::new(fonts, cfg);
+    let m = noad::layout::layout(tex, style, size, &font);
+    (m, font.shaped.into_inner())
+}
+
+/// The family a literal of a formula is drawn in. TeX shown as written
+/// is in the code family. Text the math font lacks is the formula's own
+/// text, in the body family, the document's font.
+fn literal_family(cfg: &ViewConfig, kind: noad::font::LiteralKind) -> &str {
+    match kind {
+        noad::font::LiteralKind::Source => &cfg.code_family,
+        noad::font::LiteralKind::Text => &cfg.body_family,
+    }
+}
+
+impl noad::MathFont for OryxMathFont<'_> {
     fn units_per_em(&self) -> f32 {
         self.stix.units_per_em()
     }
@@ -6681,21 +6711,32 @@ impl noad::MathFont for OryxMathFont {
     fn kern(&self, glyph: noad::font::GlyphId, corner: noad::font::Corner, height: f32) -> f32 {
         self.stix.kern(glyph, corner, height)
     }
-    fn measure_literal(&self, text: &str, size: f32) -> f32 {
-        text.chars().count() as f32 * self.literal_em * size
+    fn measure_literal(&self, text: &str, kind: noad::font::LiteralKind, size: f32) -> f32 {
+        let mut shaped = self.shaped.borrow_mut();
+        let lines = shaped
+            .entry((kind, size.to_bits(), text.to_string()))
+            .or_insert_with(|| {
+                let mut fonts = self.fonts.borrow_mut();
+                let family = literal_family(self.cfg, kind);
+                side_text_lines(&mut fonts, self.cfg, family, text, size)
+            });
+        widest(lines)
     }
 }
 
 /// Emits a laid-out equation into the document at `x` with its baseline at
 /// `baseline`: glyphs into the math vector in their color or the foreground ink, rules as
-/// filled rects, and literal fallbacks as code-family runs in the theme's
-/// math color, which is that role's job under rendered math.
+/// filled rects, and literals as runs in the family of their kind. TeX
+/// shown as written is in the theme's math color, which is that role's
+/// job under rendered math. Text the math font lacks is in the ink, or
+/// in the color the formula gave it.
 #[allow(clippy::too_many_arguments)]
 fn emit_math_layout(
     fonts: &mut FontStore,
     theme: &Theme,
     cfg: &ViewConfig,
     m: &noad::layout::MathLayout,
+    shaped: &ShapedLiterals,
     x: f32,
     baseline: DocY,
     block_index: usize,
@@ -6742,15 +6783,18 @@ fn emit_math_layout(
         );
     }
     for lit in &m.literals {
-        let (runs, _) = shape_side_text(
-            fonts,
-            cfg,
-            &cfg.code_family.clone(),
-            &lit.text,
-            lit.size,
-            theme.text.math,
-            out,
-        );
+        let ink = match lit.kind {
+            noad::font::LiteralKind::Source => theme.text.math,
+            noad::font::LiteralKind::Text => color(lit.color),
+        };
+        let family = literal_family(cfg, lit.kind);
+        // The lines the measure shaped. A formula reduced to its column
+        // has its literals at another size: those are shaped again.
+        let key = (lit.kind, lit.size.to_bits(), lit.text.clone());
+        let (runs, _) = match shaped.get(&key) {
+            Some(lines) => side_text_runs(lines, cfg, family, &lit.text, lit.size, ink, out),
+            None => shape_side_text(fonts, cfg, family, &lit.text, lit.size, ink, out),
+        };
         for mut run in runs {
             let dy = (baseline + DocY::from(lit.y)) - run.baseline;
             run.x += x + lit.x;
@@ -6774,9 +6818,9 @@ fn layout_math_block(
     avail: f32,
     out: &mut LayoutDoc,
 ) -> DocY {
-    let font = OryxMathFont::new();
     let size = cfg.body_size * cfg.zoom;
-    let mut m = noad::layout::layout(tex.trim(), noad::layout::MathStyle::Display, size, &font);
+    let display = noad::layout::MathStyle::Display;
+    let (mut m, shaped) = layout_formula(fonts, cfg, tex.trim(), display, size);
     // A display equation wider than the column shrinks uniformly to fit,
     // down to the half-size floor; past the floor it overflows and the
     // surface edge clips it.
@@ -6786,7 +6830,17 @@ fn layout_math_block(
     }
     let x = x0 + ((avail - m.width) / 2.0).max(0.0);
     let baseline = y0 + DocY::from(m.ascent);
-    emit_math_layout(fonts, theme, cfg, &m, x, baseline, block_index, out);
+    emit_math_layout(
+        fonts,
+        theme,
+        cfg,
+        &m,
+        &shaped,
+        x,
+        baseline,
+        block_index,
+        out,
+    );
     DocY::from((m.ascent + m.descent).max(cfg.measures.row(size)))
 }
 
@@ -7421,13 +7475,13 @@ fn layout_flow(
         } else if spans[i].math {
             broke = false;
             let span = &spans[i];
-            let font = OryxMathFont::new();
             let style = if span.display {
                 noad::layout::MathStyle::Display
             } else {
                 noad::layout::MathStyle::Text
             };
-            let mut m = noad::layout::layout(span.text(source).trim(), style, base.size, &font);
+            let tex = span.text(source).trim();
+            let (mut m, shaped) = layout_formula(fonts, cfg, tex, style, base.size);
             // A formula wider than the width at hand (a table cell, a
             // narrow column) shrinks into it, down to the half-size floor,
             // as a display block wider than the column does; past the
@@ -7462,7 +7516,17 @@ fn layout_flow(
                 }
                 let lb = lb + dy;
                 l.end_x += space;
-                emit_math_layout(fonts, theme, cfg, &m, l.end_x, lb, base.block_index, out);
+                emit_math_layout(
+                    fonts,
+                    theme,
+                    cfg,
+                    &m,
+                    &shaped,
+                    l.end_x,
+                    lb,
+                    base.block_index,
+                    out,
+                );
                 l.end_x += w;
                 // Ink deeper than the line box pushes what follows below.
                 if l.row {
@@ -7488,7 +7552,17 @@ fn layout_flow(
                 // A row of its own follows the block's alignment, as the
                 // text lines do: centered or at the right under a mark.
                 let x = x0 + (avail - w).max(0.0) * align_factor(base.align);
-                emit_math_layout(fonts, theme, cfg, &m, x, baseline, base.block_index, out);
+                emit_math_layout(
+                    fonts,
+                    theme,
+                    cfg,
+                    &m,
+                    &shaped,
+                    x,
+                    baseline,
+                    base.block_index,
+                    out,
+                );
                 let height = (baseline - y) + DocY::from(m.descent.max(0.25 * line_height));
                 line = Some(FlowLine {
                     top: y,
@@ -7845,10 +7919,37 @@ fn shape_marker(
 /// The width side text takes in the body family at `size`, with no run
 /// made: the measure behind a box sized to its label.
 fn side_text_width(fonts: &mut FontStore, cfg: &ViewConfig, text: &str, size: f32) -> f32 {
+    widest(&side_text_lines(fonts, cfg, &cfg.body_family, text, size))
+}
+
+/// A line of side text as the shaper placed it at origin: its top, its
+/// baseline and its width.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct SideLine {
+    top: f32,
+    baseline: f32,
+    width: f32,
+}
+
+/// The width of side text: its widest line.
+fn widest(lines: &[SideLine]) -> f32 {
+    lines.iter().map(|line| line.width).fold(0.0, f32::max)
+}
+
+/// Shapes side text in a given family at `size`, and answers its lines
+/// with no run made: the one shaping behind a measure and behind the
+/// runs (`side_text_runs`). An empty line is left out.
+fn side_text_lines(
+    fonts: &mut FontStore,
+    cfg: &ViewConfig,
+    family_name: &str,
+    text: &str,
+    size: f32,
+) -> Vec<SideLine> {
     let line_height = cfg.measures.row(cfg.body_size) * cfg.zoom;
     let mut buffer = Buffer::new(&mut fonts.font_system, Metrics::new(size, line_height));
     buffer.set_size(&mut fonts.font_system, None, None);
-    let attrs = Attrs::new().family(Family::Name(&cfg.body_family));
+    let attrs = Attrs::new().family(Family::Name(family_name));
     buffer.set_text(
         &mut fonts.font_system,
         &crate::style::fonts::shapable(text),
@@ -7859,8 +7960,13 @@ fn side_text_width(fonts: &mut FontStore, cfg: &ViewConfig, text: &str, size: f3
     buffer.shape_until_scroll(&mut fonts.font_system, false);
     buffer
         .layout_runs()
-        .map(|run| line_width(run.glyphs))
-        .fold(0.0, f32::max)
+        .filter(|run| !run.glyphs.is_empty())
+        .map(|run| SideLine {
+            top: run.line_top,
+            baseline: run.line_y,
+            width: line_width(run.glyphs),
+        })
+        .collect()
 }
 
 /// Shapes synthesized side text in a given family at origin; the caller
@@ -7874,34 +7980,32 @@ fn shape_side_text(
     color: Rgba,
     out: &mut LayoutDoc,
 ) -> (Vec<TextRun>, f32) {
-    let line_height = cfg.measures.row(cfg.body_size) * cfg.zoom;
-    let mut buffer = Buffer::new(&mut fonts.font_system, Metrics::new(size, line_height));
-    buffer.set_size(&mut fonts.font_system, None, None);
-    let attrs = Attrs::new().family(Family::Name(family_name));
-    buffer.set_text(
-        &mut fonts.font_system,
-        &crate::style::fonts::shapable(text),
-        &attrs,
-        Shaping::Advanced,
-        None,
-    );
-    buffer.shape_until_scroll(&mut fonts.font_system, false);
+    let lines = side_text_lines(fonts, cfg, family_name, text, size);
+    side_text_runs(&lines, cfg, family_name, text, size, color, out)
+}
+
+/// The runs of side text from its shaped lines, at origin, with the
+/// total width: `lines` is what `side_text_lines` answered for the
+/// same family, text and size.
+fn side_text_runs(
+    lines: &[SideLine],
+    cfg: &ViewConfig,
+    family_name: &str,
+    text: &str,
+    size: f32,
+    color: Rgba,
+    out: &mut LayoutDoc,
+) -> (Vec<TextRun>, f32) {
     let mut runs = Vec::new();
-    let mut width = 0.0f32;
-    for run in buffer.layout_runs() {
-        if run.glyphs.is_empty() {
-            continue;
-        }
-        let run_width = line_width(run.glyphs);
-        width = width.max(run_width);
+    for line in lines {
         let text = out.side_ref(text);
         let family = out.family_id(family_name);
         runs.push(TextRun {
             text,
             x: 0.0,
-            y: DocY::from(run.line_top),
-            baseline: DocY::from(run.line_y),
-            width: run_width,
+            y: DocY::from(line.top),
+            baseline: DocY::from(line.baseline),
+            width: line.width,
             size,
             rise: 0.0,
             line_height: cfg.measures.row(size),
@@ -7913,7 +8017,7 @@ fn shape_side_text(
             span: usize::MAX,
         });
     }
-    (runs, width)
+    (runs, widest(lines))
 }
 
 /// Marker runs use span `usize::MAX`: synthetic, excluded from selection.
@@ -9078,6 +9182,44 @@ mod tests {
         );
         assert_eq!(shaped, line, "the shaped runs give the same width");
         assert_eq!(runs[0].width, line);
+    }
+
+    /// A literal of a formula is measured before its runs are made: the
+    /// two give one width, in each family and at a size with a fraction.
+    #[test]
+    fn the_width_measured_for_a_literal_is_the_width_of_its_runs() {
+        let mut fonts = FontStore::new();
+        let cfg = ViewConfig::default();
+        let white = Rgba {
+            r: 255,
+            g: 255,
+            b: 255,
+            a: 255,
+        };
+        for kind in [
+            noad::font::LiteralKind::Source,
+            noad::font::LiteralKind::Text,
+        ] {
+            let family = literal_family(&cfg, kind).to_string();
+            for text in ["\\foobar", "测试 内容", "مقدمة ابن خلدون", "x\u{036F}"] {
+                for size in [22.0, 15.4, 7.7] {
+                    let lines = side_text_lines(&mut fonts, &cfg, &family, text, size);
+                    let measured = widest(&lines);
+                    let mut out = LayoutDoc::default();
+                    let (runs, shaped) =
+                        shape_side_text(&mut fonts, &cfg, &family, text, size, white, &mut out);
+                    assert_eq!(measured, shaped, "{text:?} in {family} at {size}");
+                    assert_eq!(runs.len(), 1, "{text:?} is one run");
+                    assert!(measured > 0.0);
+                    // The runs made from the measure's lines are the
+                    // runs of a shaping of their own.
+                    let mut kept = LayoutDoc::default();
+                    let (from_lines, _) =
+                        side_text_runs(&lines, &cfg, &family, text, size, white, &mut kept);
+                    assert_eq!(from_lines, runs, "{text:?} in {family} at {size}");
+                }
+            }
+        }
     }
 
     /// A paragraph separator inside a paragraph's text splits the
