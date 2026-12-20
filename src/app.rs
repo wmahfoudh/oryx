@@ -53,7 +53,11 @@ use oryx::ui::goto::{self, GotoState};
 use oryx::ui::help;
 use oryx::ui::history::{self, History};
 use oryx::ui::icons::{self, Icon};
-use oryx::ui::notice::{self, Notice};
+use oryx::ui::notice::{
+    self,
+    Kind::{Done, Failed, Info},
+    Notice,
+};
 use oryx::ui::occurrences::{self, Occurrences};
 use oryx::ui::outline::{entry_offset, heading_anchor, heading_by_anchor, OutlineTree};
 use oryx::ui::overlay::{Action, Overlay, OverlayResult};
@@ -480,7 +484,7 @@ pub fn run(
         // each launch where the settings go.
         notice: folders::get()
             .notice()
-            .map(|text| Notice::new(text, Instant::now())),
+            .map(|text| Notice::new(Info, text, Instant::now())),
         notice_canvas: None,
         display_lost: None,
     };
@@ -592,9 +596,9 @@ fn focus_notice(on: bool) -> &'static str {
 
 fn direction_notice(mode: DirectionMode) -> &'static str {
     match mode {
-        DirectionMode::Auto => "reading direction: automatic",
-        DirectionMode::Rtl => "reading direction: right to left",
-        DirectionMode::Ltr => "reading direction: left to right",
+        DirectionMode::Auto => "Reading direction: automatic",
+        DirectionMode::Rtl => "Reading direction: right to left",
+        DirectionMode::Ltr => "Reading direction: left to right",
     }
 }
 
@@ -1580,6 +1584,14 @@ const COPIED: &str = "Copied";
 /// told once, and a press of the mouse must not take it away.
 fn copied_is_told(up: Option<&str>) -> bool {
     up.is_none_or(|text| text == COPIED)
+}
+
+/// The text of the notice that is up at `now`. A notice whose time is
+/// over is not up, whether or not the loop has taken it away yet.
+fn notice_up(notice: Option<&Notice>, now: Instant) -> Option<&str> {
+    notice
+        .filter(|notice| notice.shown(now))
+        .map(|notice| notice.text())
 }
 
 /// Whether a place of the pointer, in the window's pixels, is inside
@@ -2605,13 +2617,13 @@ impl App {
                 let on = !self.config.typewriter_mode;
                 self.set_typewriter(on);
                 config::save(&self.config);
-                self.show_notice(typewriter_notice(on));
+                self.show_notice(Info, typewriter_notice(on));
             }
             Command::Focus => {
                 let on = !self.config.focus_mode;
                 self.set_focus(on, self.config.focus_lines);
                 config::save(&self.config);
-                self.show_notice(focus_notice(on));
+                self.show_notice(Info, focus_notice(on));
             }
             Command::SelectAll => self.select_all(),
             Command::CopyText => {
@@ -2771,7 +2783,7 @@ impl App {
         match edit::toggle(self.mode, load::detect(&path), self.lossy) {
             Ok(edit::Mode::Edit) => self.enter_edit(),
             Ok(edit::Mode::Read) => self.leave_edit(),
-            Err(refusal) => self.show_notice(refusal.message()),
+            Err(refusal) => self.show_notice(Failed, refusal.message()),
         }
     }
 
@@ -3430,8 +3442,8 @@ impl App {
         }
     }
 
-    fn show_notice(&mut self, text: &str) {
-        self.notice = Some(Notice::new(text, Instant::now()));
+    fn show_notice(&mut self, kind: notice::Kind, text: &str) {
+        self.notice = Some(Notice::new(kind, text, Instant::now()));
         self.request_redraw();
     }
 
@@ -4424,7 +4436,7 @@ impl App {
             return false;
         };
         if !self.edits_unsaved() && on_disk {
-            self.show_notice("No unsaved changes");
+            self.show_notice(Info, "No unsaved changes");
             return true;
         }
         let back = self.file_deleted;
@@ -4440,11 +4452,11 @@ impl App {
                 } else {
                     format!("Saved, {lines} lines changed")
                 };
-                self.show_notice(&receipt);
+                self.show_notice(Done, &receipt);
                 true
             }
             Err(err) => {
-                self.show_notice(&format!("Save failed: {err}"));
+                self.show_notice(Failed, &format!("Save failed: {err}"));
                 false
             }
         }
@@ -4525,7 +4537,7 @@ impl App {
             }
             Verdict::Write => {
                 if let Err(err) = self.write_edits(&path) {
-                    self.show_notice(&format!("Autosave failed: {err}"));
+                    self.show_notice(Failed, &format!("Autosave failed: {err}"));
                 }
             }
         }
@@ -4545,11 +4557,14 @@ impl App {
     fn tell_disk_conflict(&mut self) {
         self.disk_conflict = true;
         let autosaving = self.config.save_on_focus_loss || self.config.save_after_pause > 0;
-        self.show_notice(if autosaving {
-            "The file changed on disk, autosave waits for your Ctrl+S"
-        } else {
-            "The file changed on disk"
-        });
+        self.show_notice(
+            Info,
+            if autosaving {
+                "The file changed on disk, autosave waits for your Ctrl+S"
+            } else {
+                "The file changed on disk"
+            },
+        );
     }
 
     /// Ctrl+Shift+S: the current text written to a chosen path, which
@@ -4567,9 +4582,12 @@ impl App {
         }
         if self.ledger.is_none() {
             if self.document.book_id.is_some() {
-                self.show_notice("A book cannot be saved as a text file");
+                self.show_notice(Failed, "A book cannot be saved as a text file");
             } else if self.path.is_some() {
-                self.show_notice("This file did not read cleanly, so Oryx will not write it back");
+                self.show_notice(
+                    Failed,
+                    "This file did not read cleanly, so Oryx will not write it back",
+                );
             }
             return false;
         }
@@ -4649,11 +4667,11 @@ impl App {
                 self.view.pending_row = None;
                 self.view.pending_offset = None;
                 self.view.scroll_y = scroll;
-                self.show_notice("Saved");
+                self.show_notice(Done, "Saved");
                 true
             }
             Err(err) => {
-                self.show_notice(&format!("Save as failed: {err}"));
+                self.show_notice(Failed, &format!("Save as failed: {err}"));
                 false
             }
         }
@@ -4686,7 +4704,7 @@ impl App {
     /// sidebar on its folder. False when the file could not be written.
     fn create_new_file(&mut self, target: PathBuf) -> bool {
         if let Err(err) = save::write_atomic(&target, b"") {
-            self.show_notice(&format!("Could not create the file: {err}"));
+            self.show_notice(Failed, &format!("Could not create the file: {err}"));
             return false;
         }
         self.open_file(&target, true);
@@ -4724,7 +4742,7 @@ impl App {
     /// was typed.
     fn open_piped(&mut self, bytes: &[u8], kind: Option<&str>) {
         let Some(root) = notes_root() else {
-            self.show_notice("No folder for the piped text");
+            self.show_notice(Failed, "No folder for the piped text");
             return;
         };
         let seat = match self.note_seat.take() {
@@ -4734,7 +4752,7 @@ impl App {
         let seat = match seat {
             Ok(seat) => seat,
             Err(err) => {
-                self.show_notice(&format!("Could not keep the piped text: {err}"));
+                self.show_notice(Failed, &format!("Could not keep the piped text: {err}"));
                 return;
             }
         };
@@ -4744,7 +4762,7 @@ impl App {
         let path = seat.file(&load::piped_name(kind, &head));
         self.note_seat = Some(seat);
         if let Err(err) = save::write_atomic(&path, bytes) {
-            self.show_notice(&format!("Could not keep the piped text: {err}"));
+            self.show_notice(Failed, &format!("Could not keep the piped text: {err}"));
             return;
         }
         self.note_from = std::env::current_dir().ok();
@@ -4775,7 +4793,7 @@ impl App {
     fn open_note(&mut self) {
         self.close_path_ask();
         let Some(root) = notes_root() else {
-            self.show_notice("No folder for a note");
+            self.show_notice(Failed, "No folder for a note");
             return;
         };
         let seat = match self.note_seat.take() {
@@ -4789,12 +4807,12 @@ impl App {
                 path
             }
             Err(err) => {
-                self.show_notice(&format!("Could not create the note: {err}"));
+                self.show_notice(Failed, &format!("Could not create the note: {err}"));
                 return;
             }
         };
         if let Err(err) = save::write_atomic(&path, b"") {
-            self.show_notice(&format!("Could not create the note: {err}"));
+            self.show_notice(Failed, &format!("Could not create the note: {err}"));
             return;
         }
         if !self.on_note() {
@@ -4868,7 +4886,7 @@ impl App {
             Err(err) => {
                 if !self.note_copy_failed {
                     self.note_copy_failed = true;
-                    self.show_notice(&format!("Could not keep a copy of the note: {err}"));
+                    self.show_notice(Failed, &format!("Could not keep a copy of the note: {err}"));
                 }
                 false
             }
@@ -4938,7 +4956,7 @@ impl App {
         // stays for the next launch to offer again.
         if self.copy_note() {
             leftover.discard();
-            self.show_notice("Note recovered");
+            self.show_notice(Done, "Note recovered");
         }
     }
 
@@ -4953,11 +4971,11 @@ impl App {
             .and_then(|g| g.window.outer_position().ok())
             .map(|p| beside_step((p.x, p.y)));
         let Some(exe) = own_executable() else {
-            self.show_notice("Cannot open a second window: no program path");
+            self.show_notice(Failed, "Cannot open a second window: no program path");
             return;
         };
         if let Err(err) = start_second(&exe, recover_args(&folder, at)) {
-            self.show_notice(&format!("Cannot open a second window: {err}"));
+            self.show_notice(Failed, &format!("Cannot open a second window: {err}"));
         }
     }
 
@@ -5060,11 +5078,11 @@ impl App {
             .and_then(|g| g.window.outer_position().ok())
             .map(|p| beside_step((p.x, p.y)));
         let Some(exe) = own_executable() else {
-            self.show_notice("Cannot open a second window: no program path");
+            self.show_notice(Failed, "Cannot open a second window: no program path");
             return;
         };
         if let Err(err) = start_second(&exe, beside_args(path, at)) {
-            self.show_notice(&format!("Cannot open a second window: {err}"));
+            self.show_notice(Failed, &format!("Cannot open a second window: {err}"));
         }
     }
 
@@ -5084,9 +5102,9 @@ impl App {
         if self.writable() {
             let folder = path.parent().is_some_and(Path::is_dir);
             self.refresh_title();
-            self.show_notice(deleted_notice(folder));
+            self.show_notice(Info, deleted_notice(folder));
         } else {
-            self.show_notice("The file was deleted on disk");
+            self.show_notice(Info, "The file was deleted on disk");
         }
     }
 
@@ -5449,7 +5467,7 @@ impl App {
         if !outdent && self.markdown_source() {
             let (start, end) = self.line_span();
             if let Some(refusal) = edit::manners::nest_refusal(&self.document.source, start, end) {
-                self.show_notice(refusal.message());
+                self.show_notice(Failed, refusal.message());
                 return;
             }
         }
@@ -5958,11 +5976,14 @@ impl App {
         // that puts only a JPEG there gives nothing here, and the reader
         // is told rather than left with a key that did nothing.
         let Some(picture) = self.clipboard.as_mut().and_then(|c| c.get_image().ok()) else {
-            self.show_notice("The clipboard holds no text and no picture Oryx can paste");
+            self.show_notice(
+                Failed,
+                "The clipboard holds no text and no picture Oryx can paste",
+            );
             return;
         };
         if !self.markdown_source() {
-            self.show_notice("A picture pastes into a markdown file");
+            self.show_notice(Failed, "A picture pastes into a markdown file");
             return;
         }
         let Some(file) = self.pictures_home() else {
@@ -5982,7 +6003,7 @@ impl App {
                 self.link_picture(&saved.relative, true);
                 // A paste writes a file the reader did not name, and a
                 // reduced one has lost pixels for good: both are said.
-                self.show_notice(&match saved.resized {
+                self.show_notice(Done, &match saved.resized {
                     Some((_, to)) => format!(
                         "Oryx made the picture smaller ({}x{}). Ctrl+Shift+V pastes it without resizing.",
                         to.0, to.1
@@ -5990,7 +6011,9 @@ impl App {
                     None => format!("Picture saved as {}", saved.relative.display()),
                 });
             }
-            Err(err) => self.show_notice(&format!("Oryx could not save the picture: {err}")),
+            Err(err) => {
+                self.show_notice(Failed, &format!("Oryx could not save the picture: {err}"))
+            }
         }
     }
 
@@ -6006,13 +6029,15 @@ impl App {
             Ok(saved) => {
                 self.link_picture(&saved.relative, false);
                 if let Some((_, to)) = saved.resized {
-                    self.show_notice(&format!(
+                    self.show_notice(Done, &format!(
                         "Oryx saved a smaller copy ({}x{}) in images. The source file was not changed.",
                         to.0, to.1
                     ));
                 }
             }
-            Err(err) => self.show_notice(&format!("Oryx could not copy the picture: {err}")),
+            Err(err) => {
+                self.show_notice(Failed, &format!("Oryx could not copy the picture: {err}"))
+            }
         }
     }
 
@@ -6022,6 +6047,7 @@ impl App {
     fn pictures_home(&mut self) -> Option<PathBuf> {
         if self.unnamed() {
             self.show_notice(
+                Failed,
                 "Save this file first with Ctrl+S, so Oryx knows where to keep its pictures.",
             );
             return None;
@@ -6391,20 +6417,23 @@ impl App {
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                self.show_notice(&format!("{name} exists. Press Enter again to replace it"));
+                self.show_notice(
+                    Info,
+                    &format!("{name} exists. Press Enter again to replace it"),
+                );
             }
             pathfield::Verdict::Go(path) => match ask {
                 Ask::Open => {
                     if path.is_dir() {
-                        self.show_notice("This path is a folder: add the file's name");
+                        self.show_notice(Failed, "This path is a folder: add the file's name");
                         return;
                     }
                     if !path.exists() {
-                        self.show_notice("Nothing is at this path");
+                        self.show_notice(Failed, "Nothing is at this path");
                         return;
                     }
                     if load::not_a_file(&path) {
-                        self.show_notice("This path is not a file");
+                        self.show_notice(Failed, "This path is not a file");
                         return;
                     }
                     self.close_path_ask();
@@ -6705,7 +6734,7 @@ impl App {
     fn replace_all(&mut self) {
         if let Some(edits) = self.replacement_edits(true) {
             if let Some(count) = self.apply_replacements(edits, false) {
-                self.show_notice(&format!("{count} replaced"));
+                self.show_notice(Done, &format!("{count} replaced"));
             }
         }
     }
@@ -8759,7 +8788,7 @@ impl App {
         if let Some(side) = self.sidebar.as_mut() {
             side.set_show_hidden(self.config.show_hidden);
         }
-        self.show_notice(hidden_notice(self.config.show_hidden));
+        self.show_notice(Info, hidden_notice(self.config.show_hidden));
         self.request_redraw();
     }
 
@@ -9221,7 +9250,7 @@ impl App {
                 }
                 Err(err) => {
                     self.overlay = Some(Box::new(ExportProgress::settled(format!(
-                        "cannot write {target}: {err}"
+                        "Cannot write {target}: {err}"
                     ))));
                 }
             }
@@ -9256,7 +9285,7 @@ impl App {
     /// the sidebar on its folder once any unsaved edits are settled.
     fn open_chosen(&mut self, path: PathBuf) {
         if load::not_a_file(&path) {
-            self.show_notice("This path is not a file");
+            self.show_notice(Failed, "This path is not a file");
             return;
         }
         if self.guard_unsaved(confirm::Pending::Open(path.clone(), true)) {
@@ -9712,7 +9741,7 @@ impl App {
         } else if let Some(path) = self.path.clone() {
             self.direction_marks.insert(path, next);
         }
-        self.show_notice(direction_notice(next));
+        self.show_notice(Info, direction_notice(next));
         self.keep_view();
         self.layout = None;
         self.band = None;
@@ -9769,7 +9798,7 @@ impl App {
                     config::save(&self.config);
                 }
             }
-            OverlayResult::Apply(Action::Notice(text)) => self.show_notice(&text),
+            OverlayResult::Apply(Action::Notice(text)) => self.show_notice(Failed, &text),
             OverlayResult::Apply(Action::EditTheme(path)) => {
                 if let Some(editor) = ThemeEditor::new(&path, theme::user_dir()) {
                     // Opened from the browser, the revert point is the
@@ -11362,7 +11391,7 @@ impl App {
         let noticed = self
             .notice
             .as_ref()
-            .is_some_and(|notice| notice.alpha(Instant::now()).is_some());
+            .is_some_and(|notice| notice.shown(Instant::now()));
         if bar_facts.is_some() || (!noticed && busy) {
             let fits = self
                 .notice_canvas
@@ -11411,10 +11440,10 @@ impl App {
                 *stale = painter.dirty();
             }
         }
-        if let Some(alpha) = self
+        if self
             .notice
             .as_ref()
-            .and_then(|notice| notice.alpha(Instant::now()))
+            .is_some_and(|notice| notice.shown(Instant::now()))
         {
             let fits = self
                 .notice_canvas
@@ -11431,8 +11460,8 @@ impl App {
                 notice::draw(
                     &mut painter,
                     &self.theme,
+                    n.kind(),
                     n.text(),
-                    alpha,
                     size.width as f32 / self.scale,
                     above_px as f32 / self.scale,
                 );
@@ -11641,18 +11670,11 @@ impl ApplicationHandler for App {
             wake.by(self.blink_flip);
         }
         if let Some(notice) = self.notice.as_ref() {
-            let now = Instant::now();
-            match notice.alpha(now) {
-                None => {
-                    self.notice = None;
-                    self.request_redraw();
-                }
-                Some(alpha) => {
-                    wake.by(notice.wake(now));
-                    if alpha < 1.0 {
-                        self.request_redraw();
-                    }
-                }
+            if notice.shown(Instant::now()) {
+                wake.by(notice.ends());
+            } else {
+                self.notice = None;
+                self.request_redraw();
             }
         }
         if let Some(at) = self.count_at {
@@ -11823,7 +11845,7 @@ impl ApplicationHandler for App {
         if let Some(folder) = self.recover_at_start.take() {
             match notes::adopt(&folder) {
                 Some(leftover) => self.recover_here(leftover),
-                None => self.show_notice("The note could not be recovered"),
+                None => self.show_notice(Failed, "The note could not be recovered"),
             }
         } else if !self.second {
             self.offer_leftovers();
@@ -12153,9 +12175,9 @@ impl ApplicationHandler for App {
                 // copied: nothing else on the page shows it. A notice
                 // of another kind that is up stays up.
                 if self.right_press_copies() && self.copy_selection(false) {
-                    let up = self.notice.as_ref().map(|notice| notice.text());
+                    let up = notice_up(self.notice.as_ref(), Instant::now());
                     if copied_is_told(up) {
-                        self.show_notice(COPIED);
+                        self.show_notice(Done, COPIED);
                     }
                 }
             }
@@ -13838,15 +13860,15 @@ mod tests {
         use oryx::layout::DirectionMode;
         assert_eq!(
             super::direction_notice(DirectionMode::Auto),
-            "reading direction: automatic"
+            "Reading direction: automatic"
         );
         assert_eq!(
             super::direction_notice(DirectionMode::Rtl),
-            "reading direction: right to left"
+            "Reading direction: right to left"
         );
         assert_eq!(
             super::direction_notice(DirectionMode::Ltr),
-            "reading direction: left to right"
+            "Reading direction: left to right"
         );
     }
 
@@ -14654,6 +14676,23 @@ mod tests {
             !right_click_copies(true, true, PanTarget::Document, true),
             "on a field's bar"
         );
+    }
+
+    /// A notice is up for its time. Past it, a right click that copies
+    /// shows "Copied", before the loop has taken the old notice away.
+    #[test]
+    fn a_notice_past_its_time_is_not_up() {
+        use super::{copied_is_told, notice_up};
+        use oryx::ui::notice::{Kind, Notice, HOLD};
+        let born = std::time::Instant::now();
+        let saved = Notice::new(Kind::Done, "Saved", born);
+        assert_eq!(notice_up(None, born), None);
+        assert_eq!(notice_up(Some(&saved), born), Some("Saved"));
+        let late = born + HOLD - std::time::Duration::from_millis(1);
+        assert_eq!(notice_up(Some(&saved), late), Some("Saved"));
+        assert!(!copied_is_told(notice_up(Some(&saved), late)));
+        assert_eq!(notice_up(Some(&saved), born + HOLD), None);
+        assert!(copied_is_told(notice_up(Some(&saved), born + HOLD)));
     }
 
     /// "Copied" is shown over nothing and over itself. A notice of

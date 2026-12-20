@@ -5,6 +5,7 @@
 use crate::paint::painter::Painter;
 use crate::style::fonts::BODY_FAMILY;
 use crate::style::theme::Theme;
+use crate::ui::parts;
 
 pub const SIZE: f32 = 13.0;
 const PAD: f32 = 10.0;
@@ -44,7 +45,9 @@ pub fn draw(
     let text_w = painter.measure(text, BODY_FAMILY, SIZE, 400);
     let (x, y, w) = place(text_w, cx, cy, width, height);
     painter.fill(x, y, w, HEIGHT, RADIUS, theme.ui.overlay_bg);
-    painter.stroke(x, y, w, HEIGHT, RADIUS, 1.0, theme.blocks.table_border);
+    // The outline of a dialog, half a pixel inside.
+    let edge = parts::faint(theme.ui.overlay_fg);
+    painter.stroke(x + 0.5, y + 0.5, w - 1.0, HEIGHT - 1.0, RADIUS, 1.0, edge);
     painter.text(
         x + PAD,
         y + 6.0,
