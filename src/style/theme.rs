@@ -568,7 +568,7 @@ pub fn save(path: &Path, theme: &Theme) -> std::io::Result<()> {
 const BUNDLED: &[&str] = &[
     "ayu-light",
     "ayu-mirage",
-    "be-vendible",
+    "be-vocal",
     "black-and-white",
     "catppuccin-latte",
     "catppuccin-mocha",
@@ -607,6 +607,22 @@ pub fn is_bundled(name: &str) -> bool {
     BUNDLED.contains(&name)
 }
 
+/// The shipped themes a release renamed: the name before, then the
+/// name now.
+const RENAMED: &[(&str, &str)] = &[("be-vendible", "be-vocal")];
+
+/// The name now of a theme a release renamed, when `name` is its name
+/// before and no folder of `dirs` has a file of that name. A file
+/// under the old name is still read under it: the copy an older
+/// per-user install left, or a theme of the user's own.
+pub fn renamed(dirs: &[PathBuf], name: &str) -> Option<&'static str> {
+    let (_, now) = RENAMED.iter().find(|(before, _)| *before == name)?;
+    let kept = dirs
+        .iter()
+        .any(|dir| dir.join(format!("{name}.toml")).is_file());
+    (!kept).then_some(*now)
+}
+
 pub fn load_file(path: &Path) -> Option<Theme> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
@@ -641,7 +657,10 @@ pub fn missing_keys(path: &Path) -> Option<Vec<String>> {
 }
 
 /// Loads a theme by name from the first directory that has its file.
+/// A theme a release renamed is found under its name before too
+/// (`renamed`).
 pub fn find(dirs: &[PathBuf], name: &str) -> Option<Theme> {
+    let name = renamed(dirs, name).unwrap_or(name);
     dirs.iter()
         .map(|dir| dir.join(format!("{name}.toml")))
         .find(|path| path.is_file())
@@ -966,9 +985,71 @@ selection_bg = "#33445566"
         );
     }
 
+    /// A theme folder of a test, with a file per name: its background
+    /// says which file was read.
+    fn theme_folder(test: &str, files: &[(&str, &str)]) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("oryx-renamed-{}-{test}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, background) in files {
+            let text = format!("[surface]\nbackground = \"{background}\"\n");
+            std::fs::write(dir.join(format!("{name}.toml")), text).unwrap();
+        }
+        dir
+    }
+
+    /// A settings file, or `--theme`, that names a theme by the name it
+    /// had before a release renamed it gets the theme under its new
+    /// name.
+    #[test]
+    fn a_renamed_theme_is_found_under_its_old_name() {
+        let dirs = [theme_folder("gone", &[("be-vocal", "#abcdef")])];
+        let now = renamed(&dirs, "be-vendible");
+        let found = find(&dirs, "be-vendible").map(|theme| theme.surface.background);
+        std::fs::remove_dir_all(&dirs[0]).unwrap();
+        assert_eq!(now, Some("be-vocal"));
+        assert_eq!(found, Some(hex("#abcdef")));
+    }
+
+    /// The file an older per-user install left, or a theme the user
+    /// saved under the old name, is read under that name.
+    #[test]
+    fn a_file_under_the_old_name_of_a_renamed_theme_is_still_read() {
+        let user = theme_folder("kept-user", &[("be-vendible", "#111111")]);
+        let system = theme_folder("kept-system", &[("be-vocal", "#abcdef")]);
+        let dirs = [system, user];
+        let now = renamed(&dirs, "be-vendible");
+        let found = find(&dirs, "be-vendible").map(|theme| theme.surface.background);
+        for dir in &dirs {
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+        assert_eq!(now, None);
+        assert_eq!(found, Some(hex("#111111")));
+    }
+
+    #[test]
+    fn a_name_no_release_renamed_stands() {
+        let dirs = [theme_folder("stands", &[("be-vocal", "#abcdef")])];
+        let (shipped, gone) = (renamed(&dirs, "be-vocal"), renamed(&dirs, "gone"));
+        let found = find(&dirs, "gone");
+        std::fs::remove_dir_all(&dirs[0]).unwrap();
+        assert_eq!((shipped, gone), (None, None));
+        assert_eq!(found, None);
+    }
+
+    /// The table of the renamed themes leads from a name that no
+    /// longer ships to one that does.
+    #[test]
+    fn a_renamed_theme_ships_under_its_new_name_alone() {
+        for (before, now) in RENAMED {
+            assert!(!is_bundled(before), "{before} still ships");
+            assert!(is_bundled(now), "{now} does not ship");
+        }
+    }
+
     #[test]
     fn bundled_names_are_known() {
-        assert!(is_bundled("be-vendible"));
+        assert!(is_bundled("be-vocal"));
         assert!(is_bundled("dracula"));
         assert!(is_bundled("oryx-light"));
         assert!(!is_bundled("my-own-theme"));

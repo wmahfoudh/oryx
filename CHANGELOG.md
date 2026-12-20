@@ -61,6 +61,7 @@
 - The icon that deletes a custom theme is now a bin. The first click turns it red and the second click deletes the theme, as before. When the mouse leaves the theme, the bin is no longer red. Before, the icon stayed red until you selected another theme.
 - The theme editor has a new look. It opens at the right side of the window and is narrower, so more of the page stays in view. The color picker is above the list of colors, the colors are in groups, each under its name, and the keys are shown in small frames at the bottom. Before, it opened in the middle of the window, with the picker beside the list.
 - In the theme editor, a small square now shows the color before your change beside the color now. A click on its left half puts the color back as it was.
+- The theme `be-vendible` is now named `be-vocal`, with the same colors. If it is the theme you use, it stays so.
 
 #### Display
 

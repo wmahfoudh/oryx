@@ -14,6 +14,7 @@ use crate::export::ExportSettings;
 use crate::layout::FrontMatterLook;
 use crate::platform::{folders, save};
 use crate::style::fonts::{BODY_FAMILY, CODE_FAMILY};
+use crate::style::theme;
 use crate::ui::settings::{
     whole_percent, SIZE_MAX, SIZE_MIN, SPACING_MAX, SPACING_MIN, SPACING_STANDARD, UI_SCALE_MAX,
     UI_SCALE_MIN, WIDTH_MIN, WIDTH_MOST,
@@ -428,6 +429,22 @@ fn held(value: f32, fallback: f32, min: f32, max: f32) -> f32 {
 }
 
 impl Config {
+    /// Puts the name now of a theme a release renamed in the two
+    /// settings that name a theme, the window's and the PDF's, and
+    /// answers whether one changed. `dirs` are the theme folders: a
+    /// name that still has its file there stands (`theme::renamed`).
+    pub fn follow_theme_renames(&mut self, dirs: &[PathBuf]) -> bool {
+        let pdf = self.export.as_mut().map(|export| &mut export.theme);
+        let mut changed = false;
+        for name in std::iter::once(&mut self.theme).chain(pdf) {
+            if let Some(now) = theme::renamed(dirs, name) {
+                *name = now.to_string();
+                changed = true;
+            }
+        }
+        changed
+    }
+
     /// What an export renders with: the saved table, or the values
     /// seeded from the appearance settings while no row of the PDF tab
     /// was ever changed. No reading preference is written over a saved
@@ -1351,6 +1368,49 @@ mod tests {
         let loaded = load_from(&path);
         std::fs::remove_file(&path).unwrap();
         assert!(!loaded.status_bar);
+    }
+
+    /// A settings file that names a theme by the name it had before a
+    /// release renamed it takes the new name, for the window and for
+    /// the PDF. A file under the old name keeps both as they are.
+    #[test]
+    fn the_settings_follow_a_renamed_theme_unless_its_old_file_is_there() {
+        let dir = std::env::temp_dir().join(format!("oryx-cfg-renamed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let light = "[surface]\nbackground = \"#ffffff\"\n";
+        std::fs::write(dir.join("be-vocal.toml"), light).unwrap();
+        let dirs = [dir.clone()];
+        let named = |theme: &str, pdf: &str| Config {
+            theme: theme.to_string(),
+            export: Some(ExportSettings {
+                theme: pdf.to_string(),
+                ..ExportSettings::seeded_from(&Config::default())
+            }),
+            ..Config::default()
+        };
+        let mut config = named("be-vendible", "be-vendible");
+        assert!(config.follow_theme_renames(&dirs));
+        assert_eq!(config, named("be-vocal", "be-vocal"));
+        assert!(
+            !config.follow_theme_renames(&dirs),
+            "nothing left to follow"
+        );
+        let mut config = named("dracula", "be-vendible");
+        assert!(config.follow_theme_renames(&dirs));
+        assert_eq!(config, named("dracula", "be-vocal"));
+        let mut config = Config {
+            theme: "be-vendible".to_string(),
+            ..Config::default()
+        };
+        assert!(config.follow_theme_renames(&dirs), "no export table");
+        assert_eq!(config.theme, "be-vocal");
+        assert_eq!(config.export, None);
+        std::fs::write(dir.join("be-vendible.toml"), light).unwrap();
+        let mut config = named("be-vendible", "be-vendible");
+        assert!(!config.follow_theme_renames(&dirs));
+        assert_eq!(config, named("be-vendible", "be-vendible"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// The bar took the key of the corner word count: a file written

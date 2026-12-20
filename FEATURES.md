@@ -304,7 +304,7 @@ The theme editor changes any of the 51 colors with a color picker, and the docum
 
 <p align="center"><img src="images/features-theme-editor.png" alt="The theme editor in Oryx" width="800"></p>
 
-The 12 original themes are `oryx-light` and its dark version `oryx-dark`, `oryx-hero`, `oryx-sand`, `oryx-night`, `inkstone`, `ember`, `meadow`, `slate`, `be-vendible`, `black-and-white`, made for printing, and `on-the-field`. The others adapt the palettes of well-known editor themes, credited in the [README](README.md#credits).
+The 12 original themes are `oryx-light` and its dark version `oryx-dark`, `oryx-hero`, `oryx-sand`, `oryx-night`, `inkstone`, `ember`, `meadow`, `slate`, `be-vocal`, `black-and-white`, made for printing, and `on-the-field`. The others adapt the palettes of well-known editor themes, credited in the [README](README.md#credits).
 
 > [!TIP]
 > To make a theme from a picture or a website you like, give an existing theme file to an AI model like Claude or Gemini, describe or link what you like, and ask it for an Oryx theme.

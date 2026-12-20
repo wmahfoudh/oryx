@@ -294,6 +294,9 @@ pub fn run(
             changed = true;
         }
     }
+    if config.follow_theme_renames(&theme_dirs()) {
+        changed = true;
+    }
     if changed {
         config::save(&config);
     }
