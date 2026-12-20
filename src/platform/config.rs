@@ -1,10 +1,12 @@
 //! Persistent user configuration: `config.toml` in the user's config
-//! directory, and the book positions beside it. Any read problem yields
-//! defaults, never an error, and a value outside its range is held to
-//! it. Both files are written through a temporary file renamed over the
-//! old one, so a crash mid-write never leaves a half file. Both files
-//! are shared by every window: a save puts in what this window changed,
-//! a setting or its book's place, and keeps the rest as the file has it.
+//! directory, and the book positions beside it. A settings file that
+//! does not exist yields the settings of a new install, any other read
+//! problem yields defaults, never an error, and a value outside its
+//! range is held to it. Both files are written through a temporary
+//! file renamed over the old one, so a crash mid-write never leaves a
+//! half file. Both files are shared by every window: a save puts in
+//! what this window changed, a setting or its book's place, and keeps
+//! the rest as the file has it.
 
 use std::path::{Path, PathBuf};
 
@@ -59,10 +61,11 @@ pub struct Config {
     /// shows its line numbers in the left margin; off by default, an
     /// on/off row in the settings dialog.
     pub line_numbers: bool,
-    /// Whether the status bar shows at the bottom of the window; off by
-    /// default, an on/off row in the settings dialog. Its key in the file is the
-    /// one of the corner word count, which the bar replaced: a file
-    /// with the count on shows the bar.
+    /// Whether the status bar shows at the bottom of the window, an
+    /// on/off row in the settings dialog. On at a new install
+    /// (`Config::new_install`), and off for a file that has no such
+    /// key. Its key in the file is the one of the corner word count,
+    /// which the bar replaced: a file with the count on shows the bar.
     #[serde(rename = "word_count")]
     pub status_bar: bool,
     /// Whether the open file is saved when the window loses focus; off
@@ -391,7 +394,7 @@ static SEEN: std::sync::Mutex<Option<toml::Table>> = std::sync::Mutex::new(None)
 pub fn load() -> Config {
     let (config, seen) = match path() {
         Some(p) => load_with_baseline(&p),
-        None => (Config::default(), toml::Table::new()),
+        None => (Config::new_install(), toml::Table::new()),
     };
     *SEEN.lock().unwrap_or_else(|e| e.into_inner()) = Some(seen);
     config.in_full(folders::base())
@@ -410,10 +413,13 @@ fn table_of(config: &Config) -> toml::Table {
 }
 
 pub fn load_from(path: &Path) -> Config {
-    let mut config: Config = std::fs::read_to_string(path)
-        .ok()
-        .and_then(|text| toml::from_str(&text).ok())
-        .unwrap_or_default();
+    let mut config: Config = match std::fs::read_to_string(path) {
+        Ok(text) => toml::from_str(&text).unwrap_or_default(),
+        // No file is a new install. A file that is there and does not
+        // read is not one.
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Config::new_install(),
+        Err(_) => Config::default(),
+    };
     config.hold_ranges();
     config
 }
@@ -429,6 +435,17 @@ fn held(value: f32, fallback: f32, min: f32, max: f32) -> f32 {
 }
 
 impl Config {
+    /// The settings of a new install, where no settings file exists
+    /// yet: the defaults, with the status bar on. `Config::default()`
+    /// is what a file reads as for the keys it does not have, so a
+    /// file written before the bar keeps it off.
+    pub fn new_install() -> Config {
+        Config {
+            status_bar: true,
+            ..Config::default()
+        }
+    }
+
     /// Puts the name now of a theme a release renamed in the two
     /// settings that name a theme, the window's and the PDF's, and
     /// answers whether one changed. `dirs` are the theme folders: a
@@ -1208,9 +1225,9 @@ mod tests {
     }
 
     #[test]
-    fn missing_file_gives_defaults() {
+    fn missing_file_gives_the_settings_of_a_new_install() {
         let loaded = load_from(Path::new("/nonexistent/oryx-config.toml"));
-        assert_eq!(loaded, Config::default());
+        assert_eq!(loaded, Config::new_install());
         assert_eq!(loaded.theme, "dracula");
     }
 
@@ -1360,14 +1377,55 @@ mod tests {
         assert_eq!(on_disk.theme, "nord");
     }
 
+    /// A new install has no settings file, and shows the status bar.
+    /// A file that exists keeps the bar as it has it: off with no key,
+    /// the file of an Oryx older than the bar, and off when it is
+    /// empty or does not parse.
     #[test]
-    fn the_status_bar_starts_off_and_an_older_config_keeps_it_so() {
-        assert!(!Config::default().status_bar);
+    fn the_status_bar_is_on_at_a_new_install_and_an_older_config_keeps_it_off() {
+        assert!(Config::new_install().status_bar);
+        assert_eq!(
+            Config {
+                status_bar: false,
+                ..Config::new_install()
+            },
+            Config::default(),
+            "a new install differs by the bar alone"
+        );
         let path = temp_path("no-word-count-key.toml");
-        std::fs::write(&path, "theme = \"nord\"\n").unwrap();
-        let loaded = load_from(&path);
+        let _ = std::fs::remove_file(&path);
+        assert!(load_from(&path).status_bar, "no file");
+        for text in [
+            "theme = \"nord\"\n",
+            "",
+            "word_count = false\n",
+            "theme = [broken",
+        ] {
+            std::fs::write(&path, text).unwrap();
+            assert!(!load_from(&path).status_bar, "{text:?}");
+        }
         std::fs::remove_file(&path).unwrap();
-        assert!(!loaded.status_bar);
+    }
+
+    /// The first save of a new install writes the bar's key, so the
+    /// next launch reads a file that has it.
+    #[test]
+    fn a_new_install_saves_the_status_bar_on_and_keeps_it_off_once_turned_off() {
+        let path = temp_path("new-install.toml");
+        let _ = std::fs::remove_file(&path);
+        let (mut config, seen) = load_with_baseline(&path);
+        config.tip = 1;
+        let seen = save_changes(&path, &config, &seen);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("word_count = true"), "{text}");
+        let (mut config, _) = load_with_baseline(&path);
+        assert!(config.status_bar, "the second launch");
+        config.status_bar = false;
+        let _ = save_changes(&path, &config, &seen);
+        let on_disk = load_from(&path);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_file(path.with_extension("lock")).ok();
+        assert!(!on_disk.status_bar);
     }
 
     /// A settings file that names a theme by the name it had before a

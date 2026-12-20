@@ -30,7 +30,7 @@
 
 #### Status bar
 
-- You can now turn on a status bar in the settings (`Ctrl+,`). It is a row at the bottom of the window with the path of the file, the line and the column of the caret, the zoom, and the words, characters, lines and reading time. Icons show what has the keys, the mode, unsaved changes and the direction you set. Before, the settings had a word count alone, in the bottom right corner.
+- You can now turn on a status bar in the settings (`Ctrl+,`). It is a row at the bottom of the window with the path of the file, the line and the column of the caret, the zoom, and the words, characters, lines and reading time. Icons show what has the keys, the mode, unsaved changes and the direction you set. A new install starts with it on. Before, the settings had a word count alone, in the bottom right corner.
 - The `F1` page lists the icons of the status bar, what each one means, and the key that changes it.
 - The sign that Oryx is busy is now a small diamond, at the right end of the status bar or in the bottom right corner. Before, it was a dot, which the status bar now uses for unsaved changes.
 - The status bar shows the size of the file after its path, such as `12 KB` or `8.2 MB`. It is the size on the disk: it changes when you save, not while you type. In a narrow window the size stays and the path is hidden.

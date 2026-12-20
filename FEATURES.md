@@ -131,7 +131,7 @@ When another program changes the open file, Oryx reloads it the next time you co
 
 ### Line numbers and status bar
 
-Both are off by default and turned on in the settings (`Ctrl+,`).
+You turn them on and off in the settings (`Ctrl+,`). Line numbers are off by default, and the status bar is on.
 
 Line numbers show in the margin of code and text files, and of a markdown file while you edit it. In the editor, the number of the current line is shown in a small box. The formatted page and the PDF stay without line numbers.
 
