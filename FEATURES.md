@@ -89,7 +89,7 @@ Oryx reads the content of the archive, not its name, so a `.cbr` file that is re
 
 `Ctrl+F` finds text in the document. A search in lowercase ignores case, so `oryx` finds Oryx, ORYX and oryx, while a search with a capital letter, like `Oryx`, finds that exact spelling. A match can cross formatting, so `fast viewer` is found even when it was written `**fast** *viewer*`, and it can cross a wrapped line. The whole document can be searched while a big file is still loading.
 
-`Alt+R`, or the `.*` button, switches to regular expressions, in the Rust `fancy-regex` flavor, with capture groups, backreferences and lookarounds. `^` and `$` match at the start and end of a line, and on the formatted page each block counts as one line. `\n` matches a line break. While a pattern is incomplete, the border of the search bar changes color instead of showing a count.
+`Alt+R`, or the `.*` button, switches to regular expressions, in the Rust `fancy-regex` flavor, with capture groups, backreferences and lookarounds. `^` and `$` match at the start and end of a line, and on the formatted page each block counts as one line. `\n` matches a line break. While a pattern is incomplete, the outline of the search field changes color instead of showing a count.
 
 The search field works like a text box: `Ctrl+Left` and `Ctrl+Right` move by word, `Shift` selects, and `Ctrl+Backspace` and `Ctrl+Delete` delete a word. A double click selects a word, and a triple click selects the whole field. A click in the document closes the search bar.
 

@@ -24,6 +24,9 @@
 
 - Regular expressions with a word boundary are now several times faster in a big file. On an 8 MB Markdown page, `\bthe\b` takes 55 ms and `\w+ing\b` 144 ms. Before, they took 230 ms and 962 ms.
 - A lookbehind can now have any length, as in `(?<=a+)b`. Before, it was an invalid pattern.
+- The search bar has a new look. Each field is in a box, with an icon that stays while you type, and the field you type in has a colored outline. `.*` is tinted when regular expressions are on, and `Ctrl+Enter` is shown in a small frame. Before, the two fields were two lines of one rounded bar.
+- When a pattern is not valid, the search field alone is outlined in red. Before, the whole bar was.
+- The go to line field (`Ctrl+G`) has the same look.
 
 #### Status bar
 
@@ -65,6 +68,9 @@
 - The page now has a small margin at the top and at the bottom of the window. Before, the first or the last line of text could look cut by the edge of the window or by the status bar. A comic has no margin.
 - The front matter at the top of a markdown file is now shown as a table: a row per key, with the key at the left and its value at the right. A list is on one line, a nested key is under its key, and a value that is a web address is a link. Before, it was a panel of faint lines.
 - You can now select the text of the front matter to the character, and the search highlights a match on its own letters. Before, a selection or a match took the whole line.
+- A notice now has a dot before its text: green when Oryx did what you asked, red when it could not, blue for information. It shows for two seconds, then goes. Before, the notices looked the same, and each faded out.
+- The question about unsaved changes has a new look. It is in the middle of the window, `Discard changes` is in red, and the keys are shown in small frames at the bottom. Before, it was higher in the window.
+- The progress of a PDF export has the look of the dialogs, with `Esc` in a small frame.
 
 #### Sidebar
 
@@ -133,6 +139,7 @@
 - Oryx no longer crashes when a dialog is open in a very small window, under 80 px wide or under 36 px high. Before, it crashed as the dialog opened.
 - In the question about unsaved changes, a button is no longer highlighted once the mouse leaves the window. Before, it stayed highlighted until the mouse came back.
 - In the theme editor, the dot after the theme's name now goes when the colors are back as they were. Before, it stayed until you saved.
+- In the question about unsaved changes, a long file name is now cut with an ellipsis. Before, it ran past the edge of the dialog.
 
 #### Sidebar
 
