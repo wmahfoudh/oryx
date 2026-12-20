@@ -56,6 +56,8 @@
 - A dot now marks the theme you use, wherever you are in the list. Before, nothing marked it once you moved to another theme.
 - The icons that edit, duplicate and delete a theme now show on the selected theme and on the theme under the mouse. Before, they were on each row.
 - The icon that deletes a custom theme is now a bin. The first click turns it red and the second click deletes the theme, as before. When the mouse leaves the theme, the bin is no longer red. Before, the icon stayed red until you selected another theme.
+- The theme editor has a new look. It opens at the right side of the window and is narrower, so more of the page stays in view. The color picker is above the list of colors, the colors are in groups, each under its name, and the keys are shown in small frames at the bottom. Before, it opened in the middle of the window, with the picker beside the list.
+- In the theme editor, a small square now shows the color before your change beside the color now. A click on its left half puts the color back as it was.
 
 #### Display
 
@@ -130,6 +132,7 @@
 
 - Oryx no longer crashes when a dialog is open in a very small window, under 80 px wide or under 36 px high. Before, it crashed as the dialog opened.
 - In the question about unsaved changes, a button is no longer highlighted once the mouse leaves the window. Before, it stayed highlighted until the mouse came back.
+- In the theme editor, the dot after the theme's name now goes when the colors are back as they were. Before, it stayed until you saved.
 
 #### Sidebar
 
