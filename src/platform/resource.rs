@@ -1,5 +1,6 @@
 // Windows resource script content: the exe icon plus the version block
-// whose FileDescription names the app in Explorer's Open with menu.
+// whose FileDescription names the app in Task Manager, and in
+// Explorer's Open with menu where no FriendlyAppName is registered.
 // Shared with `build.rs` through `include!`, so it must stay free of
 // crate imports and of inner doc comments.
 
@@ -9,10 +10,11 @@
 #[allow(dead_code)]
 pub const FRIENDLY_APP_NAME: &str = "Oryx";
 
-/// The one-line description carried in the executable's version block,
-/// shown in the file's Properties and in Task Manager.
-pub const FILE_DESCRIPTION: &str =
-    "Fast editor for markdown and code, reader for ebooks and comics";
+/// The FileDescription of the executable's version block. Windows shows
+/// it as the name of the running app in Task Manager, and as "File
+/// description" in the file's Properties, so it is a name and not a
+/// sentence.
+pub const FILE_DESCRIPTION: &str = "Oryx Editor";
 
 /// The resource script compiled by windres and linked into the Windows
 /// executable. `version_digits` is the comma form (`0,6,0,0`), `version`
@@ -55,9 +57,7 @@ mod tests {
         assert!(rc.contains("1 VERSIONINFO"));
         assert!(rc.contains("FILEVERSION 0,6,0,0"));
         assert!(rc.contains("PRODUCTVERSION 0,6,0,0"));
-        assert!(rc.contains(&format!(
-            "VALUE \"FileDescription\", \"{FILE_DESCRIPTION}\""
-        )));
+        assert!(rc.contains("VALUE \"FileDescription\", \"Oryx Editor\""));
         assert!(rc.contains("VALUE \"ProductName\", \"Oryx\""));
         assert!(rc.contains("VALUE \"FileVersion\", \"0.6.0\""));
         assert!(rc.contains("VALUE \"OriginalFilename\", \"oryx.exe\""));
