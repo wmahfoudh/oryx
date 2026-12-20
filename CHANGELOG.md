@@ -38,6 +38,8 @@
 - The settings dialog has a new look. The rows are closer together, the values are aligned at the right, and a setting that is on or off has a switch. The keys are shown in small frames at the bottom.
 - The row under the mouse is now highlighted in the settings dialog. Before, nothing showed which row the mouse was on.
 - The `Theme` setting of the PDF now shows the colors of the theme before its name.
+- The lists of the settings (the theme of the PDF, the fonts) have the new look too. A dot marks the name in use, the row under the mouse is highlighted, and the list opens with the name in use in the middle. Before, it opened with that name at the top.
+- The lists of the settings now have a scrollbar, the thin one of the sidebar, and you can drag it. Before, they had none.
 - The export settings are now the PDF tab of the settings dialog: theme, fonts, sizes, page size, orientation and page numbers. `Ctrl+P` exports with them. Before, they were in a separate dialog, opened with `Ctrl+Shift+P`. That key now exports, as `Ctrl+P` does.
 - The PDF now has its own `Justify` setting in the PDF tab, for markdown files and books. It is on by default. Before, the PDF followed `Ctrl+J`, and a markdown file was not justified in the PDF unless you had justified it on the screen.
 - A line under the rows now says what the selected row applies to. For `Body size` it says "Markdown pages, books and text files". Before, nothing said that the body size does not apply to a code file.
@@ -47,6 +49,13 @@
 - The PDF export has a separate setting, `Line spacing`, in the PDF tab, with the same values. It does not follow the two settings of the Text tab. Before, the space between the lines of a PDF was fixed.
 - You can now copy with a right click. Turn on `Copy on right click` in the General tab: a right click anywhere on the page then copies the selection, as `Ctrl+C` does, and a notice says `Copied`. It is off by default. Before, the right button did nothing.
 - You can choose how the front matter of a markdown file is shown, with `Front matter` in the Text tab: `Table`, `Text` or `Hidden`. The PDF export has a separate `Front matter` setting, in the PDF tab.
+
+#### Themes
+
+- The list of themes (`Ctrl+T`) has a new look. Each theme shows its colors in a small chip, the light themes and the dark themes are in two groups, each under its name, and the keys are shown in small frames at the bottom. Before, each theme had two colored squares.
+- A dot now marks the theme you use, wherever you are in the list. Before, nothing marked it once you moved to another theme.
+- The icons that edit, duplicate and delete a theme now show on the selected theme and on the theme under the mouse. Before, they were on each row.
+- The icon that deletes a custom theme is now a bin. The first click turns it red and the second click deletes the theme, as before. When the mouse leaves the theme, the bin is no longer red. Before, the icon stayed red until you selected another theme.
 
 #### Display
 
