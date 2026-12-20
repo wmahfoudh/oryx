@@ -31,9 +31,6 @@ const PAD: f32 = 10.0;
 const GAP: f32 = 12.0;
 /// The least room a path is shown in.
 const PATH_MIN: f32 = 60.0;
-/// How strong the hairline at the bar's top is, as a share of the
-/// text's color.
-const LINE: f32 = 0.4;
 
 /// What has the keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,13 +95,14 @@ struct Shown {
     count_scope: Option<Scope>,
     busy: bool,
     row: (f32, f32, f32),
-    /// The page's color, the quiet text's and the lit icon's.
-    colors: [Rgba; 3],
+    /// The page's color, the quiet text's, the lit icon's and the top
+    /// line's.
+    colors: [Rgba; 4],
     scale: f32,
 }
 
 impl Shown {
-    fn of(facts: &Facts, row: (f32, f32, f32), colors: [Rgba; 3], scale: f32) -> Shown {
+    fn of(facts: &Facts, row: (f32, f32, f32), colors: [Rgba; 4], scale: f32) -> Shown {
         Shown {
             active: facts.active,
             editing: facts.editing,
@@ -126,7 +124,7 @@ impl Shown {
     }
 
     /// Whether a bar of these facts is this one, with no text copied.
-    fn is(&self, facts: &Facts, row: (f32, f32, f32), colors: [Rgba; 3], scale: f32) -> bool {
+    fn is(&self, facts: &Facts, row: (f32, f32, f32), colors: [Rgba; 4], scale: f32) -> bool {
         self.active == facts.active
             && self.editing == facts.editing
             && self.modified == facts.modified
@@ -539,7 +537,10 @@ pub fn draw(
     // The copy of the last bar is the whole of what a painter drew, so
     // it serves a painter that has drawn nothing yet.
     let alone = painter.dirty().is_none();
-    let (row, colors) = ((left, top, width), [paper, quiet, lit]);
+    // The line at the bar's top is a line of the dialogs, over the
+    // page: the page's text color at their share.
+    let line = parts::faint(theme.surface.foreground);
+    let (row, colors) = ((left, top, width), [paper, quiet, lit, line]);
     if alone {
         if let Some((shown, drawn)) = &kept.last {
             if shown.is(facts, row, colors, scale) && painter.put(drawn) {
@@ -548,10 +549,6 @@ pub fn draw(
         }
     }
     painter.fill(left, top, width, HEIGHT, 0.0, paper);
-    let line = Rgba {
-        a: (quiet.a as f32 * LINE) as u8,
-        ..quiet
-    };
     painter.fill(left, top, width, 1.0, 0.0, line);
 
     let zoom = facts.zoom.map(|percent| format!("{percent}%"));
@@ -1932,5 +1929,61 @@ mod tests {
             let frames: Vec<Frame> = runs.into_iter().flatten().collect();
             kept_equals_whole(&mut fonts.borrow_mut(), &frames);
         });
+    }
+
+    /// The line at the bar's top is a line of the dialogs over the
+    /// page: the page's text color at their share, across the bar.
+    #[test]
+    fn the_top_line_is_the_pages_text_color_at_the_share_of_the_dialogs() {
+        let theme = Theme::default_dark();
+        let paper = theme.surface.background;
+        let facts = Facts {
+            active: Active::Alone,
+            editing: false,
+            modified: false,
+            path: "",
+            size: None,
+            focus: false,
+            typewriter: false,
+            direction: None,
+            zoom: None,
+            caret: None,
+            count: None,
+            count_scope: None,
+            busy: false,
+        };
+        let mut fonts = crate::style::fonts::FontStore::new();
+        let mut pixmap = tiny_skia::Pixmap::new(300, 60).unwrap();
+        let mut painter = Painter::new(&mut pixmap, &mut fonts, None, 1.0);
+        painter.fill(0.0, 0.0, 300.0, 60.0, 0.0, paper);
+        // The same mix, painted beside the bar as the reference.
+        painter.fill(
+            0.0,
+            5.0,
+            300.0,
+            1.0,
+            0.0,
+            parts::faint(theme.surface.foreground),
+        );
+        let mut kept = Kept::default();
+        draw(
+            &mut painter,
+            &theme,
+            &mut kept,
+            &facts,
+            (0.0, 30.0, 300.0),
+            paper,
+            1.0,
+        );
+        drop(painter);
+        let at = |x: u32, y: u32| {
+            let p = pixmap.pixel(x, y).unwrap();
+            (p.red(), p.green(), p.blue())
+        };
+        assert_ne!(at(150, 30), (paper.r, paper.g, paper.b), "the line shows");
+        for x in [0, 150, 299] {
+            assert_eq!(at(x, 30), at(x, 5), "the line at {x}");
+        }
+        assert_eq!(at(150, 29), (paper.r, paper.g, paper.b), "one pixel row");
     }
 }
