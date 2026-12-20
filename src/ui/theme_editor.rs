@@ -114,14 +114,6 @@ struct Geometry {
     hex: (f32, f32, f32, f32),
 }
 
-impl Geometry {
-    /// Where a click opens the hex field: the swatch and the box.
-    fn hex_zone(&self) -> (f32, f32, f32, f32) {
-        let (left, top, _, h) = self.swatch;
-        (left, top, self.hex.0 + self.hex.2 - left, h)
-    }
-}
-
 /// A slider with the reach of its thumb, where a press takes it.
 fn with_thumb((x, y, w, h): (f32, f32, f32, f32)) -> (f32, f32, f32, f32) {
     (
@@ -152,7 +144,6 @@ pub struct ThemeEditor {
     hex_offsets: Vec<f32>,
     drag: Option<Part>,
     panel: PanelDrag,
-    dirty: bool,
     /// Created on first copy or paste, kept alive for X11.
     clipboard: Option<arboard::Clipboard>,
     geometry: Geometry,
@@ -182,7 +173,6 @@ impl ThemeEditor {
             hex_offsets: Vec::new(),
             drag: None,
             panel: PanelDrag::default(),
-            dirty: false,
             clipboard: None,
             geometry: Geometry::default(),
         })
@@ -202,6 +192,26 @@ impl ThemeEditor {
         theme::role(&self.saved, self.selected)
     }
 
+    /// Whether a color differs from the file's: the mark after the
+    /// name shows then.
+    fn changed(&self) -> bool {
+        self.theme != self.saved
+    }
+
+    /// A click on the picker's swatch at `x`: its left half, the color
+    /// before, puts that color back with its opacity. Its right half,
+    /// the color now, does nothing.
+    fn put_back(&mut self, x: f32) -> OverlayResult {
+        let (left, _, w, _) = self.geometry.swatch;
+        let before = self.before();
+        if x >= left + (w / 2.0).floor() || before == self.color() {
+            return OverlayResult::Open;
+        }
+        self.set_color(before);
+        self.sync_picker();
+        OverlayResult::Apply(Action::PreviewTheme(Box::new(self.theme.clone())))
+    }
+
     /// Adopts the selected role's color into the picker state.
     fn sync_picker(&mut self) {
         let c = self.color();
@@ -210,7 +220,6 @@ impl ThemeEditor {
 
     fn set_color(&mut self, c: Rgba) {
         *theme::role_mut(&mut self.theme, self.selected) = c;
-        self.dirty = true;
     }
 
     /// Applies the picker state to the selected role, keeping its alpha.
@@ -253,7 +262,6 @@ impl ThemeEditor {
                 self.target.display()
             )));
         }
-        self.dirty = false;
         self.saved = self.theme.clone();
         OverlayResult::Apply(Action::SetTheme(self.target.clone()))
     }
@@ -423,7 +431,7 @@ impl ThemeEditor {
     /// The header's title as it fits in `room`: the theme's name, cut
     /// when it is too long, then the mark of a changed color.
     fn title(&self, painter: &mut Painter, room: f32) -> String {
-        let mark = if self.dirty { " \u{2022}" } else { "" };
+        let mark = if self.changed() { " \u{2022}" } else { "" };
         let mark_w = parts::title_width(painter, mark);
         let name = parts::fitted_title(painter, &self.name, room - mark_w);
         format!("{name}{mark}")
@@ -720,7 +728,7 @@ impl Overlay for ThemeEditor {
         if x < px || x > px + pw || y < py || y > py + ph {
             return OverlayResult::Close;
         }
-        if inside(self.geometry.hex_zone(), x, y) {
+        if inside(self.geometry.hex, x, y) {
             if self.hex_entry.is_none() {
                 // The first click opens the field with everything selected;
                 // later ones place the caret.
@@ -740,6 +748,9 @@ impl Overlay for ThemeEditor {
             self.drag = Some(Part::Move);
             self.panel.press(x, y, px, py);
             return OverlayResult::Open;
+        }
+        if inside(self.geometry.swatch, x, y) {
+            return self.put_back(x);
         }
         let parts = [
             (Part::Sv, self.geometry.sv),
@@ -1194,6 +1205,66 @@ mod tests {
         assert!(ink(&changed) > 40, "was #2E3440");
     }
 
+    /// A click on the left half of the picker's swatch, the color
+    /// before, puts the color of the file back with its opacity: the
+    /// picker and the page follow, and an open hex field closes. The
+    /// right half, the color now, does nothing.
+    #[test]
+    fn a_click_on_the_color_before_puts_it_back() {
+        let mut fonts = FontStore::new();
+        let mut editor = nord();
+        let first = editor.color();
+        drawn(&mut editor, &mut fonts, 1000, 700);
+        let (sx, sy, sw, sh) = editor.geometry.swatch;
+        let (left, right, mid) = (sx + sw / 4.0, sx + 3.0 * sw / 4.0, sy + sh / 2.0);
+        assert!(matches!(editor.click(left, mid), OverlayResult::Open));
+        editor.release();
+        assert!(!editor.field_has_keys(), "the swatch opens no field");
+        type_hex(&mut editor, "#D0102080");
+        assert_eq!(editor.color().a, 0x80);
+        assert!(matches!(editor.click(right, mid), OverlayResult::Open));
+        editor.release();
+        assert_ne!(editor.color(), first, "the color now does nothing");
+        assert!(!editor.field_has_keys());
+        editor.key(&Key::Named(NamedKey::Enter), false, false);
+        let result = editor.click(left, mid);
+        editor.release();
+        let shown = match result {
+            OverlayResult::Apply(Action::PreviewTheme(shown)) => theme::role(&shown, 0),
+            _ => panic!("the page follows the color put back"),
+        };
+        assert_eq!(shown, first);
+        assert_eq!(editor.color(), first);
+        assert_eq!(editor.hsv, rgb_to_hsv(first.r, first.g, first.b));
+        assert!(!editor.field_has_keys(), "the open field closes");
+    }
+
+    /// The dot after the name shows while a color differs from the
+    /// file: it goes when each changed color is put back.
+    #[test]
+    fn the_mark_shows_while_a_color_differs_from_the_file() {
+        let mut fonts = FontStore::new();
+        let mut editor = nord();
+        drawn(&mut editor, &mut fonts, 1000, 700);
+        assert!(!editor.changed());
+        type_hex(&mut editor, "#D01020");
+        editor.key(&Key::Named(NamedKey::ArrowDown), false, false);
+        type_hex(&mut editor, "#10D020");
+        assert!(editor.changed());
+        let (sx, sy, sw, sh) = editor.geometry.swatch;
+        let (left, mid) = (sx + sw / 4.0, sy + sh / 2.0);
+        editor.click(left, mid);
+        editor.release();
+        assert!(editor.changed(), "the first color still differs");
+        editor.key(&Key::Named(NamedKey::ArrowUp), false, false);
+        editor.click(left, mid);
+        editor.release();
+        assert!(!editor.changed(), "each color is the file's again");
+        let mut pixmap = Pixmap::new(460, 100).unwrap();
+        let mut painter = Painter::new(&mut pixmap, &mut fonts, None, 1.0);
+        assert_eq!(editor.title(&mut painter, 388.0), "nord");
+    }
+
     /// The box of the hex field has a faint outline at rest, the accent
     /// while the field has the keys, and the caution color while its
     /// text is no color.
@@ -1207,10 +1278,8 @@ mod tests {
         let top = (hx + hw / 2.0, hy);
         let color = |c: Rgba| (c.r, c.g, c.b);
         assert_ne!(rgb(&rest, top.0, top.1), color(theme.ui.sidebar_dir));
-        // A click on the swatch opens the field, as one on the box does.
-        let (sx, sy, _, _) = editor.geometry.swatch;
-        editor.click(sx + 3.0, sy + 3.0);
-        assert!(editor.field_has_keys());
+        editor.click(hx + 10.0, hy + 10.0);
+        assert!(editor.field_has_keys(), "a click on the box opens it");
         let open = drawn(&mut editor, &mut fonts, 1000, 700);
         assert_eq!(rgb(&open, top.0, top.1), color(theme.ui.sidebar_dir));
         editor.key(&Key::Character("z".into()), false, false);
@@ -1234,7 +1303,7 @@ mod tests {
         let room = PANEL_W - 2.0 * MARGIN;
         for entry in theme::scan(Path::new("themes")) {
             let mut editor = ThemeEditor::new(&entry.path, None).unwrap();
-            editor.dirty = true;
+            type_hex(&mut editor, "#010203");
             let title = editor.title(&mut painter, room);
             assert_eq!(title, format!("{} \u{2022}", entry.name));
             let note = editor.note();
@@ -1249,7 +1318,7 @@ mod tests {
         let file = dir.join(format!("{name}.toml"));
         std::fs::copy("themes/nord.toml", &file).unwrap();
         let mut editor = ThemeEditor::new(&file, None).unwrap();
-        editor.dirty = true;
+        type_hex(&mut editor, "#010203");
         let title = editor.title(&mut painter, room);
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(title.ends_with("\u{2026} \u{2022}"), "{title}");
