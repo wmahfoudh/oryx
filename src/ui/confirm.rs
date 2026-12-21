@@ -4,15 +4,20 @@
 //! focused answer, so a plain Enter saves and proceeds. S saves, D
 //! discards and Escape keeps editing wherever the focus is; a click
 //! runs an answer and a click outside keeps editing. Every other key is
-//! spent, since a modal owns the keyboard.
+//! spent, since a modal owns the keyboard. A press in the time of a
+//! double click after the question opens answers nothing: it is the
+//! second press of the double click that opened it.
 //!
 //! A launch that finds a note an earlier Oryx left behind asks through
 //! the same modal under other words (`Pending::Recover`): R recovers,
 //! D discards, and Escape or a click outside is "not now", which keeps
 //! the note for the next launch.
 
+use std::time::Instant;
+
 use winit::keyboard::{Key, NamedKey};
 
+use crate::input::DOUBLE_CLICK;
 use crate::paint::painter::Painter;
 use crate::style::fonts::{BODY_FAMILY, CODE_FAMILY};
 use crate::style::theme::Theme;
@@ -96,11 +101,12 @@ const ANSWERS: [Decision; 3] = [Decision::Save, Decision::Discard, Decision::Can
 
 /// The modal's state: what it guards, the file it names (or the
 /// recovery question's line), the focused
-/// answer, the answer under the mouse, and the rectangles of the last
-/// draw for the mouse.
+/// answer, the answer under the mouse, the rectangles of the last
+/// draw for the mouse, and when the question opened.
 pub struct Confirm {
     pending: Pending,
     name: String,
+    opened: Instant,
     focus: usize,
     hover: Option<usize>,
     panel: Rect,
@@ -115,6 +121,7 @@ impl Confirm {
         Confirm {
             pending,
             name,
+            opened: Instant::now(),
             focus: 0,
             hover: None,
             panel: (0.0, 0.0, 0.0, 0.0),
@@ -219,9 +226,26 @@ impl Confirm {
         changed
     }
 
-    /// A press at window coordinates: an answer's row runs it, the
-    /// rest of the panel holds, outside the panel keeps editing.
+    /// A press at window coordinates, now (`press`).
     pub fn click(&mut self, x: f32, y: f32) -> Decision {
+        self.press(x, y, Instant::now())
+    }
+
+    /// A press at window coordinates, at `now`: an answer's row runs
+    /// it, the rest of the panel holds, outside the panel keeps
+    /// editing.
+    ///
+    /// A press in the time of a double click after the question opened
+    /// holds, wherever it falls. A double click on a file in the
+    /// sidebar opens the question with its first press, and the second
+    /// one comes at the same place: outside the panel it would keep
+    /// editing with the question never seen, and where the sidebar
+    /// reaches under the panel it would run the answer drawn there,
+    /// "Discard changes" among them.
+    fn press(&mut self, x: f32, y: f32, now: Instant) -> Decision {
+        if now.saturating_duration_since(self.opened) < DOUBLE_CLICK {
+            return Decision::Hold;
+        }
         if let Some(index) = self.rows.iter().position(|r| inside(*r, x, y)) {
             return ANSWERS[index];
         }
@@ -473,19 +497,54 @@ mod tests {
         let theme = Theme::default_dark();
         drawn(&mut c, &mut fonts, &theme);
         let rows = c.rows();
+        let later = c.opened + DOUBLE_CLICK;
         let (x, y) = center(rows[1]);
-        assert_eq!(c.click(x, y), Decision::Discard);
+        assert_eq!(c.press(x, y, later), Decision::Discard);
         let (x, y) = center(rows[2]);
-        assert_eq!(c.click(x, y), Decision::Cancel);
+        assert_eq!(c.press(x, y, later), Decision::Cancel);
         let (x, y) = center(rows[0]);
-        assert_eq!(c.click(x, y), Decision::Save);
-        assert_eq!(c.click(2.0, 2.0), Decision::Cancel, "outside keeps editing");
+        assert_eq!(c.press(x, y, later), Decision::Save);
+        assert_eq!(
+            c.press(2.0, 2.0, later),
+            Decision::Cancel,
+            "outside keeps editing"
+        );
         let (px, py, _, _) = c.panel();
         assert_eq!(
-            c.click(px + 10.0, py + 10.0),
+            c.press(px + 10.0, py + 10.0, later),
             Decision::Hold,
             "the header answers nothing"
         );
+    }
+
+    /// The second press of the double click that opened the question
+    /// answers nothing, on an answer as outside the panel: the question
+    /// stays (the hunt of Task 577, claim B6). A double click on a file
+    /// in a sidebar 420 wide ran "Discard changes", and one in a
+    /// narrower sidebar kept editing with the question never seen.
+    #[test]
+    fn a_press_in_the_time_of_a_double_click_answers_nothing() {
+        let mut c = confirm();
+        let mut fonts = FontStore::new();
+        let theme = Theme::default_dark();
+        drawn(&mut c, &mut fonts, &theme);
+        let rows = c.rows();
+        let soon = c.opened + DOUBLE_CLICK - std::time::Duration::from_millis(1);
+        for (row, answer) in rows.into_iter().zip(ANSWERS) {
+            let (x, y) = center(row);
+            assert_eq!(c.press(x, y, soon), Decision::Hold, "{answer:?}, soon");
+            assert_eq!(
+                c.press(x, y, c.opened),
+                Decision::Hold,
+                "{answer:?}, at once"
+            );
+            assert_eq!(c.press(x, y, c.opened + DOUBLE_CLICK), answer);
+        }
+        assert_eq!(c.press(2.0, 2.0, soon), Decision::Hold, "outside, soon");
+        assert_eq!(c.press(2.0, 2.0, c.opened + DOUBLE_CLICK), Decision::Cancel);
+        // The call of the window reads the clock.
+        let (x, y) = center(rows[DISCARD]);
+        assert_eq!(c.click(x, y), Decision::Hold, "a click at once");
     }
 
     #[test]
