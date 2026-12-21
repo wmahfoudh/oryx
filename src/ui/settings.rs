@@ -504,6 +504,10 @@ pub struct Settings {
     /// The colors of the PDF's theme by its name, read from its file
     /// once. None for a theme that no longer has a file.
     chip: Option<(String, Option<theme::Preview>)>,
+    /// The most lines the keys of the footer take (`most_hint_lines`),
+    /// with the room and the painter's scale they were counted for.
+    /// The count shapes the keys of each row, and a frame asks it.
+    hint_lines: Option<(f32, f32, usize)>,
 }
 
 /// What the dialog opens on: the settings as the app holds them.
@@ -599,6 +603,24 @@ impl Settings {
             value_seats: Vec::new(),
             pointer: None,
             chip: None,
+            hint_lines: None,
+        }
+    }
+
+    /// `most_hint_lines` in a `room`, counted once for a room and a
+    /// scale of the painter: the widths of the keys follow nothing
+    /// else.
+    fn footer_lines(&mut self, painter: &mut Painter, room: f32) -> usize {
+        let scale = painter.scale();
+        match self.hint_lines {
+            Some((kept_room, kept_scale, lines)) if kept_room == room && kept_scale == scale => {
+                lines
+            }
+            _ => {
+                let lines = most_hint_lines(painter, room);
+                self.hint_lines = Some((room, scale, lines));
+                lines
+            }
         }
     }
 
@@ -1201,7 +1223,7 @@ impl Overlay for Settings {
         let room = PANEL_W.min(w - 40.0) - 2.0 * MARGIN;
         let lines = match &self.pick {
             Some(_) => parts::hint_lines(painter, &PICK_HINTS, room),
-            None => most_hint_lines(painter, room),
+            None => self.footer_lines(painter, room),
         };
         self.seat(w, h, lines);
         let Geometry {
@@ -3282,6 +3304,39 @@ mod tests {
         assert_eq!(most_hint_lines(&mut painter, room), 1);
         assert_eq!(most_hint_lines(&mut painter, 180.0), 2);
         assert!(rows_panel_h(2) > rows_panel_h(1));
+    }
+
+    /// The count of the footer's lines is kept with the room and the
+    /// scale it was counted for (the hunt of Task 577, claim B5: each
+    /// frame shaped the keys of each row). The kept count is the count
+    /// made afresh, at each room and each scale, whatever was kept
+    /// before it, and a frame with the same room and scale reads it.
+    #[test]
+    fn the_kept_count_of_the_footer_s_lines_is_the_count_made_afresh() {
+        let mut fonts = FontStore::new();
+        let mut s = settings();
+        let mut counts = std::collections::BTreeSet::new();
+        for scale in [1.0, 1.25, 2.0, 1.0] {
+            let mut pixmap = Pixmap::new(8, 8).unwrap();
+            let mut painter = Painter::new(&mut pixmap, &mut fonts, None, scale);
+            for room in [388.0, 180.0, 388.0, 120.0, 300.0, 180.0] {
+                let afresh = most_hint_lines(&mut painter, room);
+                let said = format!("a room of {room} at a scale of {scale}");
+                assert_eq!(s.footer_lines(&mut painter, room), afresh, "{said}");
+                assert_eq!(s.hint_lines, Some((room, scale, afresh)), "{said}");
+                assert_eq!(s.footer_lines(&mut painter, room), afresh, "{said}");
+                counts.insert(afresh);
+            }
+        }
+        assert!(counts.len() > 1, "the rooms give one count: {counts:?}");
+        // The frame reads what is kept for its room and its scale.
+        let mut pixmap = Pixmap::new(8, 8).unwrap();
+        let mut painter = Painter::new(&mut pixmap, &mut fonts, None, 1.0);
+        s.hint_lines = Some((388.0, 1.0, 7));
+        assert_eq!(s.footer_lines(&mut painter, 388.0), 7);
+        assert_ne!(s.footer_lines(&mut painter, 387.0), 7, "another room");
+        s.hint_lines = Some((388.0, 1.25, 7));
+        assert_ne!(s.footer_lines(&mut painter, 388.0), 7, "another scale");
     }
 
     /// The selected tab has a line across its cell in the accent color,

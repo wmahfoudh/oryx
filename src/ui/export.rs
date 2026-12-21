@@ -18,20 +18,33 @@ const SETTLED: [Hint; 1] = [("Esc", "Close")];
 
 /// Trims a line to a width, keeping its end. A path's file name and an
 /// error's message both live there, so the head is what gives way.
+///
+/// The cut is the first that fits, looked for by halves: a line with a
+/// character less is narrower, and a frame asks while the line shows.
+/// A line measured once for each character it loses took 11 ms for 296
+/// characters.
 fn elide(painter: &mut Painter, text: &str, size: f32, weight: u16, max: f32) -> String {
     if painter.measure(text, BODY_FAMILY, size, weight) <= max {
         return text.to_string();
     }
     let chars: Vec<char> = text.chars().collect();
-    for cut in 1..chars.len() {
-        let candidate: String = std::iter::once('\u{2026}')
+    let cut_at = |cut: usize| -> String {
+        std::iter::once('\u{2026}')
             .chain(chars[cut..].iter().copied())
-            .collect();
-        if painter.measure(&candidate, BODY_FAMILY, size, weight) <= max {
-            return candidate;
+            .collect()
+    };
+    // A cut of each character leaves the sign alone, which is the
+    // answer when no cut fits.
+    let (mut low, mut high) = (1.min(chars.len()), chars.len());
+    while low < high {
+        let cut = low + (high - low) / 2;
+        if painter.measure(&cut_at(cut), BODY_FAMILY, size, weight) <= max {
+            high = cut;
+        } else {
+            low = cut + 1;
         }
     }
-    String::from("\u{2026}")
+    cut_at(low)
 }
 
 /// Either a running export or the line it finished on.
@@ -193,6 +206,57 @@ mod tests {
             settled.lines(),
             ("Export".to_string(), "3 pages to out.pdf".to_string())
         );
+    }
+
+    /// The cut of before, a character at a time: the model `elide` is
+    /// held to.
+    fn elide_each(painter: &mut Painter, text: &str, size: f32, weight: u16, max: f32) -> String {
+        if painter.measure(text, BODY_FAMILY, size, weight) <= max {
+            return text.to_string();
+        }
+        let chars: Vec<char> = text.chars().collect();
+        for cut in 1..chars.len() {
+            let candidate: String = std::iter::once('\u{2026}')
+                .chain(chars[cut..].iter().copied())
+                .collect();
+            if painter.measure(&candidate, BODY_FAMILY, size, weight) <= max {
+                return candidate;
+            }
+        }
+        String::from("\u{2026}")
+    }
+
+    /// A line cut by halves is the line cut a character at a time (the
+    /// hunt of Task 577, claim B8), at each width from none to the
+    /// line's own: the lines an export ends on, a path with accents
+    /// and one in Chinese among them, a line of one character and an
+    /// empty one.
+    #[test]
+    fn a_line_cut_by_halves_is_the_line_cut_a_character_at_a_time() {
+        let mut fonts = FontStore::new();
+        let mut pixmap = Pixmap::new(8, 8).unwrap();
+        let mut painter = Painter::new(&mut pixmap, &mut fonts, None, 1.0);
+        let lines = [
+            "Cannot write /home/reader/a-long-folder/notes/out.pdf: Permission denied (os error 13)",
+            "12 pages to out.pdf, theme mine is gone",
+            "Cannot write /home/lecteur/\u{c9}tudes/\u{e9}t\u{e9}/r\u{e9}sum\u{e9}.pdf: No such file or directory",
+            "Cannot write /home/\u{8bfb}\u{8005}/\u{6587}\u{6863}/\u{6d4b}\u{8bd5}.pdf: \u{6743}\u{9650}",
+            "x",
+            "",
+        ];
+        let mut cuts = 0;
+        for line in lines {
+            let full = painter.measure(line, BODY_FAMILY, TEXT, 400);
+            let mut max = 0.0;
+            while max <= full + 13.0 {
+                let cut = elide(&mut painter, line, TEXT, 400, max);
+                let model = elide_each(&mut painter, line, TEXT, 400, max);
+                assert_eq!(cut, model, "{line:?} in {max}");
+                cuts += usize::from(cut != line);
+                max += 13.0;
+            }
+        }
+        assert!(cuts > 100, "{cuts} lines cut");
     }
 
     /// The panel is a dialog's: as wide as one in a window with room,

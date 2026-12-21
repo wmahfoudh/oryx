@@ -1090,7 +1090,41 @@ pub fn first_from_view(
 /// waiting request names. The first match of the file at `offset` or
 /// after it that the page shows (`LayoutDoc::shows`), and the first
 /// the page shows when none is. None when the page shows no match.
+///
+/// In a file that is one code block the matches follow its lines, so
+/// their offsets never decrease, and the page shows the block or does
+/// not: a binary search finds the match, as for the start from the
+/// view. Each key of a query asks, and one letter has millions of
+/// matches in a big file: the walk of each match took 10 ms there.
 pub fn first_from_offset(
+    lay: &LayoutDoc,
+    doc: &Document,
+    matches: &[Selection],
+    offset: usize,
+) -> Option<usize> {
+    if !sole_code_block(doc) {
+        return walked_from_offset(lay, doc, matches, offset);
+    }
+    let shown = matches
+        .first()
+        .is_some_and(|first| lay.shows(doc, first.ordered().0.block));
+    let found = shown.then(|| {
+        let from = matches.partition_point(|sel| {
+            !model_offset(doc, &sel.ordered().0).is_some_and(|at| at >= offset)
+        });
+        if from < matches.len() {
+            from
+        } else {
+            0
+        }
+    });
+    debug_assert_eq!(found, walked_from_offset(lay, doc, matches, offset));
+    found
+}
+
+/// `first_from_offset` by a walk of each match: the rule, for a page,
+/// where a match can be in a block the page does not show.
+fn walked_from_offset(
     lay: &LayoutDoc,
     doc: &Document,
     matches: &[Selection],
@@ -1608,6 +1642,51 @@ pub fn step(current: usize, len: usize, forward: bool) -> usize {
 mod tests {
     use super::*;
     use crate::doc::markdown;
+
+    /// The start from a place in a file that is one code block, found
+    /// by halves, is the one the walk of each match finds, at each
+    /// place of the file: before the first match, on a match, between
+    /// two and past the last. The queries: on each line, twice on some
+    /// lines, on one line, on none, and a regular expression.
+    #[test]
+    fn the_start_from_a_place_by_halves_is_the_start_the_walk_finds() {
+        let source: String = (1..=120)
+            .map(|n| match n % 5 {
+                0 => format!("line {n}, an oryx and an oryx\n"),
+                _ => format!("line {n}\n"),
+            })
+            .collect();
+        let doc = crate::doc::load::text_document(&source);
+        assert!(sole_code_block(&doc));
+        let cfg = crate::layout::ViewConfig::default();
+        let (lay, _pass) = crate::layout::layout_begin(&doc, &cfg, 900.0);
+        let lists = [
+            ("line", matches(&doc, "line")),
+            ("oryx", matches(&doc, "oryx")),
+            ("line 77", matches(&doc, "line 77")),
+            ("zebra", matches(&doc, "zebra")),
+            (
+                "an? o",
+                regex_matches(&doc, "an? o").expect("an expression"),
+            ),
+        ];
+        let counts: Vec<usize> = lists.iter().map(|(_, found)| found.len()).collect();
+        assert_eq!(counts, [120, 48, 1, 0, 48]);
+        for (query, found) in &lists {
+            for offset in 0..=source.len() + 2 {
+                assert_eq!(
+                    first_from_offset(&lay, &doc, found, offset),
+                    walked_from_offset(&lay, &doc, found, offset),
+                    "{query:?} from byte {offset}"
+                );
+            }
+        }
+        // Past the last match the start goes round to the first.
+        let (_, lines) = &lists[0];
+        assert_eq!(first_from_offset(&lay, &doc, lines, source.len()), Some(0));
+        assert_eq!(first_from_offset(&lay, &doc, lines, 1), Some(1));
+        assert_eq!(first_from_offset(&lay, &doc, &[], 0), None);
+    }
     use crate::style::fonts::FontStore;
     use crate::style::theme::Theme;
     use crate::ui::selection::ModelPos;

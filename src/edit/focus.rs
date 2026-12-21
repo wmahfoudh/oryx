@@ -208,10 +208,21 @@ pub fn lit_rows(
     let (caret, at) = caret?;
     let mut lit = band(at, lines);
     if let Some(selected) = selected {
-        let mut end = |offset: usize| match Caret::at(offset).geometry(lay, doc, fonts) {
-            Some(row) => End::Row(row),
-            None if offset < caret.offset => End::Above,
-            None => End::Under,
+        // The end that is the caret has its box, read for the frame: a
+        // selection made with the keys ends at the caret, and
+        // `Caret::geometry` builds the table of the layout's lines at
+        // each call.
+        let mut end = |offset: usize| {
+            let row = if offset == caret.offset {
+                Some(at)
+            } else {
+                Caret::at(offset).geometry(lay, doc, fonts)
+            };
+            match row {
+                Some(row) => End::Row(row),
+                None if offset < caret.offset => End::Above,
+                None => End::Under,
+            }
         };
         lit = grown(lit, [end(selected.start), end(selected.end)]);
     }
@@ -1256,6 +1267,118 @@ mod tests {
         assert_eq!(lit.end, 600, "the view is lit to its bottom edge");
         let first = Caret::at(0).geometry(&lay, &doc, &mut fonts).unwrap();
         assert_eq!(lit.start, bar_rows(first, 0.0).start);
+    }
+
+    /// The rule with the box of each end of the selection asked of the
+    /// layout, the caret's end among them: the model `lit_rows` is held
+    /// to.
+    #[allow(clippy::too_many_arguments)]
+    fn lit_rows_each_end_asked(
+        lines: u32,
+        caret: Option<(Caret, CaretBox)>,
+        selected: Option<Range<usize>>,
+        lay: &LayoutDoc,
+        doc: &Document,
+        fonts: &mut FontStore,
+        frame_y: DocY,
+        view_px: u32,
+    ) -> Option<Range<u32>> {
+        let (caret, at) = caret?;
+        let mut lit = band(at, lines);
+        if let Some(selected) = selected {
+            let mut end = |offset: usize| match Caret::at(offset).geometry(lay, doc, fonts) {
+                Some(row) => End::Row(row),
+                None if offset < caret.offset => End::Above,
+                None => End::Under,
+            };
+            lit = grown(lit, [end(selected.start), end(selected.end)]);
+        }
+        rows(on_rows(lit, lay), frame_y, view_px)
+    }
+
+    /// The end of a selection that is the caret takes the caret's box,
+    /// read once for the frame, where each end asked the layout for
+    /// its own (the hunt of Task 577, claim A3). The lit rows are the
+    /// same: for selections of files whose lines wrap, with the caret
+    /// at the start, at the end and at neither, and for a selection
+    /// to a row the layout does not hold.
+    #[test]
+    fn the_caret_s_end_of_a_selection_has_the_caret_s_box() {
+        let compared = std::cell::Cell::new(0);
+        let same = |caret: usize,
+                    selected: Range<usize>,
+                    lay: &LayoutDoc,
+                    doc: &Document,
+                    fonts: &mut FontStore,
+                    said: &str| {
+            let seen = caret_row(WRITING, Some(Caret::at(caret)), lay, doc, fonts);
+            let Some((_, at)) = seen else {
+                return;
+            };
+            let frame_y = (at.y - 250.0).floor();
+            let range = Some(selected.clone());
+            let lit = lit_rows(3, seen, range.clone(), lay, doc, fonts, frame_y, 600);
+            let model = lit_rows_each_end_asked(3, seen, range, lay, doc, fonts, frame_y, 600);
+            assert_eq!(lit, model, "{said}, caret {caret}, selection {selected:?}");
+            compared.set(compared.get() + 1);
+        };
+        for (name, doc) in &files_of_lines() {
+            let cfg = ViewConfig {
+                zoom: 1.1,
+                ..ViewConfig::default()
+            };
+            let mut fonts = FontStore::new();
+            let mut media = MediaCache::offline(PathBuf::from("."));
+            let lay = layout(
+                doc,
+                &Theme::default_dark(),
+                &mut fonts,
+                &mut media,
+                &cfg,
+                420.0,
+            );
+            let len = doc.source.len();
+            let offsets: Vec<usize> = (0..=len)
+                .filter(|&at| doc.source.is_char_boundary(at))
+                .step_by((len / 14).max(1))
+                .collect();
+            for (i, &start) in offsets.iter().enumerate() {
+                for &end in &offsets[i + 1..] {
+                    let between = offsets[i + (offsets.len() - i) / 2];
+                    for caret in [start, end, between] {
+                        same(caret, start..end, &lay, doc, &mut fonts, name);
+                    }
+                }
+            }
+        }
+        let wrapped = compared.get();
+        assert!(wrapped > 500, "{wrapped} selections compared");
+
+        // A selection from the caret to the end of a file laid out
+        // around its top: the far end has no row.
+        use crate::layout::{layout_begin, layout_more};
+        let source: String = (1..=400).map(|i| format!("line {i}\n")).collect();
+        let doc = load::text_document(&source);
+        let mut fonts = FontStore::new();
+        let mut media = MediaCache::offline(PathBuf::from("."));
+        let cfg = ViewConfig::default();
+        let (mut lay, mut pass) = layout_begin(&doc, &cfg, 900.0);
+        pass.retain_around(0.0, 600.0);
+        assert!(layout_more(
+            &doc,
+            &Theme::default_dark(),
+            &mut fonts,
+            &mut media,
+            &cfg,
+            &mut lay,
+            &mut pass,
+            None,
+        ));
+        let (near, far) = (line_start(&doc, 5), doc.source.len());
+        assert!(Caret::at(far).geometry(&lay, &doc, &mut fonts).is_none());
+        same(near, near..far, &lay, &doc, &mut fonts, "to a row not held");
+        same(near, 0..near, &lay, &doc, &mut fonts, "from the top");
+        assert_eq!(compared.get(), wrapped + 2);
     }
 
     /// The band of one line is the rows of the caret's bar at each
