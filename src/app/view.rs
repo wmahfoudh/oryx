@@ -669,6 +669,16 @@ impl Stood {
             Stood::Top(place) => Some(Stood::Top(place)),
         }
     }
+
+    /// The offset in the text of the place. A caret's height is at
+    /// `caret`, the editor's caret, and once the editor is left at the
+    /// top of the view read beside it (`read`).
+    fn offset(self, caret: Option<usize>) -> Option<usize> {
+        match self {
+            Stood::Caret(_, top) => caret.or(top.map(|top| top.offset)),
+            Stood::Top(top) => Some(top.offset),
+        }
+    }
 }
 
 impl Kept {
@@ -1829,11 +1839,12 @@ impl View {
 
     /// The offset in the text of the place a request that waits for the
     /// layout names: a landing's, the top of a kept view, the caret a
-    /// kept view holds in the editor, and for a jump to the end the
-    /// top of the last view, read in `picture`, the picture of the
-    /// wait (`end_top`), else taken as the start of the last lines
-    /// that fill a view (`tail_start`). None when nothing waits, and
-    /// for a view kept as a distance.
+    /// kept view holds in the editor, the place beside a distance, a
+    /// reload's or the view of an edit (`Stood::offset`), and for a
+    /// jump to the end the top of the last view, read in `picture`,
+    /// the picture of the wait (`end_top`), else taken as the start of
+    /// the last lines that fill a view (`tail_start`). None when
+    /// nothing waits, and for a distance with no place beside it.
     pub(super) fn waiting_offset(&self, page: &Page, picture: Option<&Preview>) -> Option<usize> {
         if let Some(place) = self.pending_offset.or(self.pending_row) {
             return Some(place.offset);
@@ -1844,13 +1855,14 @@ impl View {
             let top = picture.and_then(|picture| end_top(picture, page.doc, view_h));
             return Some(top.unwrap_or_else(|| tail_start(&page.doc.source, rows)));
         }
+        let caret = page.editor_caret();
         match self.kept_view? {
             Kept::Top(top) => Some(top.offset),
-            Kept::Caret(_) | Kept::Edit(..) => page
-                .caret
-                .filter(|_| page.editing)
-                .map(|caret| caret.offset),
-            Kept::Distance(..) => None,
+            Kept::Caret(_) => caret,
+            // The view of an edit shows the caret while the editor has
+            // it, whatever place is beside it.
+            Kept::Edit(_, stood) => caret.or_else(|| stood?.offset(None)),
+            Kept::Distance(_, stood) => stood?.offset(caret),
         }
     }
 
@@ -2070,16 +2082,31 @@ impl View {
     /// Beside the scroll, the place the view shows, for a new layout
     /// that comes while the scroll waits: the height of the caret's
     /// row after the edit, held inside the view, and the top of the
-    /// view. The caret ends on the row of `offset`, a row lower for
-    /// each line break of `inserted`, the text the edit puts there.
-    pub(super) fn edit_view(&self, page: &Page, offset: usize, inserted: &str) -> Option<Kept> {
+    /// view. The caret ends at `caret`, an offset of the text after
+    /// the edit: on the row of `offset`, a row lower for each line
+    /// break that `inserted`, the text the edit puts there, has before
+    /// the caret. A line break the edit puts after the caret moves no
+    /// row of the caret's: a line moved up, lines an undo brings back
+    /// under the caret. A caret the edit leaves outside its own text
+    /// is taken at the nearest end of it.
+    pub(super) fn edit_view(
+        &self,
+        page: &Page,
+        offset: usize,
+        inserted: &str,
+        caret: usize,
+    ) -> Option<Kept> {
         let waits = self.kept_view.is_some() || self.landing_waits();
         if waits || !page.editing {
             return None;
         }
         let (row_h, view_h) = (page.row_h(), page.view_h);
         let place = |below: DocY| {
-            let breaks = inserted.matches('\n').count();
+            let before = caret.saturating_sub(offset).min(inserted.len());
+            let breaks = inserted.as_bytes()[..before]
+                .iter()
+                .filter(|byte| **byte == b'\n')
+                .count();
             let below = below + DocY::from(row_h) * breaks as DocY;
             let top = page
                 .lay
@@ -3108,7 +3135,7 @@ mod tests {
             let at = caret.offset;
             let edit_view = {
                 let (view, page) = self.page();
-                view.edit_view(&page, at, ch.encode_utf8(&mut [0; 4]))
+                view.edit_view(&page, at, ch.encode_utf8(&mut [0; 4]), at + ch.len_utf8())
             };
             self.text.insert(at, ch);
             self.doc = edit::rendered_document(FileKind::Text, &self.text);
@@ -3126,7 +3153,7 @@ mod tests {
             let at = range.start;
             let edit_view = {
                 let (view, page) = self.page();
-                view.edit_view(&page, at, "")
+                view.edit_view(&page, at, "", at)
             };
             self.text.replace_range(range, "");
             self.doc = edit::rendered_document(FileKind::Text, &self.text);
@@ -3134,6 +3161,37 @@ mod tests {
             self.view.keep_edit_view(edit_view);
             self.caret = Some(Caret::at(at));
             self.view.owe_caret();
+        }
+
+        /// `Alt+Up` on the caret's line: `App::move_lines`, by the
+        /// path of `App::apply_edit` that drops the layout. The line
+        /// goes above the one before it, and the caret with it.
+        fn moved_up(&mut self) -> bool {
+            let Some(caret) = self.caret else {
+                return false;
+            };
+            let at = caret.offset;
+            let start = self.text[..at].rfind('\n').map_or(0, |i| i + 1);
+            let end = self.text[at..]
+                .find('\n')
+                .map_or(self.text.len(), |i| at + i);
+            let Some((range, text, delta)) =
+                edit::manners::move_lines(&self.text, start..end, true)
+            else {
+                return false;
+            };
+            let after = (at as i64 + delta) as usize;
+            let edit_view = {
+                let (view, page) = self.page();
+                view.edit_view(&page, range.start, &text, after)
+            };
+            self.text.replace_range(range, &text);
+            self.doc = edit::rendered_document(FileKind::Text, &self.text);
+            self.lay = None;
+            self.view.keep_edit_view(edit_view);
+            self.caret = Some(Caret::at(after));
+            self.view.owe_caret();
+            true
         }
 
         /// A click in the text, at `x` and `y` of the view:
@@ -3348,7 +3406,7 @@ mod tests {
             let start = range.start;
             let edit_view = {
                 let (view, page) = self.page();
-                view.edit_view(&page, start, with)
+                view.edit_view(&page, start, with, start + with.len())
             };
             self.text.replace_range(range, with);
             self.doc = edit::rendered_document(FileKind::Text, &self.text);
@@ -5417,6 +5475,116 @@ mod tests {
         bench.zoom(1.5);
         bench.frame();
         assert_eq!(offset(&mut bench), Some(caret));
+    }
+
+    /// The line a query of `line` finds first from `offset`, counted
+    /// from one: each line of the bench's file has the word once, at
+    /// its start.
+    fn line_from(text: &str, offset: usize) -> usize {
+        let found = offset + text[offset..].find("line").expect("a line");
+        text[..found].matches('\n').count() + 1
+    }
+
+    /// A distance has a place beside it, a reload's and the view of an
+    /// edit once the editor is left, and a query typed while it waits
+    /// is looked for from that place, as from a kept top: the match is
+    /// the one a measured file takes, and the view comes back where it
+    /// was (the hunt of Task 577, claim A2). Looked for from the
+    /// clamped view, the query showed a match near the top of the file
+    /// and dropped the distance.
+    #[test]
+    fn a_query_typed_while_a_distance_waits_starts_from_its_place() {
+        // A reload while reading.
+        let mut bench = Bench::new(numbered(LINES), false, 3);
+        bench.settle(REST);
+        bench.wheel(40.0);
+        bench.frame();
+        let stood = bench.view.scroll_y;
+        let top = {
+            let lay = bench.lay.as_ref().expect("a layout");
+            scroll::TopPlace::of(lay, &bench.doc, stood).expect("a place")
+        };
+        bench.reload(numbered(LINES));
+        bench.frame();
+        let kept = bench.view.kept_view;
+        assert!(
+            matches!(kept, Some(Kept::Distance(_, Some(Stood::Top(_))))),
+            "a distance with its place, {kept:?}"
+        );
+        bench.query("line");
+        let line = line_from(&bench.text, top.offset);
+        assert!(line > 50, "the view is far down the file, at line {line}");
+        assert_eq!(bench.match_line(), Some(line), "a reload");
+        assert_eq!(bench.view.kept_view, kept, "the query dropped the distance");
+        bench.settle(REST);
+        assert_eq!(bench.view.scroll_y, stood, "a reload");
+
+        // A letter typed in view, then the editor left.
+        let mut bench = Bench::new(numbered(LINES), true, 3);
+        bench.settle(REST);
+        bench.go_to(200);
+        bench.settle(REST);
+        let stood = bench.view.scroll_y;
+        let top = {
+            let lay = bench.lay.as_ref().expect("a layout");
+            scroll::TopPlace::of(lay, &bench.doc, stood).expect("a place")
+        };
+        assert!(bench.letter());
+        bench.frame();
+        bench.leave();
+        let kept = bench.view.kept_view;
+        assert!(
+            matches!(kept, Some(Kept::Edit(_, Some(_)))),
+            "the view of an edit, {kept:?}"
+        );
+        bench.query("line");
+        let line = line_from(&bench.text, top.offset);
+        assert!(line > 50, "the view is far down the file, at line {line}");
+        assert_eq!(bench.match_line(), Some(line), "an edit");
+        assert!(
+            matches!(bench.view.kept_view, Some(Kept::Edit(..))),
+            "the query dropped the view of the edit"
+        );
+        bench.settle(REST);
+        assert_eq!(bench.view.scroll_y, stood, "an edit");
+    }
+
+    /// The view of an edit keeps the height of the caret's row for a
+    /// new layout that comes while it waits, and the row is the one
+    /// the caret ends on. A line moved up with `Alt+Up` puts a line
+    /// break after its caret, which moves no row of the caret's (the
+    /// hunt of Task 577, claim A1): counted, that break landed the row
+    /// one row lower than in the file measured whole.
+    #[test]
+    fn a_zoom_step_after_a_line_moved_up_ends_as_in_the_file_measured_whole() {
+        for line in [34, 100, 300] {
+            let ends = |pace: usize| {
+                let mut bench = Bench::new(numbered(LINES), true, pace);
+                bench.settle(REST);
+                bench.go_to(line);
+                bench.settle(REST);
+                assert!(bench.moved_up(), "line {line}: the line is moved");
+                bench.frame();
+                let waits = matches!(bench.view.kept_view, Some(Kept::Edit(..)));
+                assert_eq!(
+                    waits,
+                    pace != usize::MAX,
+                    "line {line}, pace {pace}: the view of the edit at the step"
+                );
+                bench.act(Act::Zoom(1));
+                bench.frame();
+                bench.settle(REST);
+                assert!(
+                    !bench.view.waits(),
+                    "line {line}, pace {pace}: nothing waits"
+                );
+                bench.view.scroll_y
+            };
+            let whole = ends(usize::MAX);
+            for pace in [3, 9] {
+                assert_eq!(ends(pace), whole, "line {line}, pace {pace}");
+            }
+        }
     }
 
     /// A file measured three lines a frame, in reading mode, with a

@@ -3696,7 +3696,7 @@ impl App {
             .unwrap_or_default()
             .to_string();
         let caret_before = self.caret.map_or(range.start, |c| c.offset);
-        if !self.apply_edit(&Replay::single(range.clone(), text)) {
+        if !self.apply_edit(&Replay::single(range.clone(), text), caret_after) {
             return;
         }
         if let Some(hist) = self.undo.as_mut() {
@@ -3839,7 +3839,7 @@ impl App {
         };
         match self.mode {
             edit::Mode::Edit => {
-                if self.apply_edit(&step) {
+                if self.apply_edit(&step, caret) {
                     self.seat_caret_after_edit(caret);
                 }
             }
@@ -3899,7 +3899,7 @@ impl App {
         };
         match self.mode {
             edit::Mode::Edit => {
-                if self.apply_edit(&step) {
+                if self.apply_edit(&step, caret) {
                     self.seat_caret_after_edit(caret);
                 }
             }
@@ -3930,8 +3930,10 @@ impl App {
     /// pass still measuring, or a splice the model declines, where the
     /// worker colors the touched lines too. An edit of several pieces
     /// (Replace All) reaches the ledger as its pieces and the page as the
-    /// one range that covers them. False when no ledger stands.
-    fn apply_edit(&mut self, step: &Replay) -> bool {
+    /// one range that covers them. `caret` is where the edit leaves the
+    /// caret, in the text after it: the view an edit keeps shows the
+    /// caret's row (`View::edit_view`). False when no ledger stands.
+    fn apply_edit(&mut self, step: &Replay, caret: usize) -> bool {
         let (range, text) = (step.range.clone(), step.text.as_str());
         let Some(path) = self.path.clone() else {
             return false;
@@ -3947,7 +3949,7 @@ impl App {
         // Read before the text changes under the layout.
         let edit_view = {
             let (view, page) = self.page();
-            view.edit_view(&page, range.start, text)
+            view.edit_view(&page, range.start, text, caret)
         };
         let Some(ledger) = self.ledger.as_mut() else {
             return false;
@@ -5759,7 +5761,7 @@ impl App {
             text: joined,
             pieces,
         };
-        if !self.apply_edit(&step) {
+        if !self.apply_edit(&step, caret_after) {
             return;
         }
         if let Some(hist) = self.undo.as_mut() {
@@ -6703,7 +6705,7 @@ impl App {
             text,
             pieces: edits,
         };
-        if self.apply_edit(&step) {
+        if self.apply_edit(&step, after) {
             if let Some(hist) = self.undo.as_mut() {
                 hist.record_each(&source, &step.pieces, (caret_before, after), Instant::now());
             }
