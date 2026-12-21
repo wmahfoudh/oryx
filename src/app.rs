@@ -9798,8 +9798,7 @@ impl App {
                 }
             }
             OverlayResult::Apply(Action::RenamedTheme { from, to }) => {
-                if self.config.theme == from {
-                    self.config.theme = to;
+                if self.config.follow_rename(&from, &to) {
                     config::save(&self.config);
                 }
             }

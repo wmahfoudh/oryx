@@ -462,6 +462,21 @@ impl Config {
         changed
     }
 
+    /// A theme renamed in the themes dialog, from `from` to `to`: the
+    /// two settings that name a theme, the window's and the PDF's,
+    /// follow it. Answers whether one changed.
+    pub fn follow_rename(&mut self, from: &str, to: &str) -> bool {
+        let pdf = self.export.as_mut().map(|export| &mut export.theme);
+        let mut changed = false;
+        for name in std::iter::once(&mut self.theme).chain(pdf) {
+            if name == from {
+                *name = to.to_string();
+                changed = true;
+            }
+        }
+        changed
+    }
+
     /// What an export renders with: the saved table, or the values
     /// seeded from the appearance settings while no row of the PDF tab
     /// was ever changed. No reading preference is written over a saved
@@ -1469,6 +1484,41 @@ mod tests {
         assert!(!config.follow_theme_renames(&dirs));
         assert_eq!(config, named("be-vendible", "be-vendible"));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A theme renamed in the themes dialog takes the window's setting
+    /// and the PDF's with it (the hunt of Task 577, claim B2). The
+    /// PDF's was left on the old name, and the next PDF was written in
+    /// the window's theme, with "theme mine is gone".
+    #[test]
+    fn the_settings_follow_a_theme_renamed_in_the_dialog() {
+        let named = |theme: &str, pdf: &str| Config {
+            theme: theme.to_string(),
+            export: Some(ExportSettings {
+                theme: pdf.to_string(),
+                ..ExportSettings::seeded_from(&Config::default())
+            }),
+            ..Config::default()
+        };
+        let mut config = named("mine", "mine");
+        assert!(config.follow_rename("mine", "ours"));
+        assert_eq!(config, named("ours", "ours"));
+        let mut config = named("dracula", "mine");
+        assert!(config.follow_rename("mine", "ours"), "the PDF's alone");
+        assert_eq!(config, named("dracula", "ours"));
+        let mut config = named("mine", "nord");
+        assert!(config.follow_rename("mine", "ours"), "the window's alone");
+        assert_eq!(config, named("ours", "nord"));
+        let mut config = named("dracula", "nord");
+        assert!(!config.follow_rename("mine", "ours"), "neither");
+        assert_eq!(config, named("dracula", "nord"));
+        let mut config = Config {
+            theme: "mine".to_string(),
+            ..Config::default()
+        };
+        assert!(config.follow_rename("mine", "ours"), "no export table");
+        assert_eq!(config.theme, "ours");
+        assert_eq!(config.export, None);
     }
 
     /// The bar took the key of the corner word count: a file written

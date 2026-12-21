@@ -345,7 +345,8 @@ impl ThemeBrowser {
             self.renaming = None;
             return Commit::Unchanged;
         };
-        let Some(target) = rename_target(dir, &buffer) else {
+        let shown = |name: &str| self.rows.iter().any(|row| row.name == name);
+        let Some(target) = rename_target(dir, &buffer, shown) else {
             return Commit::Invalid;
         };
         let to = target
@@ -582,7 +583,11 @@ impl Overlay for ThemeBrowser {
                     let valid = row
                         .path
                         .parent()
-                        .and_then(|dir| rename_target(dir, buffer))
+                        .and_then(|dir| {
+                            rename_target(dir, buffer, |name| {
+                                rows.iter().any(|shown| shown.name == name)
+                            })
+                        })
                         .is_some()
                         || buffer.trim() == row.name;
                     let state = if valid { Field::Keys } else { Field::Wrong };
@@ -812,10 +817,14 @@ impl Overlay for ThemeBrowser {
 }
 
 /// Target file for renaming a theme, None when the trimmed name is empty,
-/// contains a path separator, or is already taken in the directory.
-pub fn rename_target(dir: &Path, name: &str) -> Option<PathBuf> {
+/// contains a path separator, is already taken in the directory, or
+/// `taken` says the list shows it: a theme of another folder, a shipped
+/// one among them, which the renamed file would hide. Under the name
+/// of a shipped theme, the file could no longer be renamed or deleted
+/// (`shipped`).
+pub fn rename_target(dir: &Path, name: &str, taken: impl Fn(&str) -> bool) -> Option<PathBuf> {
     let name = name.trim();
-    if name.is_empty() || name.contains('/') || name.contains('\\') {
+    if name.is_empty() || name.contains('/') || name.contains('\\') || taken(name) {
         return None;
     }
     let target = dir.join(format!("{name}.toml"));
@@ -1625,7 +1634,7 @@ mod tests {
     fn rename_target_accepts_free_simple_name() {
         let dir = temp_dir("rename");
         std::fs::write(dir.join("old.toml"), "").unwrap();
-        let target = rename_target(&dir, "fresh name").unwrap();
+        let target = rename_target(&dir, "fresh name", |_| false).unwrap();
         assert_eq!(target.file_name().unwrap(), "fresh name.toml");
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -1634,12 +1643,49 @@ mod tests {
     fn rename_target_rejects_empty_separators_and_taken() {
         let dir = temp_dir("reject");
         std::fs::write(dir.join("taken.toml"), "").unwrap();
-        assert!(rename_target(&dir, "").is_none());
-        assert!(rename_target(&dir, "   ").is_none());
-        assert!(rename_target(&dir, "a/b").is_none());
-        assert!(rename_target(&dir, "a\\b").is_none());
-        assert!(rename_target(&dir, "taken").is_none());
+        assert!(rename_target(&dir, "", |_| false).is_none());
+        assert!(rename_target(&dir, "   ", |_| false).is_none());
+        assert!(rename_target(&dir, "a/b", |_| false).is_none());
+        assert!(rename_target(&dir, "a\\b", |_| false).is_none());
+        assert!(rename_target(&dir, "taken", |_| false).is_none());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A name the list shows is taken, whichever folder its file is in
+    /// (the hunt of Task 577, claim B1). A theme of the user renamed
+    /// `nord` hid the shipped theme, and the list then offered neither
+    /// its rename nor its delete.
+    #[test]
+    fn a_theme_is_not_renamed_to_a_name_the_list_shows() {
+        let dir = temp_dir("shown");
+        let shown = |name: &str| name == "nord";
+        assert!(rename_target(&dir, "nord", shown).is_none());
+        assert!(rename_target(&dir, " nord ", shown).is_none(), "trimmed");
+        assert!(rename_target(&dir, "nordic", shown).is_some());
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        // Through the dialog: a theme of the user, a shipped theme in
+        // another folder, and the first one renamed to the second.
+        let (user, shipped) = (temp_dir("shown-user"), temp_dir("shown-shipped"));
+        let colors = "[surface]\nbackground = \"#282a36\"\n";
+        std::fs::write(user.join("mine.toml"), colors).unwrap();
+        std::fs::write(shipped.join("nord.toml"), colors).unwrap();
+        let dirs = vec![user.clone(), shipped.clone()];
+        let mut browser = ThemeBrowser::new(dirs, Some(user.clone()), "mine");
+        let index = browser.rows.iter().position(|r| r.name == "mine").unwrap();
+        browser.start_rename(index, "nord".to_string());
+        let result = browser.key(&Key::Named(NamedKey::Enter), false, false);
+        let kept = user.join("mine.toml").exists() && !user.join("nord.toml").exists();
+        std::fs::remove_dir_all(&user).unwrap();
+        std::fs::remove_dir_all(&shipped).unwrap();
+        assert!(
+            matches!(result, OverlayResult::Open),
+            "no rename is applied"
+        );
+        assert!(kept, "the file keeps its name");
+        assert!(browser.renaming.is_some(), "the field stays open");
+        let names: Vec<&str> = browser.rows.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["mine", "nord"], "the list shows both");
     }
 
     #[test]
