@@ -8233,8 +8233,12 @@ impl App {
         }
     }
 
-    /// Opens the theme browser, or closes the active overlay.
+    /// Opens the theme browser, or closes the active overlay. Nothing
+    /// while a PDF is written (`export_runs`).
     fn toggle_theme_browser(&mut self) {
+        if self.export_runs() {
+            return;
+        }
         if self.overlay.is_some() {
             self.overlay_result(OverlayResult::Close);
         } else {
@@ -8248,8 +8252,20 @@ impl App {
         }
     }
 
-    /// Opens the settings dialog, or closes the active overlay.
+    /// Whether a PDF is being written. The overlay is then the
+    /// export's progress, and closing it cancels the export: Escape
+    /// does, as the progress says. The chord of another dialog would
+    /// cancel it with no word, minutes into a long file.
+    fn export_runs(&self) -> bool {
+        self.export.is_some()
+    }
+
+    /// Opens the settings dialog, or closes the active overlay. Nothing
+    /// while a PDF is written (`export_runs`).
     fn toggle_settings(&mut self) {
+        if self.export_runs() {
+            return;
+        }
         if self.overlay.is_some() {
             self.overlay_result(OverlayResult::Close);
         } else {
