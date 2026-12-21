@@ -2,6 +2,7 @@
 //! subsetted CID font positioned where the layout put them, and every
 //! sheet is filled with the theme background before anything else.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use cosmic_text::fontdb::ID as FaceId;
@@ -834,8 +835,8 @@ impl Builder {
         // and the groups they are of: the first of its glyphs in
         // `said`, their count, the characters its codes are to say,
         // its direction.
-        let mut said: Vec<(usize, Option<String>)> = Vec::with_capacity(glyphs.len());
-        let mut groups: Vec<(usize, usize, String, bool)> = Vec::new();
+        let mut said: Vec<(usize, Option<Cow<str>>)> = Vec::with_capacity(glyphs.len());
+        let mut groups: Vec<(usize, usize, Cow<str>, bool)> = Vec::with_capacity(glyphs.len());
         let mut at = 0;
         while at < glyphs.len() {
             let (start, end) = (glyphs[at].start, glyphs[at].end);
@@ -855,19 +856,19 @@ impl Builder {
                     if !marked[offset].1 {
                         // The pieces of a stretched arrow of a formula
                         // are several glyphs for no character.
-                        said.push((at + offset, (!group.is_empty()).then_some(own)));
+                        said.push((at + offset, (!group.is_empty()).then_some(Cow::Owned(own))));
                     }
                 }
-                wanted
+                Cow::Owned(wanted)
             } else if hidden(&glyphs[at])
                 && !group.is_empty()
                 && !group.chars().all(char::is_whitespace)
             {
                 // A character alone drawn as a space of no width.
-                String::new()
+                Cow::Borrowed("")
             } else {
-                said.push((at, (!group.is_empty()).then(|| group.to_string())));
-                group.to_string()
+                said.push((at, (!group.is_empty()).then_some(Cow::Borrowed(group))));
+                Cow::Borrowed(group)
             };
             let rtl = glyphs[at..to].iter().any(|glyph| glyph.rtl);
             groups.push((first, said.len() - first, wanted, rtl));
@@ -895,9 +896,9 @@ impl Builder {
                 let glyph = &glyphs[index];
                 let cid = entry.remapper.remap(glyph.id);
                 let says = if Some(glyph.id) == space {
-                    Some(" ".to_string())
+                    Some(Cow::Borrowed(" "))
                 } else if Some(glyph.id) == hyphen {
-                    Some("-".to_string())
+                    Some(Cow::Borrowed("-"))
                 } else {
                     own
                 };
@@ -910,7 +911,7 @@ impl Builder {
                 // use that has one: the bar of a formula drawn as a
                 // delimiter, then typed.
                 if let Some(says) = says {
-                    entry.text.entry(cid).or_insert(says);
+                    entry.text.entry(cid).or_insert_with(|| says.into_owned());
                 }
                 // The font records one width for a code, and the
                 // reader's pen moves by it at each use. It is the
@@ -935,10 +936,15 @@ impl Builder {
                 if rtl || count == 0 || wanted.is_empty() {
                     return None;
                 }
-                let says: Vec<&str> = shown[first..first + count]
+                let codes = shown[first..first + count]
                     .iter()
-                    .map(|glyph| entry.text.get(&glyph.cid).map_or("", String::as_str))
-                    .collect();
+                    .map(|glyph| entry.text.get(&glyph.cid).map_or("", String::as_str));
+                // Most groups have codes that spell their text. They
+                // need no span, and this check makes no string.
+                if spells(codes.clone(), &wanted) {
+                    return None;
+                }
+                let says: Vec<&str> = codes.collect();
                 let (range, text) = span_of(&says, &wanted)?;
                 Some((first + range.start..first + range.end, text))
             })
@@ -1728,6 +1734,21 @@ fn adjustments(ids: &[Shown], start: f32, size: f32) -> Vec<Option<f32>> {
         .collect()
 }
 
+/// Whether the codes of a group spell its text as it stands: each says
+/// something, and together they are `wanted`, byte for byte. Such a
+/// group needs no span: `span_of` gives None for it, as equal texts
+/// have equal decomposed forms.
+fn spells<'a>(codes: impl Iterator<Item = &'a str>, wanted: &str) -> bool {
+    let mut rest = wanted;
+    for code in codes {
+        match rest.strip_prefix(code) {
+            Some(after) if !code.is_empty() => rest = after,
+            _ => return false,
+        }
+    }
+    rest.is_empty()
+}
+
 /// The glyphs of a group to write with an actual text, and that text:
 /// None when the codes spell what the group is to say. `says` is what
 /// the code of each glyph says, empty for a code that says nothing.
@@ -2422,6 +2443,33 @@ mod tests {
         assert!(span_of(&["\u{928}", "\u{93c}", ""], "\u{929}").is_some());
         // Another letter is not an equivalent text.
         assert!(span_of(&["\u{928}", "\u{93c}"], "\u{92a}").is_some());
+    }
+
+    /// Codes that say a group's text as it stands need no span, which is
+    /// what `span_of` answers. A code that says nothing, another text,
+    /// or the text in another form is left to `span_of`.
+    #[test]
+    fn codes_that_spell_the_text_as_it_stands_need_no_span() {
+        let cases: [(&[&str], &str, bool); 8] = [
+            (&["a"], "a", true),
+            (&["fi"], "fi", true),
+            (&["x", "\u{304}"], "x\u{304}", true),
+            (&[" "], "\u{a0}", false),
+            (&["a", ""], "a", false),
+            (&["a"], "ab", false),
+            (&["ab"], "a", false),
+            (&["\u{928}", "\u{93c}\u{956}"], "\u{929}\u{956}", false),
+        ];
+        for (codes, wanted, spelled) in cases {
+            assert_eq!(
+                spells(codes.iter().copied(), wanted),
+                spelled,
+                "{codes:?} {wanted:?}"
+            );
+            if spelled {
+                assert_eq!(span_of(codes, wanted), None, "{codes:?} {wanted:?}");
+            }
+        }
     }
 
     /// The pieces of a stretched arrow of a formula stand side by side
