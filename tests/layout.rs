@@ -2695,10 +2695,44 @@ fn a_text_the_math_font_lacks_ends_where_the_next_text_starts() {
     assert!(gap.abs() < 0.01, "{gap} px between the text and back");
     assert_eq!(text.color, t.surface.foreground);
     assert_eq!(l.run_family(text), BODY_FAMILY);
-    // One text holds glyphs and such characters: the glyphs stay.
-    let (doc, l) = lay2("$$\\text{front测试back}$$", 800.0);
+    // One text holds words of both kinds: the words the math font draws
+    // stay its glyphs.
+    let (doc, l) = lay2("$$\\text{front 测试 back}$$", 800.0);
     assert_eq!(l.math_glyphs.len(), 9);
     assert_eq!(runs_of(&doc, &l, &["测试"]).len(), 1);
+    // A word of both kinds is one run, its Latin letters with it.
+    let (doc, l) = lay2("$$\\text{front测试back}$$", 800.0);
+    assert!(l.math_glyphs.is_empty());
+    let word = runs_of(&doc, &l, &["front测试back"]);
+    assert_eq!(word.len(), 1);
+    assert_eq!(l.run_family(word[0]), BODY_FAMILY);
+}
+
+/// A right-to-left text of a formula is one run, which the shaper
+/// orders: its words are not cut at a comma, a digit or a non-joiner,
+/// and an emoji is not cut from its skin tone. The read of Task 574.
+#[test]
+fn a_right_to_left_text_of_a_formula_is_one_run() {
+    for text in [
+        "שלום, עולם",
+        "سنة 808 هـ",
+        "می\u{200C}شود",
+        "☝\u{1F3FD}",
+        "⛹\u{200D}♀\u{FE0F}",
+    ] {
+        let (doc, l) = lay2(&format!("$$x + \\text{{{text}}} + y$$"), 800.0);
+        let runs: Vec<&TextRun> = l.runs.iter().collect();
+        assert_eq!(runs.len(), 1, "{text:?}");
+        assert_eq!(l.run_text(&doc, runs[0]), text);
+        assert_eq!(l.math_glyphs.len(), 4, "{text:?}: x, two signs and y");
+        let mut glyphs: Vec<f32> = l.math_glyphs.iter().map(|g| g.x).collect();
+        glyphs.sort_by(|a, b| a.total_cmp(b));
+        let run = runs[0];
+        assert!(
+            glyphs[1] < run.x && run.x + run.width < glyphs[2],
+            "{text:?}"
+        );
+    }
 }
 
 /// A color of the formula applies to the text the math font lacks.

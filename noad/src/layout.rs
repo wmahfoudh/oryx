@@ -763,65 +763,20 @@ impl Ctx<'_> {
 
     /// Upright text: `\text{...}` and operator names, each character its
     /// own glyph with no italic remap, spaces taking the font's space
-    /// advance. A character the font cannot draw degrades the whole run
-    /// to a literal.
-    /// Upright text: a glyph of the math font for each character it has,
-    /// at the font's advance. The characters it lacks are text the host
-    /// draws (`LiteralKind::Text`): a run of them is one literal, with
-    /// the spaces between its words, so that the host shapes whole a
-    /// script that joins its letters or reads right to left.
+    /// advance. A text with a character the font lacks is laid out by
+    /// `host_text_box`.
     fn text_box(&self, text: &str, atom: &Atom, style: MathStyle) -> LaidBox {
         let u = self.unit(style);
-        let em = self.em(style);
-        let chars: Vec<char> = text.chars().collect();
-        let host = self.host_drawn(&chars);
         let mut geom = MathLayout::default();
         let mut x = 0.0;
         let mut italic = 0.0;
-        let mut i = 0;
-        while i < chars.len() {
-            if host[i] {
-                // The run ends at the last such character that spaces
-                // alone part from this one.
-                let mut end = i;
-                let mut next = i + 1;
-                while next < chars.len() && (host[next] || chars[next] == ' ') {
-                    if host[next] {
-                        end = next;
-                    }
-                    next += 1;
-                }
-                let run: String = chars[i..=end].iter().collect();
-                let width = self.font.measure_literal(&run, LiteralKind::Text, em);
-                geom.literals.push(Literal {
-                    text: run,
-                    kind: LiteralKind::Text,
-                    x,
-                    y: 0.0,
-                    size: em,
-                    width,
-                    source: atom.nucleus_span.clone(),
-                    color: None,
-                });
-                geom.ascent = geom.ascent.max(em * 0.8);
-                geom.descent = geom.descent.max(em * 0.2);
-                x += width;
-                italic = 0.0;
-                i = end + 1;
-                continue;
-            }
-            let c = chars[i];
-            i += 1;
+        for c in text.chars() {
             if c == ' ' {
-                x += match self.font.glyph(' ') {
-                    Some(g) => self.font.advance(g) * u,
-                    None => 0.25 * em,
-                };
+                x += self.text_space(style);
                 continue;
             }
-            // A character the host does not draw has a glyph.
             let Some(glyph) = self.font.glyph(c) else {
-                continue;
+                return self.host_text_box(text, atom, style);
             };
             self.push_glyph(&mut geom, glyph, x, 0.0, style, Some(c), &atom.nucleus_span);
             x += self.font.advance(glyph) * u;
@@ -831,28 +786,114 @@ impl Ctx<'_> {
         LaidBox { geom, italic }
     }
 
-    /// Which characters of a text the host draws: those the font lacks,
-    /// and what is shaped with them. A mark, the joiner or a variation
-    /// selector goes with the character before it, the character after
-    /// a joiner with the joiner, and a base with the mark the font lacks
-    /// after it. A space is never the host's on its own.
-    fn host_drawn(&self, chars: &[char]) -> Vec<bool> {
-        let mut host: Vec<bool> = chars
-            .iter()
-            .map(|&c| c != ' ' && self.font.glyph(c).is_none())
-            .collect();
-        for i in 1..chars.len() {
-            let joined = joins_previous(chars[i]) || chars[i - 1] == JOINER;
-            if host[i - 1] && joined && chars[i] != ' ' {
-                host[i] = true;
+    /// The advance of a space of a text: the font's, or a quarter of an
+    /// em.
+    fn text_space(&self, style: MathStyle) -> f32 {
+        match self.font.glyph(' ') {
+            Some(g) => self.font.advance(g) * self.unit(style),
+            None => 0.25 * self.em(style),
+        }
+    }
+
+    /// A text with a character the math font lacks. The words the font
+    /// draws whole are its glyphs. The others are text the host draws
+    /// (`LiteralKind::Text`), and those that spaces alone part are one
+    /// literal with these spaces, shaped once. A word goes to the host
+    /// whole: what a mark, a joiner or a skin tone does to its base is
+    /// the shaper's to decide, and noad has no table for it. For the
+    /// same reason a text with a right-to-left character goes whole,
+    /// less the spaces at its two ends: the order of its words, its
+    /// digits and its commas is the shaper's.
+    fn host_text_box(&self, text: &str, atom: &Atom, style: MathStyle) -> LaidBox {
+        let u = self.unit(style);
+        let space = self.text_space(style);
+        let whole = text.chars().any(reads_right_to_left);
+        let mut geom = MathLayout::default();
+        let mut x = 0.0;
+        let mut italic = 0.0;
+        // The text for the host that is still open, as a range of
+        // `text`, and the spaces met since the last word.
+        let mut open: Option<Range<usize>> = None;
+        let mut spaces = 0usize;
+        let mut glyphs: Vec<(char, crate::font::GlyphId)> = Vec::new();
+        let mut start = 0;
+        for (n, word) in text.split(' ').enumerate() {
+            if n > 0 {
+                spaces += 1;
+            }
+            let range = start..start + word.len();
+            start = range.end + 1;
+            if word.is_empty() {
+                continue;
+            }
+            glyphs.clear();
+            let mut drawn = !whole;
+            if drawn {
+                for c in word.chars() {
+                    let Some(glyph) = self.font.glyph(c) else {
+                        drawn = false;
+                        break;
+                    };
+                    glyphs.push((c, glyph));
+                }
+            }
+            if !drawn {
+                // The spaces before the word are inside an open text,
+                // and the math font's before a new one.
+                match &mut open {
+                    Some(host) => host.end = range.end,
+                    None => {
+                        x += spaces as f32 * space;
+                        open = Some(range);
+                    }
+                }
+                spaces = 0;
+                continue;
+            }
+            if let Some(host) = open.take() {
+                x += self.push_host_text(&mut geom, &text[host], x, atom, style);
+            }
+            x += spaces as f32 * space;
+            spaces = 0;
+            for &(c, glyph) in &glyphs {
+                self.push_glyph(&mut geom, glyph, x, 0.0, style, Some(c), &atom.nucleus_span);
+                x += self.font.advance(glyph) * u;
+                italic = self.font.italic_correction(glyph) * u;
             }
         }
-        for i in (1..chars.len()).rev() {
-            if host[i] && joins_previous(chars[i]) && chars[i - 1] != ' ' {
-                host[i - 1] = true;
-            }
+        if let Some(host) = open.take() {
+            x += self.push_host_text(&mut geom, &text[host], x, atom, style);
+            italic = 0.0;
         }
-        host
+        geom.width = x + spaces as f32 * space;
+        LaidBox { geom, italic }
+    }
+
+    /// Adds a text the host draws to `geom` at `x`, and answers its
+    /// width, the one the host measures.
+    fn push_host_text(
+        &self,
+        geom: &mut MathLayout,
+        text: &str,
+        x: f32,
+        atom: &Atom,
+        style: MathStyle,
+    ) -> f32 {
+        let em = self.em(style);
+        let width = self.font.measure_literal(text, LiteralKind::Text, em);
+        geom.literals.push(Literal {
+            text: text.to_string(),
+            kind: LiteralKind::Text,
+            x,
+            y: 0.0,
+            size: em,
+            width,
+            source: atom.nucleus_span.clone(),
+            color: None,
+        });
+        geom.ascent = geom.ascent.max(em * 0.8);
+        geom.descent = geom.descent.max(em * 0.2);
+        width
     }
 
     /// Rule 12 with the MATH table's attachment points: the base sets
@@ -1631,25 +1672,25 @@ fn paint(
     }
 }
 
-/// Whether a character is shaped with the one before it: a combining
-/// mark, the joiner, a variation selector.
-fn joins_previous(c: char) -> bool {
+/// Whether a character makes a text read right to left: a character of
+/// a right-to-left block (Hebrew, Arabic, Syriac, Thaana, NKo, their
+/// presentation forms, the right-to-left scripts of the higher planes),
+/// or a control that turns a text (the right-to-left mark, embedding,
+/// override and isolate).
+fn reads_right_to_left(c: char) -> bool {
     matches!(
         c,
-        '\u{0300}'..='\u{036F}'
-            | '\u{1AB0}'..='\u{1AFF}'
-            | '\u{1DC0}'..='\u{1DFF}'
-            | '\u{20D0}'..='\u{20FF}'
-            | JOINER
-            | '\u{FE00}'..='\u{FE0F}'
-            | '\u{FE20}'..='\u{FE2F}'
-            | '\u{E0100}'..='\u{E01EF}'
+        '\u{0590}'..='\u{08FF}'
+            | '\u{FB1D}'..='\u{FDFF}'
+            | '\u{FE70}'..='\u{FEFE}'
+            | '\u{10800}'..='\u{10FFF}'
+            | '\u{1E800}'..='\u{1EFFF}'
+            | '\u{200F}'
+            | '\u{202B}'
+            | '\u{202E}'
+            | '\u{2067}'
     )
 }
-
-/// The zero-width joiner: the character after it is shaped with the one
-/// before it.
-const JOINER: char = '\u{200D}';
 
 /// Translates `src` by (dx, dy) into `dst`, extending the vertical extents.
 /// Widths stay the caller's business.
@@ -1990,25 +2031,46 @@ mod tests {
         assert!(b.x + EPS >= lit.x + lit.width, "b starts after the text");
     }
 
-    /// `\text{}` keeps the glyphs of the math font around the characters
-    /// it lacks. Their run goes to the host as one text, with the space
-    /// between its words, and the glyphs after it start at its end.
+    /// `\text{}` keeps the glyphs of the math font for the words it
+    /// draws whole. The words with a character it lacks go to the host
+    /// as one text, with the space between them, and the glyphs after
+    /// it start a space after its end.
     #[test]
-    fn a_text_keeps_its_glyphs_around_the_characters_the_font_lacks() {
-        let l = lay("\\text{front\u{6D4B}\u{8BD5} \u{5185}\u{5BB9}back}");
+    fn a_text_keeps_its_glyphs_around_the_words_for_the_host() {
+        let l = lay("\\text{front \u{6D4B}\u{8BD5} \u{5185}\u{5BB9} back}");
         assert_eq!(drawn(&l), "frontback");
         assert_eq!(l.literals.len(), 1);
         let lit = &l.literals[0];
         let host = "\u{6D4B}\u{8BD5} \u{5185}\u{5BB9}";
         assert_eq!((lit.text.as_str(), lit.kind), (host, LiteralKind::Text));
-        let front: f32 = "front".chars().map(adv).sum();
-        let back: f32 = "back".chars().map(adv).sum();
+        let front: f32 = "front ".chars().map(adv).sum();
+        let back: f32 = " back".chars().map(adv).sum();
         assert!((lit.x - front).abs() < EPS);
         assert!((lit.width - text_width(host)).abs() < EPS);
         let b = l.glyphs.iter().find(|g| g.ch == Some('b')).unwrap();
-        assert!((b.x - (front + lit.width)).abs() < EPS);
+        assert!((b.x - (front + lit.width + adv(' '))).abs() < EPS);
         assert!((l.width - (front + lit.width + back)).abs() < EPS);
         assert!(l.ascent >= 0.8 * SIZE - EPS && l.descent >= 0.2 * SIZE - EPS);
+    }
+
+    /// A text the font draws whole is its glyphs alone, each at the end
+    /// of the one before it.
+    #[test]
+    fn a_text_the_font_draws_whole_is_glyphs_alone() {
+        let text = "if  and only if ";
+        let l = lay(&format!("\\text{{{text}}}"));
+        assert!(l.literals.is_empty());
+        assert_eq!(drawn(&l), "ifandonlyif");
+        let mut x = 0.0;
+        let mut glyphs = l.glyphs.iter();
+        for c in text.chars() {
+            if c != ' ' {
+                let g = glyphs.next().unwrap();
+                assert!((g.x - x).abs() < EPS, "{c} at {} for {x}", g.x);
+            }
+            x += adv(c);
+        }
+        assert!((l.width - x).abs() < EPS);
     }
 
     /// A text of such characters alone is one text for the host, and a
@@ -2029,31 +2091,227 @@ mod tests {
         assert!((b.x - (lit.x + lit.width + adv(' '))).abs() < EPS);
     }
 
-    /// A combining mark the font lacks takes its base to the host, and
-    /// a joiner the font has stays with the characters it joins.
+    /// A word with a character the font lacks goes to the host whole,
+    /// with the characters the font has: the host shapes a mark, a
+    /// joiner or a skin tone with its base.
     #[test]
-    fn a_mark_the_font_lacks_takes_its_base_to_the_host() {
+    fn a_word_with_a_character_the_font_lacks_is_the_host_s_whole() {
         use crate::MathFont as _;
         let f = font();
         let mark = ['\u{036F}', '\u{FE0F}', '\u{1AB0}']
             .into_iter()
             .find(|c| f.glyph(*c).is_none())
             .expect("a mark the test font lacks");
-        let l = lay(&format!("\\text{{ax{mark}b}}"));
-        assert_eq!(drawn(&l), "ab");
-        assert_eq!(l.literals.len(), 1);
-        assert_eq!(l.literals[0].text, format!("x{mark}"));
-        // A joined emoji: the joiner is in the test font, its people are
-        // not, and the three go to the host as one text.
-        assert!(
-            f.glyph('\u{200D}').is_some(),
-            "the test font has the joiner"
-        );
-        let family = "\u{1F468}\u{200D}\u{1F469}";
-        let l = lay(&format!("\\text{{a{family}b}}"));
-        assert_eq!(drawn(&l), "ab");
-        assert_eq!(l.literals.len(), 1);
-        assert_eq!(l.literals[0].text, family);
+        // The hand, the runner, the joiner and the female sign are in
+        // the test font. The tone, the selector and the people are not.
+        for c in ['\u{261D}', '\u{26F9}', '\u{200D}', '\u{2640}'] {
+            assert!(f.glyph(c).is_some(), "the test font has {c:?}");
+        }
+        let words = [
+            "front\u{6D4B}\u{8BD5}back".to_string(),
+            "\u{7B2C}1\u{9879}".to_string(),
+            format!("x{mark}y"),
+            "\u{261D}\u{1F3FD}".to_string(),
+            "\u{26F9}\u{200D}\u{2640}\u{FE0F}".to_string(),
+            "\u{1F468}\u{200D}\u{1F469}".to_string(),
+        ];
+        for word in words {
+            let l = lay(&format!("\\text{{a {word} b}}"));
+            assert_eq!(drawn(&l), "ab", "{word:?}");
+            assert_eq!(l.literals.len(), 1, "{word:?}");
+            assert_eq!(l.literals[0].text, word);
+        }
+    }
+
+    /// A text with a right-to-left character goes to the host whole,
+    /// its Latin words, its digits and its commas too: the shaper
+    /// orders them. The spaces at its two ends stay the math font's.
+    #[test]
+    fn a_right_to_left_text_is_the_host_s_whole() {
+        let texts = [
+            "\u{05E9}\u{05DC}\u{05D5}\u{05DD}, \u{05E2}\u{05D5}\u{05DC}\u{05DD}",
+            "\u{0633}\u{0646}\u{0629} 808 \u{0647}\u{0640}",
+            "\u{0645}\u{06CC}\u{200C}\u{0634}\u{0648}\u{062F}",
+            "if \u{05E9}\u{05DC}\u{05D5}\u{05DD}, 12 then",
+            "\u{202E}abc def",
+        ];
+        for text in texts {
+            let l = lay(&format!("\\text{{{text}}}"));
+            assert!(l.glyphs.is_empty(), "{text:?}");
+            assert_eq!(l.literals.len(), 1, "{text:?}");
+            let lit = &l.literals[0];
+            assert_eq!((lit.text.as_str(), lit.kind), (text, LiteralKind::Text));
+            assert!((l.width - text_width(text)).abs() < EPS, "{text:?}");
+        }
+        let text = texts[0];
+        let l = lay(&format!("\\text{{ {text}  }}"));
+        assert!(l.glyphs.is_empty());
+        let lit = &l.literals[0];
+        assert_eq!(lit.text, text);
+        assert!((lit.x - adv(' ')).abs() < EPS);
+        assert!((l.width - (lit.width + 3.0 * adv(' '))).abs() < EPS);
+    }
+
+    #[test]
+    fn the_right_to_left_characters_are_named_by_their_blocks() {
+        let turns = [
+            '\u{0590}',
+            '\u{05D0}',
+            '\u{0627}',
+            '\u{0710}',
+            '\u{0780}',
+            '\u{07CA}',
+            '\u{08FF}',
+            '\u{FB1D}',
+            '\u{FDFC}',
+            '\u{FE70}',
+            '\u{FEFC}',
+            '\u{10800}',
+            '\u{1E900}',
+            '\u{200F}',
+            '\u{202B}',
+            '\u{202E}',
+            '\u{2067}',
+        ];
+        for c in turns {
+            assert!(reads_right_to_left(c), "{c:?}");
+        }
+        let stays = [
+            'a',
+            ' ',
+            ',',
+            '8',
+            '\u{00E9}',
+            '\u{058F}',
+            '\u{0900}',
+            '\u{6D4B}',
+            '\u{200C}',
+            '\u{200D}',
+            '\u{200E}',
+            '\u{202A}',
+            '\u{202D}',
+            '\u{2066}',
+            '\u{FB1C}',
+            '\u{FE6F}',
+            '\u{FEFF}',
+            '\u{11000}',
+            '\u{1E7FF}',
+            '\u{1F000}',
+            '\u{1F3FD}',
+        ];
+        for c in stays {
+            assert!(!reads_right_to_left(c), "{c:?}");
+        }
+    }
+
+    /// A piece of a text, as the model below gives it.
+    #[derive(Debug, PartialEq)]
+    enum Piece {
+        Glyph(char),
+        Space,
+        Host(String),
+    }
+
+    /// What a text gives, worked out character by character: a flag on
+    /// each character the host draws, then the pieces in order.
+    fn pieces(text: &str) -> Vec<Piece> {
+        use crate::MathFont as _;
+        let f = font();
+        let chars: Vec<char> = text.chars().collect();
+        let lacks = |c: char| c != ' ' && f.glyph(c).is_none();
+        let mut host = vec![false; chars.len()];
+        if chars.iter().any(|&c| lacks(c)) {
+            let turned = chars.iter().any(|&c| reads_right_to_left(c));
+            // A character of a word is the host's when the word holds a
+            // character the font lacks, or when the text is turned.
+            let mut i = 0;
+            while i < chars.len() {
+                if chars[i] == ' ' {
+                    i += 1;
+                    continue;
+                }
+                let end = (i..chars.len())
+                    .find(|&k| chars[k] == ' ')
+                    .unwrap_or(chars.len());
+                if turned || chars[i..end].iter().any(|&c| lacks(c)) {
+                    host[i..end].fill(true);
+                }
+                i = end;
+            }
+            // A space is the host's when the nearest characters that
+            // are not spaces, on its two sides, are the host's.
+            for i in 0..chars.len() {
+                if chars[i] != ' ' {
+                    continue;
+                }
+                let before = (0..i).rev().find(|&k| chars[k] != ' ');
+                let after = (i..chars.len()).find(|&k| chars[k] != ' ');
+                if let (Some(b), Some(a)) = (before, after) {
+                    host[i] = host[b] && host[a];
+                }
+            }
+        }
+        let mut out: Vec<Piece> = Vec::new();
+        for (i, &c) in chars.iter().enumerate() {
+            match (host[i], out.last_mut()) {
+                (true, Some(Piece::Host(text))) => text.push(c),
+                (true, _) => out.push(Piece::Host(c.to_string())),
+                (false, _) if c == ' ' => out.push(Piece::Space),
+                (false, _) => out.push(Piece::Glyph(c)),
+            }
+        }
+        out
+    }
+
+    /// Each text of up to five characters of a small alphabet (a letter,
+    /// a space, a character the font lacks, a right-to-left one) gives
+    /// the pieces of the model, each at the end of the one before it.
+    #[test]
+    fn a_text_is_laid_out_as_its_model_says() {
+        let alphabet = ['a', ' ', '\u{6D4B}', '\u{05E9}'];
+        let mut texts = vec![String::new()];
+        let mut from = 0;
+        for _ in 0..5 {
+            let until = texts.len();
+            for k in from..until {
+                for c in alphabet {
+                    let mut longer = texts[k].clone();
+                    longer.push(c);
+                    texts.push(longer);
+                }
+            }
+            from = until;
+        }
+        assert_eq!(texts.len(), 1365);
+        for text in &texts {
+            let l = lay(&format!("\\text{{{text}}}"));
+            let mut glyphs = l.glyphs.iter();
+            let mut literals = l.literals.iter();
+            let mut x = 0.0;
+            for piece in pieces(text) {
+                match piece {
+                    Piece::Space => x += adv(' '),
+                    Piece::Glyph(c) => {
+                        let g = glyphs.next().unwrap_or_else(|| panic!("{text:?}: no {c}"));
+                        assert_eq!(g.ch, Some(c), "{text:?}");
+                        assert!((g.x - x).abs() < EPS, "{text:?}: {c} at {}", g.x);
+                        x += adv(c);
+                    }
+                    Piece::Host(host) => {
+                        let lit = literals
+                            .next()
+                            .unwrap_or_else(|| panic!("{text:?}: no {host:?}"));
+                        assert_eq!(lit.text, host, "{text:?}");
+                        assert!((lit.x - x).abs() < EPS, "{text:?}: {host:?} at {}", lit.x);
+                        assert!((lit.width - text_width(&host)).abs() < EPS);
+                        x += lit.width;
+                    }
+                }
+            }
+            assert!(glyphs.next().is_none(), "{text:?}: a glyph too many");
+            assert!(literals.next().is_none(), "{text:?}: a text too many");
+            assert!((l.width - x).abs() < EPS, "{text:?}: {} wide", l.width);
+        }
     }
 
     /// A color applies to the text the host draws, as to the glyphs.
