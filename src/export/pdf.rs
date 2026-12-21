@@ -170,12 +170,39 @@ struct Embedded {
 /// A font the export needs, the glyphs it must carry, what they say and
 /// how wide they are. The widths are the face's own advances, and
 /// `show` steps the pen wherever the shaper put a glyph elsewhere.
+/// `text` and `widths` are by code: `GlyphRemapper` numbers the codes
+/// 0, 1, 2 in the order of their first use.
 struct FaceUse {
     remapper: GlyphRemapper,
-    text: HashMap<u16, String>,
-    widths: HashMap<u16, f32>,
+    /// What each code says. A later use can fill a None. An empty text
+    /// is a code that says nothing, and stays so.
+    text: Vec<Option<String>>,
+    /// The width the font records for each code, None before its use.
+    widths: Vec<Option<f32>>,
     id: Ref,
     index: usize,
+}
+
+impl FaceUse {
+    /// The place of `cid` in `text` and `widths`, made at its first use.
+    fn slot(&mut self, cid: u16) -> usize {
+        let at = usize::from(cid);
+        if self.text.len() <= at {
+            self.text.resize(at + 1, None);
+            self.widths.resize(at + 1, None);
+        }
+        at
+    }
+
+    /// What the code `cid` says, None if it says nothing yet.
+    fn said(&self, cid: u16) -> Option<&str> {
+        self.text.get(usize::from(cid))?.as_deref()
+    }
+
+    /// The width the font records for `cid`, None before its use.
+    fn width(&self, cid: u16) -> Option<f32> {
+        self.widths.get(usize::from(cid)).copied().flatten()
+    }
 }
 
 /// One glyph to write: its code in the subset of its face, where it
@@ -885,8 +912,8 @@ impl Builder {
         let alloc = &mut self.alloc;
         let entry = self.faces.entry(font).or_insert_with(|| FaceUse {
             remapper: GlyphRemapper::new(),
-            text: HashMap::new(),
-            widths: HashMap::new(),
+            text: Vec::new(),
+            widths: Vec::new(),
             id: alloc.next(),
             index: count,
         });
@@ -895,6 +922,7 @@ impl Builder {
             .map(|(index, own)| {
                 let glyph = &glyphs[index];
                 let cid = entry.remapper.remap(glyph.id);
+                let at = entry.slot(cid);
                 let says = if Some(glyph.id) == space {
                     Some(Cow::Borrowed(" "))
                 } else if Some(glyph.id) == hyphen {
@@ -911,7 +939,7 @@ impl Builder {
                 // use that has one: the bar of a formula drawn as a
                 // delimiter, then typed.
                 if let Some(says) = says {
-                    entry.text.entry(cid).or_insert_with(|| says.into_owned());
+                    entry.text[at].get_or_insert_with(|| says.into_owned());
                 }
                 // The font records one width for a code, and the
                 // reader's pen moves by it at each use. It is the
@@ -919,7 +947,7 @@ impl Builder {
                 // back from it: a width taken from a use could be a
                 // kerned one, and the step forward at the next use
                 // reads as a space between two letters.
-                let recorded = *entry.widths.entry(cid).or_insert_with(|| {
+                let recorded = *entry.widths[at].get_or_insert_with(|| {
                     face_advance(fonts, font, glyph.id)
                         .unwrap_or(glyph.width * GLYPH_UNITS / segment.size)
                 });
@@ -938,7 +966,7 @@ impl Builder {
                 }
                 let codes = shown[first..first + count]
                     .iter()
-                    .map(|glyph| entry.text.get(&glyph.cid).map_or("", String::as_str));
+                    .map(|glyph| entry.said(glyph.cid).unwrap_or(""));
                 // Most groups have codes that spell their text. They
                 // need no span, and this check makes no string.
                 if spells(codes.clone(), &wanted) {
@@ -2014,7 +2042,7 @@ fn write_face(
     // The width `register` recorded for each code, the face's own
     // advance: `show` walked its pen by the same widths.
     let widths: Vec<f32> = (0..gids.len() as u16)
-        .map(|cid| use_.widths.get(&cid).copied().unwrap_or(0.0))
+        .map(|cid| use_.width(cid).unwrap_or(0.0))
         .collect();
 
     let mut chunk = Chunk::new();
@@ -2092,16 +2120,15 @@ fn write_face(
     stream.finish();
     sink.object(data_id, &chunk);
 
-    // Pairs in cid order, so the cmap's bytes never depend on the map's
-    // hashing.
+    // The pairs in the order of the codes, the order of `text`.
     let mut cmap = UnicodeCmap::new(Name(b"Custom"), system);
-    let mut pairs: Vec<(&u16, &String)> = use_.text.iter().collect();
-    pairs.sort_unstable();
-    for (cid, text) in pairs {
+    for (cid, text) in use_.text.iter().enumerate() {
+        let Some(text) = text else { continue };
+        let cid = cid as u16;
         let mut chars = text.chars();
         match (chars.next(), chars.next()) {
-            (Some(one), None) => cmap.pair(*cid, one),
-            (Some(_), Some(_)) => cmap.pair_with_multiple(*cid, text.chars()),
+            (Some(one), None) => cmap.pair(cid, one),
+            (Some(_), Some(_)) => cmap.pair_with_multiple(cid, text.chars()),
             _ => {}
         }
     }
@@ -2309,14 +2336,14 @@ mod tests {
             }
             let written = builder.register(&fonts, segment, text);
             let ids = written.glyphs;
-            let widths = &builder.faces[&written.font].widths;
+            let use_ = &builder.faces[&written.font];
             let mut pen = segment.x;
             for (glyph, back) in ids.iter().zip(adjustments(&ids, segment.x, segment.size)) {
                 if let Some(back) = back {
                     pen -= back * segment.size / GLYPH_UNITS;
                 }
                 places.push((pen, glyph.x, glyph.cid, back));
-                pen += widths[&glyph.cid] * segment.size / GLYPH_UNITS;
+                pen += use_.width(glyph.cid).unwrap() * segment.size / GLYPH_UNITS;
             }
         }
         (places, varied)
@@ -2370,9 +2397,9 @@ mod tests {
         assert_eq!(first.spans, [(1..2, String::new())]);
         let second = builder.register(&fonts, &segment(&[z]), "z");
         assert_eq!(second.spans, [(0..1, "z".to_string())]);
-        let texts = &builder.faces[&Embedded { face, weight: None }].text;
-        assert_eq!(texts[&first.glyphs[0].cid], "q");
-        assert_eq!(texts[&first.glyphs[1].cid], "");
+        let use_ = &builder.faces[&Embedded { face, weight: None }];
+        assert_eq!(use_.said(first.glyphs[0].cid), Some("q"));
+        assert_eq!(use_.said(first.glyphs[1].cid), Some(""));
     }
 
     /// A span holds the glyphs whose codes do not say their part, not
@@ -2520,9 +2547,9 @@ mod tests {
         assert!(pieces.spans.is_empty(), "{:?}", pieces.spans);
         let typed = builder.register(&fonts, &segment(&[z], 1), "z");
         assert!(typed.spans.is_empty(), "{:?}", typed.spans);
-        let texts = &builder.faces[&Embedded { face, weight: None }].text;
-        assert_eq!(texts[&typed.glyphs[0].cid], "z");
-        assert!(!texts.contains_key(&pieces.glyphs[0].cid));
+        let use_ = &builder.faces[&Embedded { face, weight: None }];
+        assert_eq!(use_.said(typed.glyphs[0].cid), Some("z"));
+        assert_eq!(use_.said(pieces.glyphs[0].cid), None);
     }
 
     /// A font file with `glyphs` glyphs and no more than the tables a
@@ -2677,7 +2704,9 @@ mod tests {
             let segment = &segments[0];
             let written = builder.register(&fonts, segment, "HHHHHH");
             assert_eq!(written.font.weight, Some(kept), "weight {asked}");
-            let recorded = builder.faces[&written.font].widths[&written.glyphs[0].cid];
+            let recorded = builder.faces[&written.font]
+                .width(written.glyphs[0].cid)
+                .unwrap();
             let wanted = advance_at(&fonts, kept, segment.glyphs[0].id);
             assert!(
                 (recorded - wanted).abs() < 0.001,
