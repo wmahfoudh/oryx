@@ -6619,9 +6619,10 @@ fn front_cell(
 #[allow(clippy::too_many_arguments)]
 /// noad's font handle: the embedded STIX face answers every metric and
 /// glyph question, and the layout's shaper measures the literals the
-/// engine renders itself as runs, each in the family of its kind
-/// (`literal_family`). A literal so takes the width it is drawn at,
-/// whichever face the family or the system gives its characters.
+/// engine renders itself as runs, each in the family of its kind and
+/// its script (`literal_family`). A literal so takes the width it is
+/// drawn at, whichever face the family or the system gives its
+/// characters.
 struct OryxMathFont<'a> {
     stix: noad::font::TtfMathFont<'static>,
     fonts: std::cell::RefCell<&'a mut FontStore>,
@@ -6666,11 +6667,16 @@ fn layout_formula(
 
 /// The family a literal of a formula is drawn in. TeX shown as written
 /// is in the code family. Text the math font lacks is the formula's own
-/// text, in the body family, the document's font.
-fn literal_family(cfg: &ViewConfig, kind: noad::font::LiteralKind) -> &str {
+/// text: Arabic and Hebrew in their designated faces, as on the page,
+/// any other text in the body family, the document's font. A literal is
+/// one run in one family, so a text that holds both scripts takes the
+/// face of the first.
+fn literal_family<'a>(cfg: &'a ViewConfig, kind: noad::font::LiteralKind, text: &str) -> &'a str {
     match kind {
         noad::font::LiteralKind::Source => &cfg.code_family,
-        noad::font::LiteralKind::Text => &cfg.body_family,
+        noad::font::LiteralKind::Text => {
+            crate::style::fonts::script_family(text).unwrap_or(&cfg.body_family)
+        }
     }
 }
 
@@ -6717,19 +6723,19 @@ impl noad::MathFont for OryxMathFont<'_> {
             .entry((kind, size.to_bits(), text.to_string()))
             .or_insert_with(|| {
                 let mut fonts = self.fonts.borrow_mut();
-                let family = literal_family(self.cfg, kind);
+                let family = literal_family(self.cfg, kind, text);
                 side_text_lines(&mut fonts, self.cfg, family, text, size)
             });
         widest(lines)
     }
 }
 
-/// Emits a laid-out equation into the document at `x` with its baseline at
-/// `baseline`: glyphs into the math vector in their color or the foreground ink, rules as
-/// filled rects, and literals as runs in the family of their kind. TeX
-/// shown as written is in the theme's math color, which is that role's
-/// job under rendered math. Text the math font lacks is in the ink, or
-/// in the color the formula gave it.
+/// Emits a laid-out equation into the document at `x` with its baseline
+/// at `baseline`: glyphs into the math vector in their color or the
+/// foreground ink, rules as filled rects, and literals as runs in their
+/// family (`literal_family`). TeX shown as written is in the theme's
+/// math color, which is that role's job under rendered math. Text the
+/// math font lacks is in the ink, or in the color the formula gave it.
 #[allow(clippy::too_many_arguments)]
 fn emit_math_layout(
     fonts: &mut FontStore,
@@ -6787,7 +6793,7 @@ fn emit_math_layout(
             noad::font::LiteralKind::Source => theme.text.math,
             noad::font::LiteralKind::Text => color(lit.color),
         };
-        let family = literal_family(cfg, lit.kind);
+        let family = literal_family(cfg, lit.kind, &lit.text);
         // The lines the measure shaped. A formula reduced to its column
         // has its literals at another size: those are shaped again.
         let key = (lit.kind, lit.size.to_bits(), lit.text.clone());
@@ -9200,8 +9206,15 @@ mod tests {
             noad::font::LiteralKind::Source,
             noad::font::LiteralKind::Text,
         ] {
-            let family = literal_family(&cfg, kind).to_string();
-            for text in ["\\foobar", "测试 内容", "مقدمة ابن خلدون", "x\u{036F}"] {
+            for text in [
+                "\\foobar",
+                "测试 内容",
+                "مقدمة ابن خلدون",
+                "שלום, עולם",
+                "if שלום then 12",
+                "x\u{036F}",
+            ] {
+                let family = literal_family(&cfg, kind, text).to_string();
                 for size in [22.0, 15.4, 7.7] {
                     let lines = side_text_lines(&mut fonts, &cfg, &family, text, size);
                     let measured = widest(&lines);
@@ -9218,6 +9231,44 @@ mod tests {
                         side_text_runs(&lines, &cfg, &family, text, size, white, &mut kept);
                     assert_eq!(from_lines, runs, "{text:?} in {family} at {size}");
                 }
+            }
+        }
+    }
+
+    /// Arabic and Hebrew in a formula are drawn in the faces the page
+    /// gives these scripts, the word in the paragraph and the same word
+    /// in the formula in one family. A text with both takes the face of
+    /// the first, its Latin words with it. Any other text the math font
+    /// lacks stays in the body family, and TeX shown as written in the
+    /// code family.
+    #[test]
+    fn arabic_and_hebrew_in_a_formula_take_the_page_s_faces() {
+        use crate::style::fonts::{ARABIC_FAMILY, BODY_FAMILY, CODE_FAMILY, HEBREW_FAMILY};
+        let cases = [
+            ("مقدمة $\\text{مقدمة}$", "مقدمة", 2, ARABIC_FAMILY),
+            ("שלום $\\text{שלום}$", "שלום", 2, HEBREW_FAMILY),
+            ("$$\\text{سنة 808 هـ}$$", "سنة 808 هـ", 1, ARABIC_FAMILY),
+            (
+                "$$\\text{if שלום then مرحبا}$$",
+                "if שלום then مرحبا",
+                1,
+                HEBREW_FAMILY,
+            ),
+            ("$$x + م$$", "م", 1, ARABIC_FAMILY),
+            ("$$\\text{测试}$$", "测试", 1, BODY_FAMILY),
+            ("$$\\foobar$$", "\\foobar", 1, CODE_FAMILY),
+        ];
+        for (source, text, count, family) in cases {
+            let doc = markdown::parse(source);
+            let lay = lay_of(&doc);
+            let runs: Vec<&TextRun> = lay
+                .runs
+                .iter()
+                .filter(|r| lay.run_text(&doc, r).trim() == text)
+                .collect();
+            assert_eq!(runs.len(), count, "{source:?}");
+            for run in runs {
+                assert_eq!(lay.run_family(run), family, "{source:?}");
             }
         }
     }

@@ -161,7 +161,7 @@
 #### Math
 
 - Chinese, Japanese and Korean text in a formula now has the room it needs, inside `\text{...}` and outside it. Before, the characters overlapped each other and the text after them.
-- In a formula, a character that the math font does not have is now drawn in the body font, in the color of the formula. A `\text{...}` keeps the math font for its other characters. Before, the whole `\text{...}` was drawn in the code font, in the color of an unknown command.
+- In a formula, a character that the math font does not have is now drawn in the body font, in the color of the formula. Arabic and Hebrew use Amiri and David Libre, as in a paragraph. A `\text{...}` keeps the math font for its other words. Before, the whole `\text{...}` was drawn in the code font, in the color of an unknown command.
 
 #### Windows
 

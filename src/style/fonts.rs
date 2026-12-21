@@ -203,6 +203,14 @@ pub fn script_segments(text: &str) -> Vec<(std::ops::Range<usize>, Option<&'stat
     out
 }
 
+/// The designated family of a text that one face draws whole: the
+/// family of its first Arabic or Hebrew character, `None` when it has
+/// neither. It is the family of the first segment of `script_segments`
+/// that has one.
+pub(crate) fn script_family(text: &str) -> Option<&'static str> {
+    text.chars().find_map(|c| family_for(script_class(c)))
+}
+
 pub(crate) static MATH_FONT: &[u8] = include_bytes!("../../assets/fonts/STIXTwoMath-Regular.otf");
 
 fn find_math_face(db: &cosmic_text::fontdb::Database) -> cosmic_text::fontdb::ID {
@@ -364,6 +372,31 @@ mod tests {
         let shaped = shapable(text);
         assert_eq!(&*shaped, "a\u{a0}b\u{a0}c\u{a0}مق");
         assert_eq!(shaped.len(), text.len(), "every offset still maps");
+    }
+
+    /// The family of a text one face draws is the family of the first
+    /// routed segment of the same text on the page.
+    #[test]
+    fn the_family_of_a_whole_text_is_its_first_routed_segment_s() {
+        let texts = [
+            ("", None),
+            ("plain text, 12", None),
+            ("测试 内容", None),
+            ("مقدمة", Some(ARABIC_FAMILY)),
+            ("שלום, עולם", Some(HEBREW_FAMILY)),
+            ("x = ٣", Some(ARABIC_FAMILY)),
+            ("if שלום then مرحبا", Some(HEBREW_FAMILY)),
+            ("808 سنة then שלום", Some(ARABIC_FAMILY)),
+            ("\u{FB1D}", Some(HEBREW_FAMILY)),
+            ("\u{FE70}", Some(ARABIC_FAMILY)),
+        ];
+        for (text, family) in texts {
+            assert_eq!(script_family(text), family, "{text:?}");
+            let routed = script_segments(text)
+                .into_iter()
+                .find_map(|(_, family)| family);
+            assert_eq!(routed, family, "{text:?} by its segments");
+        }
     }
 
     #[test]
