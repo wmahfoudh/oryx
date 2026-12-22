@@ -7,7 +7,7 @@ description: Every construct Oryx recognizes, as written and as rendered
 
 Every construct Oryx recognizes, markdown and embedded HTML. Each one is shown twice: first its source in a code block, so the reader sees how it is written, then the same lines rendered right under it. On GitHub, the forms outside its own flavor (definition lists, highlight, subscript, superscript, abbreviations, heading IDs) appear as typed in the rendered copy, and Oryx renders them all.
 
-Oryx reads CommonMark, the GitHub Flavored Markdown extensions (tables, task lists, strikethrough, footnotes, alerts and math), and the extended syntax listed by the Markdown Guide (heading IDs, definition lists, subscript, superscript, highlight, abbreviations). Emoji shortcodes, smart punctuation and a YAML frontmatter block are recognized too, and the HTML subset GitHub allows in READMEs renders as GitHub renders it.
+Oryx reads CommonMark, the GitHub Flavored Markdown extensions (tables, task lists, strikethrough, footnotes, alerts and math), and the extended syntax listed by the Markdown Guide (heading IDs, definition lists, subscript, superscript, highlight, abbreviations). Emoji shortcodes, smart punctuation and a YAML front matter block are recognized too, and the HTML subset GitHub allows in READMEs renders as GitHub renders it.
 
 ## Headings
 
@@ -345,9 +345,9 @@ All four GitHub notations typeset through the same TeX engine in STIX Two Math. 
 
 [MATH.md](MATH.md) teaches the math from the first formula to the advanced ones and lists every command Oryx knows, with how it renders and where it comes from.
 
-## Frontmatter
+## Front matter
 
-A YAML block between `---` lines at the very top of a file is shown as a table of its keys and values, in a panel above the document. This file opens with one.
+A YAML block between `---` lines at the very top of a file is shown as a table of its keys and values, in a panel above the document. This file opens with one. In the settings (`Ctrl+,`), `Front matter` shows the block as text instead, or hides it.
 
 ```markdown
 ---

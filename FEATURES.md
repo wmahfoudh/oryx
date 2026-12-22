@@ -109,6 +109,8 @@ Select all is instant whatever the size of the file. A selection stays when you 
 
 The `..` line stays at the top of the files tab while the list scrolls. Its first icon locates the open file, and the second shows your home folder. The list shows the open file when the sidebar opens and when you open another file. `Left` scrolls the list to the selected line.
 
+The scrollbars of the page and of the sidebar are thin. They show while the mouse is over the page or the list, and for a second after you scroll. They get wider when the mouse comes near.
+
 The sidebar is open the first time you start Oryx, on your home folder. A file added, removed or renamed by another program shows the next time you come back to the window. Files and folders whose name starts with a dot are hidden. `Ctrl+Shift+H` shows them, and Oryx remembers the choice. A folder reached through a symbolic link is listed, and opening it moves the sidebar to the real folder. A folder Oryx cannot read shows one line that says so, under the `..` line, so you can go back up.
 
 ### Second window
@@ -170,6 +172,10 @@ On a touch screen, a swipe scrolls the document, the sidebar and the dialogs, an
 ### Dialogs
 
 A dialog closes with `Escape`, or with a click outside it.
+
+`Ctrl+,` opens the settings, in three tabs: General, Text and PDF. `Tab` goes to the next tab and `Shift+Tab` to the previous one. A line under the rows says what the selected setting applies to.
+
+A notice shows in the corner of the window for two seconds. The dot before its text is green when Oryx did what you asked, red when it could not, and blue for information.
 
 The file dialogs are the system's. On Linux they come from the desktop portal, or from zenity when there is no portal. On a system with neither, such as a window manager without a desktop, Oryx asks for the path in a field at the top of the window instead: Enter opens, saves, creates or exports to that path, and Escape cancels. Writing onto an existing file asks for a second Enter.
 
@@ -300,7 +306,9 @@ Oryx comes with 34 themes, 12 of them made for Oryx. A theme is a TOML file that
 
 The list has the light themes first, then the dark ones, and a dot marks the theme in use. The selected theme and the theme under the pointer have small icons at their right: one opens the theme in the theme editor, and one duplicates it. A custom theme also has a delete icon: the first click turns it red, and the second click deletes the theme. A double click on the name of a custom theme renames it.
 
-The theme editor changes any of the 51 colors with a color picker, and the document updates as you change them. A small square shows the color before your change beside the color now, and a click on its left half puts the color back. Editing a theme that ships with Oryx creates a copy, so the original stays unchanged. Your themes are saved in `~/.local/share/oryx/themes` on Linux, in `%APPDATA%\oryx\themes` on Windows (with the MSI or `install.ps1`; `data\themes` in a portable copy) and in `~/Library/Application Support/oryx/themes` on a Mac. Oryx also reads the themes installed by a package, in folders like `/usr/share/oryx/themes`.
+The theme editor changes any of the 51 colors with a color picker, and the document updates as you change them. A small square shows the color before your change beside the color now, and a click on its left half puts the color back. Editing a theme that ships with Oryx creates a copy, so the original stays unchanged.
+
+Your themes are saved in `~/.local/share/oryx/themes` on Linux, in `%APPDATA%\oryx\themes` on Windows (with the MSI or `install.ps1`; `data\themes` in a portable copy) and in `~/Library/Application Support/oryx/themes` on a Mac. Oryx also reads the themes installed by a package, in folders like `/usr/share/oryx/themes`.
 
 <p align="center"><img src="images/features-theme-editor.png" alt="The theme editor in Oryx" width="800"></p>
 
@@ -317,7 +325,7 @@ The export settings are separate from the settings you read with, and Oryx remem
 
 <p align="center"><img src="images/features-export.png" alt="The PDF export settings in Oryx" width="800"></p>
 
-`Ctrl+P` exports the document with these settings, and is the key you will use most once they are set. The PDF uses the same engine that draws the page, so it has the same layout, fonts, syntax colors and math. The headings are converted to PDF outlines, the fonts are embedded, and emoji are drawn as images. A book is exported with each chapter on a new page, and its table of contents becomes the PDF outline.
+`Ctrl+P` exports the document with these settings, and is the key you will use most once they are set. The PDF uses the same engine that draws the page, so it has the same layout, fonts, syntax colors and math. The headings are converted to PDF outlines, the fonts are embedded, and emoji are drawn as images. You can search the text of the PDF and copy it. A book is exported with each chapter on a new page, and its table of contents becomes the PDF outline.
 
 To start a new page in a markdown file, write `\newpage` or `<div style="page-break-after: always"></div>` on its own line. The PDF starts a new page there, and the screen shows a dashed line. [SYNTAX.md](SYNTAX.md) shows the other ways to write a page break.
 

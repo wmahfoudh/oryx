@@ -105,6 +105,7 @@ With text selected, typing a bracket, a quote, `*`, `_` or a backtick wraps the 
 |---|---|
 | `Ctrl+T` | Choose a theme: arrows to preview, `Enter` to keep, `Escape` to go back |
 | `Ctrl+,` | Settings: fonts, sizes, interface scale, line numbers, status bar, text width, line spacing, front matter, autosave, input method, copy on right click, typewriter mode, focus mode and the PDF's settings |
+| `Tab` / `Shift+Tab` | In the settings, go to the next / previous tab |
 | `Ctrl+Plus` / `Ctrl+Minus` | Zoom in / out; in a comic, switch between page width, whole page and two pages |
 | `Ctrl+0` | Reset the zoom; in a comic, show the whole page |
 | `Ctrl+J` | Justify the text on or off (markdown and books) |

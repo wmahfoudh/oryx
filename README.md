@@ -23,7 +23,7 @@ for Linux, Windows, and macOS.
 
 </div>
 
-Oryx is a daily-driver code and text editor made for a keyboard-first workflow. Files open directly in reading mode, and `Ctrl+E` toggles instantly between reading and editing. With no menus and no toolbars, the interface stays out of your way so you can focus on your code, writing, and reading. As a true native app running its own rendering engine (with no embedded browser or Electron), it combines raw speed with clean typography: showing an **8 MB** Markdown file takes **milliseconds** (try it yourself with the `markdown-challenge.md` file in the [examples](examples/) folder).
+Oryx is a daily-driver code and text editor made for a keyboard-first workflow. Files open directly in reading mode, and `Ctrl+E` toggles instantly between reading and editing. With no menus and no toolbars, the interface stays out of your way so you can focus on your code, writing, and reading. As a true native app running its own rendering engine (with no embedded browser or Electron), it combines raw speed with clean typography: showing an **8 MB** Markdown file takes **milliseconds** (compare it against your current editor with the `markdown-challenge.md` file in the [examples](examples/) folder).
 
 ## Install
 
@@ -56,7 +56,7 @@ Switch to another file in the sidebar and return later to find your exact scroll
 
 ### All the Markdown, and more
 
-Oryx supports CommonMark, GitHub Flavored Markdown, and Markdown Guide extensions, including tables, footnotes, alerts, definition lists, and abbreviations. It renders GitHub-style HTML such as badges, centered blocks, and collapsible sections, and caches remote images and badges locally so they stay visible offline.
+Oryx supports CommonMark, GitHub Flavored Markdown, and Markdown Guide extensions, including tables, footnotes, alerts, definition lists, and abbreviations. It renders GitHub-style HTML such as badges, centered blocks, and collapsible sections, and caches remote images and badges locally so they stay visible offline. The front matter at the top of a file is shown as a table, as text, or not at all: you choose in the settings.
 
 Math support covers TeX, LaTeX, AMS, KaTeX, and MediaWiki syntax, typeset with STIX Two Math and preserved consistently in PDF export. See [SYNTAX.md](SYNTAX.md) for supported constructs and [MATH.md](MATH.md) for math syntax and commands. Press `F1` to open a quick reference covering syntax, math, and shortcuts.
 
@@ -84,6 +84,12 @@ For everyday text and code editing, Oryx replaces Notepad, Notepad++, and simila
 
 <p align="center"><img src="images/code.png" alt="Editing code in Oryx with line numbers and regex find and replace" width="800"></p>
 
+### Writing
+
+Press `F8` for focus mode: the text around the line you write is dimmed. Press `F9` for typewriter mode: the line you write stays in the middle of the window, and the text scrolls. You can use both together.
+
+In the settings (`Ctrl+,`), you can choose the width of the text, the space between the lines, and autosave. The status bar shows the number of words and the reading time, for the whole file or for the text you selected.
+
 ### Ebooks and comics
 
 Oryx opens EPUB, MOBI, AZW3 (Kindle), and FB2 books, rendering them with your active theme and fonts rather than the publisher's styling. Text is justified like a printed book (`Ctrl+J` toggles justification if you don't like it), the sidebar displays the table of contents, and the reading position is saved automatically. *The Adventures of Sherlock Holmes* is included in the examples folder to test it out.
@@ -109,11 +115,13 @@ A few consistent rules apply across the app: `Escape` closes the active overlay 
 | `Ctrl+E` | Switch between reading and editing |
 | `Ctrl+O` | Open a file |
 | `Ctrl+Shift+B` | Show or hide the sidebar |
+| `F8` | Focus mode on or off (editing) |
+| `F9` | Typewriter mode on or off (editing) |
 | `Ctrl+F` | Find in the document |
 | `Ctrl+G` | Go to a line:column |
 | `Alt+Left` / `Alt+Right` | Back and forward |
 | `Ctrl+T` | Choose a theme |
-| `Ctrl+,` | Settings: fonts, sizes, line numbers, status bar, text width, line spacing, front matter, autosave, input method, copy on right click, typewriter mode, focus mode, PDF settings |
+| `Ctrl+,` | Settings: fonts, sizes, interface scale, line numbers, status bar, text width, line spacing, front matter, autosave, input method, copy on right click, typewriter mode, focus mode, PDF settings |
 | `Ctrl+P` | Export to PDF |
 | `F1` | All shortcuts and the markdown syntax |
 
@@ -136,15 +144,15 @@ For other needs, other tools might be a better fit:
 
 ## Performance
 
-Every release is benchmarked on my daily machine, a 2019 laptop with no dedicated GPU. A release ships only if it matches the previous version's speed, or if any regression has a clear, justified cause. The first screen of a file is displayed in 40 ms regardless of file size.
+Every release is benchmarked on my daily machine, a 2019 laptop with no dedicated GPU. A release ships only if it matches the previous version's speed, or if any regression has a clear, justified cause. Oryx shows the first page of a file in under a second, even when the file is 200 MB.
 
-My goal is to make Oryx one of the fastest Markdown editors and renderers available. The figures are in [PERFORMANCE.md](PERFORMANCE.md), with a comparison with the previous release and with other editors.
+My goal is to make Oryx one of the fastest Markdown editors and renderers available. The figures are in [PERFORMANCE.md](PERFORMANCE.md), with a comparison with earlier versions and with other editors.
 
 To test large-file performance yourself, the [examples](examples/) folder includes `markdown-challenge.md`, an 8 MB Markdown file of real text.
 
 ## Privacy
 
-Oryx requires no account and collects zero telemetry. It never reports what you open, how you use it, or even that it is installed. Network access is used solely to fetch remote images linked inside a Markdown file, such as README badges. Fetched images are cached locally so subsequent opens remain instant, and `oryx --clear-cache` clears the cache. See [PRIVACY.md](PRIVACY.md) for full details.
+Oryx requires no account and collects zero telemetry. It never reports what you open, how you use it, or even that it is installed. Network access is used solely to fetch remote images linked inside a Markdown file or a book, such as README badges. Fetched images are cached locally so subsequent opens remain instant, and `oryx --clear-cache` clears the cache. See [PRIVACY.md](PRIVACY.md) for full details.
 
 ## Limitations
 

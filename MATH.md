@@ -172,7 +172,9 @@ $$
 
 ### Functions and text
 
-`\sin`, `\cos`, `\tan`, `\log`, `\ln`, `\exp`, `\det`, `\gcd`, `\arg` and the other function names are upright, with the right space after them. `\operatorname{Var}` makes any other name a function. `\text{...}` puts words in a formula, with their spaces. Words in a script that the math font does not have, such as Chinese, are drawn in the body font. Arabic and Hebrew use Amiri and David Libre, as in a paragraph. `\mathrm{d}` is an upright letter, the d of `dx` in many books. A whole group can go inside it, with its commands and its scripts, as for a unit: `\mathrm{m\,s^{-2}}`. `a \equiv b \pmod{n}` adds (mod n) at the end, and `a \bmod n` writes mod between two values.
+`\sin`, `\cos`, `\tan`, `\log`, `\ln`, `\exp`, `\det`, `\gcd`, `\arg` and the other function names are upright, with the right space after them. `\operatorname{Var}` makes any other name a function. `\text{...}` puts words in a formula, with their spaces. Words in a script that the math font does not have, such as Chinese, are drawn in the body font. Arabic and Hebrew use Amiri and David Libre, as in a paragraph.
+
+`\mathrm{d}` is an upright letter, the d of `dx` in many books. A whole group can go inside it, with its commands and its scripts, as for a unit: `\mathrm{m\,s^{-2}}`. `a \equiv b \pmod{n}` adds (mod n) at the end, and `a \bmod n` writes mod between two values.
 
 ```latex
 \sin^2 \theta + \cos^2 \theta = 1 \qquad \ln(xy) = \ln x + \ln y \qquad \operatorname{Var}(X) = E[X^2] - E[X]^2 \qquad a \equiv b \pmod{n}
