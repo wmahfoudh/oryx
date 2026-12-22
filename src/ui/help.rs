@@ -143,22 +143,22 @@ pub const TIPS: &[Tip] = &[
     Tip {
         kind: TipKind::Tip,
         area: Area::Files,
-        text: r#"You can drop a file on the window to open it. Drop a folder instead, and Oryx opens the sidebar on it."#,
+        text: r#"To open a file, you can drop it on the window. If you drop a folder, the sidebar opens on it."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Files,
-        text: r#"You can pipe text into Oryx from a terminal, as in `git diff | oryx`. `Ctrl+S` asks where to save it."#,
+        text: r#"To read the output of a command, pipe it to Oryx: `git diff | oryx`. Press `Ctrl+S` to save it."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Files,
-        text: r#"Oryx guesses what piped text is, a script or JSON for example. Add `--as md` to read it as markdown: `cat notes | oryx --as md`."#,
+        text: r#"Oryx tries to guess the type of piped text, for example JSON. To read it as markdown, add `--as md`: `cat notes | oryx --as md`."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Files,
-        text: r#"Press `Ctrl+O` to open a file. The dialog opens in the folder of the file you are reading, or in the folder the sidebar shows."#,
+        text: r#"To open a file, press `Ctrl+O`. The dialog starts in the folder of the current file, or in the folder of the sidebar."#,
     },
     Tip {
         kind: TipKind::Tip,
@@ -173,52 +173,52 @@ pub const TIPS: &[Tip] = &[
     Tip {
         kind: TipKind::Note,
         area: Area::Files,
-        text: r#"`Ctrl+M` starts a markdown note right away. The note has no file until you save it with `Ctrl+S`."#,
+        text: r#"To take a quick note in markdown, press `Ctrl+M`. If you want to keep it, save it with `Ctrl+S`."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Files,
-        text: r#"Oryx keeps a copy of your note while you type. If it crashes, the next start offers you the note back."#,
+        text: r#"If Oryx crashes while you write a note, you can recover the note at the next start."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Files,
-        text: r#"`Ctrl+S` only writes the lines you changed. A file with Windows line endings keeps them."#,
+        text: r#"When you save, Oryx changes only the lines you edited. The rest of the file stays as it was."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Files,
-        text: r#"`Ctrl+Shift+S` saves the file under a new name, and you go on in the new one. The old file does not change."#,
+        text: r#"To save the file under a new name, press `Ctrl+Shift+S`. You then work on the new file, and the old file does not change."#,
     },
     Tip {
         kind: TipKind::Note,
         area: Area::Files,
-        text: r#"When another program changes the file you are reading, Oryx reloads it. You can also press `F5` or `Ctrl+R`."#,
+        text: r#"If another program changes the file you are reading, Oryx reloads it when you return to the window. To reload it yourself, press `F5` or `Ctrl+R`."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Files,
-        text: r#"`Ctrl+Shift+R` reloads the file and downloads its remote images again. You rarely need it: Oryx already refreshes an image older than a day."#,
+        text: r#"To download the web images of a file again, press `Ctrl+Shift+R`. Oryx already does it when an image is older than a day."#,
     },
     Tip {
         kind: TipKind::Warning,
         area: Area::Files,
-        text: r#"If another program changes the file while you have unsaved edits, Oryx keeps your edits and tells you. To keep both versions, save yours under another name with `Ctrl+Shift+S`."#,
+        text: r#"If another program changes a file you are editing, Oryx keeps your edits and shows a notice when you return to the window. To keep both versions, save yours under another name with `Ctrl+Shift+S`."#,
     },
     Tip {
         kind: TipKind::Note,
         area: Area::Files,
-        text: r#"If the open file is deleted by mistake, press `Ctrl+S`: Oryx writes it back."#,
+        text: r#"If the open file is deleted by mistake, press `Ctrl+S` to write it again."#,
     },
     Tip {
         kind: TipKind::Note,
         area: Area::Files,
-        text: r#"If you close, quit or reload with unsaved changes, Oryx asks first. Press `S` to save, `D` to discard, or `Escape` to keep editing."#,
+        text: r#"If you close, quit or reload with unsaved changes, Oryx asks you first."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Files,
-        text: r#"From a terminal, `oryx file.md` opens a file, and `oryx notes/` starts Oryx with the sidebar on that folder."#,
+        text: r#"From a terminal, `oryx file.md` opens a file and `oryx notes/` opens a folder in the sidebar."#,
     },
     Tip {
         kind: TipKind::Tip,
@@ -228,127 +228,127 @@ pub const TIPS: &[Tip] = &[
     Tip {
         kind: TipKind::Tip,
         area: Area::Files,
-        text: r#"Start Oryx with `oryx --theme nord file.md` to use a theme for this session only. Your usual theme stays as it is."#,
+        text: r#"To try a theme once, start Oryx with `oryx --theme nord file.md`. Your usual theme does not change."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Files,
-        text: r#"Run `oryx --register` once and your files will open with Oryx from the file manager, with the right icons."#,
+        text: r#"To open your files with Oryx from the file manager, run `oryx --register` once."#,
     },
     Tip {
         kind: TipKind::Note,
         area: Area::Files,
-        text: r#"When Oryx is busy, a small diamond shows in the bottom right corner. You can read and type meanwhile, and the diamond goes out when the work is done."#,
+        text: r#"A small diamond in the bottom right corner means that Oryx is busy. You can still read and type."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Moving,
-        text: r#"`Up` and `Down` scroll one line at a time. `Page Up`, `Page Down`, `Space` and `Shift+Space` scroll a whole page."#,
+        text: r#"Press `Up` and `Down` to scroll by line. To scroll by page, press `Page Up` and `Page Down`, or `Shift+Space` and `Space`."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Moving,
-        text: r#"`Home` takes you to the top of the document and `End` to the bottom."#,
+        text: r#"Press `Home` to go to the top of the document and `End` to go to the bottom."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Moving,
-        text: r#"`Alt+Left` takes you back to where you were before a jump: a link, a footnote, an outline entry, a search, a jump to a line, or another file. `Alt+Right` goes forward again. The back and forward buttons of a mouse do the same."#,
+        text: r#"After you follow a link or jump in the document, press `Alt+Left` to go back to the previous position and `Alt+Right` to go forward. The back and forward buttons of the mouse do the same."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Moving,
-        text: r#"`Ctrl+Shift+B` shows or hides the sidebar, where you browse folders and open files."#,
+        text: r#"Press `Ctrl+Shift+B` to show or hide the sidebar."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Moving,
-        text: r#"The sidebar has two tabs, the files and the outline of the document's headings. Press `Ctrl+Tab` to switch between them."#,
+        text: r#"The sidebar has two tabs, Files and Outline. Press `Ctrl+Tab` to switch between them."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Moving,
-        text: r#"Press `Left` to move the keyboard to the sidebar and `Right` to come back to the document. In the sidebar, `Up` and `Down` move the selection and `Enter` opens what is selected."#,
+        text: r#"To use the sidebar with the keyboard, press `Left`. Select a file with `Up` and `Down`, open it with `Enter`, and press `Right` to return to the document."#,
     },
     Tip {
         kind: TipKind::Note,
         area: Area::Moving,
-        text: r#"The outline follows you as you read, and a click on a heading takes you there. In a book, it is the table of contents."#,
+        text: r#"To go to a heading, click it in the outline. In a book, the outline is the table of contents."#,
     },
     Tip {
         kind: TipKind::Note,
         area: Area::Moving,
-        text: r#"The sidebar needs no refresh. A file added, removed or renamed by another program shows when you come back to the window."#,
+        text: r#"If another program adds, removes or renames a file, the sidebar is updated when you return to the window."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Moving,
-        text: r#"In the sidebar, the first icon of the `..` line finds the open file in the list, and the second shows your home folder."#,
+        text: r#"To find the open file in the sidebar, click the first icon of the `..` line. The second icon shows your home folder."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Moving,
-        text: r#"Middle click a file in the sidebar, or press `Ctrl+Enter` on it, to open it in a second window."#,
+        text: r#"To open a file in a second window, middle click it in the sidebar, or select it and press `Ctrl+Enter`."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Moving,
-        text: r#"`Ctrl+Shift+H` shows the hidden files in the sidebar, the ones whose name starts with a dot. Press it again to hide them."#,
+        text: r#"To show or hide the hidden files in the sidebar, press `Ctrl+Shift+H`."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Moving,
-        text: r#"`Ctrl+Plus` and `Ctrl+Minus` zoom in and out, and `Ctrl+0` brings the size back. You can also hold `Ctrl` and turn the mouse wheel."#,
+        text: r#"Press `Ctrl+Plus` and `Ctrl+Minus` to zoom, and `Ctrl+0` to reset the size. You can also hold `Ctrl` and turn the mouse wheel."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Moving,
-        text: r#"On a touch screen, swipe to scroll and let go while moving to keep it going. Tap to click, and pinch with two fingers to zoom."#,
+        text: r#"On a touch screen, swipe to scroll, tap to click, and pinch with two fingers to zoom."#,
     },
     Tip {
         kind: TipKind::Note,
         area: Area::Moving,
-        text: r#"Oryx opens the way you left it: the same window size, theme, sidebar and folder."#,
+        text: r#"Oryx remembers the window size, the theme, the sidebar and the last folder."#,
     },
     Tip {
         kind: TipKind::Note,
         area: Area::Moving,
-        text: r#"Until you close Oryx, each file reopens where you left it, in the editor if you were editing it."#,
+        text: r#"When you go back to a file you opened earlier, it opens at the same position, until you close Oryx."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Moving,
-        text: r#"`Ctrl+G` goes to a line. If an error message says `412:10`, type it as it is: Oryx goes to line 412, character 10."#,
+        text: r#"To go to a line, press `Ctrl+G` and type its number. Type `412:10` to go to character 10 of line 412."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Moving,
-        text: r#"You can paste the place a compiler prints: `oryx main.rs:412:10` opens the file at line 412, character 10."#,
+        text: r#"To open a file at a line, add the line number: `oryx main.rs:412`. For character 10 of that line, use `oryx main.rs:412:10`."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Finding,
-        text: r#"`Ctrl+F` opens the search bar and finds text as you type. Press `Escape`, or click in the document, to close it."#,
+        text: r#"Press `Ctrl+F` to search in the document, and `Escape` to close the search bar."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Finding,
-        text: r#"Search for `oryx` and you also find Oryx and ORYX. Search for `Oryx`, with a capital, and you find only that."#,
+        text: r#"Search for `oryx` to find oryx, Oryx and ORYX. Search for `Oryx`, with a capital, to find only Oryx."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Finding,
-        text: r#"Once you have searched with `Ctrl+F`, `F3` jumps to the next match and `Shift+F3` to the previous one."#,
+        text: r#"After a search, press `F3` for the next result and `Shift+F3` for the previous one."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Finding,
-        text: r#"To search with regular expressions, press `Ctrl+F` to open the search bar, then `Alt+R` or the `.*` button at its end. Capture groups, backreferences and lookarounds all work."#,
+        text: r#"To search with regular expressions, press `Ctrl+F`, then `Alt+R` or the `.*` button."#,
     },
     Tip {
         kind: TipKind::Note,
         area: Area::Finding,
-        text: r#"Search for `fast viewer` and Oryx finds it even where it is written `**fast** *viewer*`."#,
+        text: r#"The search ignores bold, italic and links: `fast viewer` also finds `**fast** *viewer*`."#,
     },
     Tip {
         kind: TipKind::Note,
@@ -358,37 +358,37 @@ pub const TIPS: &[Tip] = &[
     Tip {
         kind: TipKind::Tip,
         area: Area::Finding,
-        text: r#"In the editor, `Ctrl+H` adds a replace field under the search box. `Enter` replaces the current match and moves on, `Ctrl+Enter` replaces them all."#,
+        text: r#"To replace text in the editor, press `Ctrl+H`. `Enter` replaces one result and `Ctrl+Enter` replaces all of them."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Finding,
-        text: r#"Replaced too much? One `Ctrl+Z` undoes the whole replace-all."#,
+        text: r#"Replaced too much? Press `Ctrl+Z` once to undo it all."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Finding,
-        text: r#"When searching with regular expressions in the editor, the replacement can reuse what the search captured. Search for `(\w+)/(\w+)` and replace with `$2/$1` to swap the two sides of every pair."#,
+        text: r#"With regular expressions, you can swap two words: search for `(\w+)/(\w+)` and replace with `$2/$1`."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Finding,
-        text: r#"With regular expressions on, `\n` is a line break, in the search and in the replacement. You can use it to join lines."#,
+        text: r#"To join lines, turn on regular expressions and replace `\n` with a space."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Finding,
-        text: r#"With regular expressions on (`Alt+R` in the search bar), `TODO|FIXME` finds both."#,
+        text: r#"To search for two words at once, turn on regular expressions with `Alt+R` and type `TODO|FIXME`."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Finding,
-        text: r#"To find spaces left at the end of lines, switch the search to regular expressions with `Alt+R` and search for ` +$`."#,
+        text: r#"To find spaces at the end of lines, turn on regular expressions with `Alt+R` and search for ` +$`."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Finding,
-        text: r#"Did you type a word twice, as in "the the"? With regular expressions on, search for `\b(\w+) \1\b`."#,
+        text: r#"To find a word typed twice, as in "the the", turn on regular expressions and search for `\b(\w+) \1\b`."#,
     },
     Tip {
         kind: TipKind::Tip,
@@ -398,17 +398,17 @@ pub const TIPS: &[Tip] = &[
     Tip {
         kind: TipKind::Tip,
         area: Area::Selecting,
-        text: r#"Double click a word to select it. Triple click selects the whole paragraph, or the code line, or the table cell."#,
+        text: r#"Double click to select a word. Triple click to select a paragraph, a line of code or a table cell."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Selecting,
-        text: r#"Double click a word to highlight it everywhere in the file."#,
+        text: r#"To see where a word is used, double click it. Oryx highlights it everywhere in the file."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Selecting,
-        text: r#"Select a few words on a line, and Oryx highlights the other places where they appear."#,
+        text: r#"When you select several words on a line, Oryx highlights the other places where they appear."#,
     },
     Tip {
         kind: TipKind::Tip,
@@ -418,7 +418,7 @@ pub const TIPS: &[Tip] = &[
     Tip {
         kind: TipKind::Tip,
         area: Area::Selecting,
-        text: r#"`Ctrl+C` copies with the formatting, ready for an email or a Word document. `Ctrl+Shift+C` copies the markdown instead."#,
+        text: r#"Press `Ctrl+C` to copy text with its bold, links and tables, for an email or a Word document. Press `Ctrl+Shift+C` to copy the markdown."#,
     },
     Tip {
         kind: TipKind::Tip,
@@ -428,47 +428,47 @@ pub const TIPS: &[Tip] = &[
     Tip {
         kind: TipKind::Tip,
         area: Area::Editing,
-        text: r#"`Ctrl+E` opens the editor, with a caret and the usual keys, and `Escape` takes you back to reading."#,
+        text: r#"Press `Ctrl+E` to edit the file, and `Escape` to go back to reading."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Editing,
-        text: r#"In the editor, a markdown file shows you its source with the markers visible. Code and text files are edited right on the page."#,
+        text: r#"When you edit a markdown file, you see its symbols, such as `**` for bold and `#` for a heading."#,
     },
     Tip {
         kind: TipKind::Note,
         area: Area::Editing,
-        text: r#"Not sure if you are editing? The window title says `editing`, and a thin line runs along the top of the page. A dot next to the file name means unsaved changes."#,
+        text: r#"Not sure if you are editing? Look at the window title, it says `editing`. A dot next to the file name means that you have unsaved changes."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Editing,
-        text: r#"In the editor, `Ctrl+X` cuts and `Ctrl+V` pastes, as in any text editor."#,
+        text: r#"In the editor, press `Ctrl+X` to cut and `Ctrl+V` to paste."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Editing,
-        text: r#"To move a line, press `Ctrl+X` on it with nothing selected, then `Ctrl+V` where you want it. `Ctrl+C` copies a line the same way."#,
+        text: r#"To move a line, press `Ctrl+X` with nothing selected, then `Ctrl+V` in another place. `Ctrl+C` copies the line."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Editing,
-        text: r#"`Ctrl+Z` undoes, `Ctrl+Shift+Z` or `Ctrl+Y` redoes."#,
+        text: r#"Press `Ctrl+Z` to undo, and `Ctrl+Shift+Z` or `Ctrl+Y` to redo."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Editing,
-        text: r#"Select some text, or just leave the caret on a word, and press `Ctrl+B` for bold, `Ctrl+I` for italic or `` Ctrl+` `` for code. Press the same key again to remove it."#,
+        text: r#"Press `Ctrl+B` for bold, `Ctrl+I` for italic or `` Ctrl+` `` for code. It changes the selected text, or the word at the cursor. Press again to remove it."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Editing,
-        text: r#"You can write bold the way you do in a word processor: press `Ctrl+B`, type, and press `Ctrl+B` again to go on in plain text. `Ctrl+I` and `` Ctrl+` `` work the same way."#,
+        text: r#"To type in bold, press `Ctrl+B`, type your text, then press `Ctrl+B` again. `Ctrl+I` and `` Ctrl+` `` work the same way."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Editing,
-        text: r#"`Ctrl+K` turns the selected text, or the word the caret is on, into a link. You can also paste a web address over a selection and Oryx will make it a link."#,
+        text: r#"To create a link, select some text and press `Ctrl+K`. You can also paste a web address over the selected text."#,
     },
     Tip {
         kind: TipKind::Tip,
@@ -478,87 +478,82 @@ pub const TIPS: &[Tip] = &[
     Tip {
         kind: TipKind::Tip,
         area: Area::Editing,
-        text: r#"While you edit a markdown file, `Ctrl+V` pastes a picture from the clipboard. Oryx saves it in an `images` folder next to your file and adds the link. You can also drop an image file on the window."#,
+        text: r#"To add a picture to a markdown file, paste it with `Ctrl+V` or drop the image file on the window. Oryx saves a pasted picture in an `images` folder next to the file."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Editing,
-        text: r#"When you paste or drop a picture larger than 2560 pixels, Oryx makes it smaller, so your file stays fast to open."#,
+        text: r#"When you paste a picture larger than 2560 pixels, Oryx makes it smaller. To paste it at its full size, press `Ctrl+Shift+V`."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Editing,
-        text: r#"`Ctrl+Shift+V` pastes a picture at its full size, with no resizing."#,
+        text: r#"To create a list, select some lines and press `Alt+-` for bullets, `Alt+1` for numbers or `Alt+X` for tasks. Press again to remove it."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Editing,
-        text: r#"Select a few lines and press `Alt+-` for a bullet list, `Alt+1` for a numbered list or `Alt+X` for a task list. The same key again removes it."#,
+        text: r#"To show some lines as a quote, select them and press `Alt+.`. Press again to remove the quote."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Editing,
-        text: r#"To quote a few lines, select them and press `Alt+.`. Press it again to remove the quote."#,
+        text: r#"To create a heading, press `Ctrl+1` to `Ctrl+6`, depending on the level. Press again to remove it."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Editing,
-        text: r#"`Ctrl+1` to `Ctrl+6` turn the current line into a heading of that level. Press the same level again to make it a plain line."#,
+        text: r#"To check or uncheck a task in the editor, press `Ctrl+L`."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Editing,
-        text: r#"In the editor, `Ctrl+L` ticks or unticks the task box on the current line."#,
+        text: r#"To check a task while you read, click its box. Press `Ctrl+S` to save the change."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Editing,
-        text: r#"You can tick a task box with a click on the page, without opening the editor. `Ctrl+S` saves it."#,
+        text: r#"To move the current line or the selected lines, press `Alt+Up` or `Alt+Down`."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Editing,
-        text: r#"`Alt+Up` and `Alt+Down` move the current line, or the selected lines, up and down."#,
+        text: r#"Press `Ctrl+Shift+D` to duplicate the current line and `Ctrl+Shift+K` to delete it. It also works on several selected lines."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Editing,
-        text: r#"`Ctrl+Shift+D` duplicates the current line or the selected lines, and `Ctrl+Shift+K` deletes them."#,
+        text: r#"To comment or uncomment the current line or the selected lines, press `Ctrl+/`."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Editing,
-        text: r#"`Ctrl+/` comments out the current line or the selected lines, in code as in markdown. Press it again to bring them back."#,
+        text: r#"To put text in brackets or quotes, select it and type the bracket or the quote. In a markdown file, `*` and `_` work too."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Editing,
-        text: r#"Select some text and type a bracket or a quote: Oryx puts it around the text. In a markdown file, `*`, `_` and the backtick do the same."#,
+        text: r#"When you press `Enter` in a list, Oryx adds the next bullet, number or task. Press `Enter` on an empty item to end the list."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Editing,
-        text: r#"`Enter` carries a list on: the next bullet or number, an unchecked task, another quoted line. Press `Enter` on an empty item to end the list."#,
+        text: r#"In a markdown file, press `Shift+Enter` to start a new line without starting a new paragraph."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Editing,
-        text: r#"In a markdown file, `Shift+Enter` starts a new line in the same paragraph or the same list item."#,
+        text: r#"Press `Tab` to move the selected lines to the right and `Shift+Tab` to move them back. In a list, `Tab` makes an item a sub-item."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Editing,
-        text: r#"`Tab` indents and `Shift+Tab` removes an indent, on every selected line at once. With the caret at a list marker, `Tab` nests the item under the one above."#,
+        text: r#"In the editor, press `Ctrl+Left` or `Ctrl+Right` to move one word at a time, and `Ctrl+Backspace` or `Ctrl+Delete` to delete a word."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Editing,
-        text: r#"In the editor, `Ctrl+Left` and `Ctrl+Right` move a word at a time, and `Ctrl+Backspace` and `Ctrl+Delete` delete a whole word."#,
-    },
-    Tip {
-        kind: TipKind::Tip,
-        area: Area::Editing,
-        text: r#"In the editor, `Ctrl+Home` and `Ctrl+End` jump to the start and the end of the file."#,
+        text: r#"In the editor, press `Ctrl+Home` to go to the start of the file and `Ctrl+End` to go to the end."#,
     },
     Tip {
         kind: TipKind::Tip,
@@ -568,32 +563,32 @@ pub const TIPS: &[Tip] = &[
     Tip {
         kind: TipKind::Tip,
         area: Area::Editing,
-        text: r#"The status bar shows where you are in the file and counts its words. Select some text to count only that part. You can turn the bar on or off in the settings (`Ctrl+,`)."#,
+        text: r#"The status bar shows the line you are on and the number of words. Select some text to count only its words. You can turn it on or off in the settings (`Ctrl+,`)."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Editing,
-        text: r#"Oryx can save for you, when you switch to another window or when you stop typing. Choose it in the settings (`Ctrl+,`)."#,
+        text: r#"To save your work automatically, open the settings with `Ctrl+,`. Oryx can save when you switch to another window, or some time after you stop typing."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Editing,
-        text: r#"To type Chinese, Japanese or Korean, open the settings with `Ctrl+,` and turn on "Input method". The letters you type show at the caret, underlined, and the candidates open beside them."#,
+        text: r#"To type Chinese, Japanese or Korean, open the settings with `Ctrl+,` and turn on "Input method"."#,
     },
     Tip {
         kind: TipKind::Note,
         area: Area::Editing,
-        text: r#"Autosave does not write over a change made by another program. Oryx keeps your text, tells you, and waits for your `Ctrl+S`."#,
+        text: r#"If another program changed the file, Oryx does not save over it automatically. It shows a notice, and you can press `Ctrl+S` to save your version."#,
     },
     Tip {
         kind: TipKind::Note,
         area: Area::Editing,
-        text: r#"Books are read only, and so is a file whose text Oryx could not read cleanly. A notice tells you."#,
+        text: r#"You cannot edit books, or a file that Oryx could not read correctly."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Editing,
-        text: r#"`F9` turns on typewriter mode. In the editor, the line you write stays in the middle of the window while the text scrolls. Press `F9` again to turn it off."#,
+        text: r#"Press `F9` to turn typewriter mode on or off. The line you write stays in the middle of the window."#,
     },
     Tip {
         kind: TipKind::Tip,
@@ -603,42 +598,42 @@ pub const TIPS: &[Tip] = &[
     Tip {
         kind: TipKind::Tip,
         area: Area::Looks,
-        text: r#"`Ctrl+T` opens the list of themes. Move with the arrows, and the page takes each theme as you go. `Enter` keeps it, `Escape` brings back the one you had."#,
+        text: r#"Press `Ctrl+T` to change the theme. Use the arrows to try the themes, `Enter` to choose one and `Escape` to cancel."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Looks,
-        text: r#"Oryx comes with over thirty themes. Each one is a plain text file of 51 colors."#,
+        text: r#"Oryx comes with over thirty themes. A theme is a text file with 51 colors."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Looks,
-        text: r#"In the list of themes, the small icons at the right of a theme edit it, duplicate it or, for a custom theme, delete it. Double click the name of a custom theme to rename it."#,
+        text: r#"In the list of themes, use the icons at the right to edit or duplicate a theme. You can also delete a custom theme, or double click its name to rename it."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Looks,
-        text: r#"You can change any color of a theme, and the page changes as you do. If the theme comes with Oryx, you work on a copy."#,
+        text: r#"You can change the colors of a theme and see the result on the page. If the theme comes with Oryx, you edit a copy."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Looks,
-        text: r#"In the theme editor, a small square shows the color before your change beside the color now. You can click its left half to put the color back."#,
+        text: r#"In the theme editor, a small square shows the color before and after your change. Click its left half to cancel the change."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Looks,
-        text: r#"Do you like the colors of a picture? Give it to an AI assistant with one of the theme files of Oryx, and ask for a matching theme."#,
+        text: r#"To create a theme from a picture, give the picture and a theme file of Oryx to an AI assistant, and ask for a matching theme."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Looks,
-        text: r#"`Ctrl+,` opens the settings. A line under the rows says what the selected one applies to."#,
+        text: r#"Press `Ctrl+,` to open the settings. The line under the list says what the selected setting applies to."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Looks,
-        text: r#"If the page looks too small or too large, change the interface scale in the settings, from -50% to +100%. Oryx remembers your choice."#,
+        text: r#"If the page looks too small or too large, change the interface scale in the settings, from -50% to +100%."#,
     },
     Tip {
         kind: TipKind::Tip,
@@ -653,107 +648,107 @@ pub const TIPS: &[Tip] = &[
     Tip {
         kind: TipKind::Tip,
         area: Area::Looks,
-        text: r#"`Ctrl+J` justifies the text, as in a printed book. Oryx remembers your choice, one for books and one for markdown files."#,
+        text: r#"Press `Ctrl+J` to justify the text, as in a printed book. Oryx remembers your choice for books and for markdown files."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Looks,
-        text: r#"If Oryx gets the reading direction of a book wrong, `Ctrl+D` cycles through automatic, right to left and left to right. The choice is remembered for that book."#,
+        text: r#"If the reading direction of a book is wrong, press `Ctrl+D` to change it. Oryx remembers it for this book."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Export,
-        text: r#"`Ctrl+P` exports the document to PDF. Headings become the PDF's outline and the fonts are embedded."#,
+        text: r#"Press `Ctrl+P` to export the document to PDF. The headings are converted to PDF outlines."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Export,
-        text: r#"To choose how the PDF looks, open the settings with `Ctrl+,` and go to the PDF tab: theme, fonts, sizes, line spacing, page size, orientation and page numbers."#,
+        text: r#"To choose the theme, the fonts and the page size of the PDF, open the settings with `Ctrl+,` and go to the PDF tab."#,
     },
     Tip {
         kind: TipKind::Note,
         area: Area::Export,
-        text: r#"You can read in a dark theme and export in a light one: the PDF has its own settings."#,
+        text: r#"The PDF has separate settings. You can read in a dark theme and export in a light one."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Export,
-        text: r#"`black-and-white` is a theme made for printing. Choose it in the PDF tab of the settings (`Ctrl+,`)."#,
+        text: r#"To print in black and white, choose the `black-and-white` theme in the PDF tab of the settings (`Ctrl+,`)."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Export,
-        text: r#"To force a page break in the PDF, write `\newpage` on its own line. On screen it shows as a dashed line. `<div style="page-break-after: always"></div>` does the same."#,
+        text: r#"To start a new page in the PDF, write `\newpage` in one line. It shows as a dashed line on the screen."#,
     },
     Tip {
         kind: TipKind::Note,
         area: Area::Export,
-        text: r#"In a PDF, a heading stays with the text below it. A line, an image or a table row is not cut in two, unless the row is taller than the page."#,
+        text: r#"In the PDF, a heading stays with the text that follows. A line, an image or a table row is not cut between two pages (unless the row is taller than a page)."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Markdown,
-        text: r#"To break a line inside a paragraph, end it with two spaces or a backslash. A plain line ending simply joins with the next line."#,
+        text: r#"To start a new line in a paragraph, end the line before it with two spaces or a backslash."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Markdown,
-        text: r#"Write `==text==` or `::text::` to highlight a phrase, the way a marker pen would."#,
+        text: r#"To highlight text, write `==text==` or `::text::`."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Markdown,
-        text: r#"`H~2~O` lowers the 2 into a subscript, and `x^2^` raises the 2 into a superscript."#,
+        text: r#"To write a small number below or above the text, use `H~2~O` or `x^2^`."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Markdown,
-        text: r#"Emoji shortcodes like `:tada:` show as the emoji, and pasted emoji show as they are."#,
+        text: r#"To write an emoji, type its name between colons, for example `:tada:`."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Markdown,
-        text: r#"Type straight quotes, `--` and three dots: Oryx shows curly quotes, a dash and an ellipsis."#,
+        text: r#"When you read a markdown file, Oryx shows curly quotes in place of straight ones, and a long dash in place of `---`. The file does not change."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Markdown,
-        text: r#"For a definition list, write the term on its own line and each definition on the lines below, starting with a colon."#,
+        text: r#"To create a definition list, write the term in one line and each definition in the next lines, starting with a colon."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Markdown,
-        text: r#"Start a quote with `[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]` or `[!CAUTION]` on its first line and it renders as a GitHub alert, like this one."#,
+        text: r#"To create a colored box like this one, start a quote with `[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]` or `[!CAUTION]`."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Markdown,
-        text: r#"Add `{#install}` at the end of a heading, and a link to `#install` jumps to it."#,
+        text: r#"To link to a heading, write `{#install}` at the end of the heading, then `[the text](#install)` where you want the link."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Markdown,
-        text: r#"You don't need to number your footnotes: Oryx does it, in the order you use them. Click the number of a footnote to go back to the text."#,
+        text: r#"You don't need to number your footnotes, Oryx numbers them in order. Click the number of a footnote to go back to the text."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Markdown,
-        text: r#"Write `*[W3C]: World Wide Web Consortium` anywhere in the file. Rest the mouse on a W3C in the text, and its meaning shows."#,
+        text: r#"To explain an abbreviation, write `*[W3C]: World Wide Web Consortium` anywhere in the file. The explanation shows when the mouse is on W3C."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Markdown,
-        text: r#"Math works in all four GitHub notations: `$...$`, `$$...$$`, a `math` fence and the backtick form. Prices like `$5-$10` are left alone."#,
+        text: r#"To write a formula, put it between dollar signs, for example `$x^2 + 1$`. Use `$$` on each side to show it on a separate line."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Markdown,
-        text: r#"Formulas accept the commands of TeX, LaTeX, AMS and MediaWiki, the math of Wikipedia. Press `F1` and follow the Math link to learn the notation and see it, as written and as rendered."#,
+        text: r#"To learn how to write formulas, press `F1` and follow the Math link."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Markdown,
-        text: r#"The front matter, a YAML block between two `---` lines at the top of a file, shows as a table. You can show it as text or hide it: `Front matter` in the settings (`Ctrl+,`)."#,
+        text: r#"Some markdown files start with a block between two `---` lines, the front matter. You can show it as a table, as text, or hide it, in the settings (`Ctrl+,`)."#,
     },
     Tip {
         kind: TipKind::Tip,
@@ -763,107 +758,107 @@ pub const TIPS: &[Tip] = &[
     Tip {
         kind: TipKind::Tip,
         area: Area::Markdown,
-        text: r#"Long cells of a table wrap, so a wide table stays on the page. Every other row is shaded."#,
+        text: r#"When a table is too wide, Oryx puts the text of its cells on several lines, so it fits the page."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Markdown,
-        text: r#"A fenced code block with a language name gets syntax colors, and over a hundred languages are recognized."#,
+        text: r#"To color a block of code, write the name of the language after the first three backticks. Oryx knows over a hundred languages."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Markdown,
-        text: r#"Oryx also opens code. A source file shows with its syntax colors."#,
+        text: r#"You can also open code files. Oryx shows them in color."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Markdown,
-        text: r#"A `Dockerfile` or a `Makefile` is recognized by its name. Any other text file simply opens in the code font."#,
+        text: r#"Oryx recognizes files such as `Dockerfile` and `Makefile` by their name."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Markdown,
-        text: r#"A script with no extension gets its colors too: Oryx looks at its first line, its name or the shape of its text."#,
+        text: r#"Oryx can recognize a script by its content, even if its name has no extension."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Markdown,
-        text: r#"A diff shows its added lines in green and its removed lines in red, whether you open a `.diff` or `.patch` file or pipe one in with `git diff | oryx`."#,
+        text: r#"To read a diff in color, open a `.diff` or `.patch` file, or run `git diff | oryx`."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Markdown,
-        text: r#"A link to another file opens it in Oryx, and `README.md#install` takes you straight to that section. A web address opens in your browser."#,
+        text: r#"A link can open another file at a heading, for example `README.md#install`. Web links open in your browser."#,
     },
     Tip {
         kind: TipKind::Note,
         area: Area::Markdown,
-        text: r#"Remote images are kept on disk, so a page you opened once shows them offline too. `oryx --clear-cache` deletes them."#,
+        text: r#"Oryx keeps a copy of web images, so you can see them offline. To delete the copies, run `oryx --clear-cache`."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Markdown,
-        text: r#"Search also looks inside a closed `<details>` section, and opens it to show you the match."#,
+        text: r#"The search also finds text inside a closed `<details>` section, and opens the section."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Markdown,
-        text: r#"Oryx renders the HTML that GitHub allows in READMEs: tables, headings, lists, images at a set width, rows of clickable badges, and inline tags like `<kbd>`, `<mark>`, `<sub>` and `<sup>`."#,
+        text: r#"You can use HTML in markdown, as on GitHub: tables, images with a width, and tags such as `<kbd>`, `<mark>`, `<sub>` and `<sup>`."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Markdown,
-        text: r#"`<p align="center">` centers a block and `<p align="right">` puts it against the right edge, as on GitHub. The link under this tip is one."#,
+        text: r#"To center some text, write it in `<p align="center">`. To align it to the right, use `<p align="right">`."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Books,
-        text: r#"You can read EPUB, FB2, MOBI and AZW3 books in Oryx, in the theme you like. Each book is one long page."#,
+        text: r#"You can read EPUB, FB2, MOBI and AZW3 books in Oryx, with the theme you like."#,
     },
     Tip {
         kind: TipKind::Note,
         area: Area::Books,
-        text: r#"A book reopens where you stopped reading, even after you close Oryx. Other files open at the top."#,
+        text: r#"When you reopen a book, you are back where you stopped reading."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Books,
-        text: r#"Arabic and Hebrew read from right to left, paragraph by paragraph, in fonts made for them, whatever body font you chose."#,
+        text: r#"Oryx shows Arabic and Hebrew from right to left."#,
     },
     Tip {
         kind: TipKind::Note,
         area: Area::Books,
-        text: r#"If you have the same book in two formats, the window title says which one is open."#,
+        text: r#"The window title shows the title and the format of a book."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Books,
-        text: r#"A comic, CBZ or CBR, opens as a vertical strip. `Ctrl+Minus` shows one whole page at a time, then two pages side by side like an open book, and `Ctrl+0` shows the whole page from wherever you are."#,
+        text: r#"In a comic (CBZ or CBR), press `Ctrl+Minus` to see one page at a time, then two pages side by side. Press `Ctrl+0` to see the whole page."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Books,
-        text: r#"In a comic's page views, `Up`, `Down` and `Space` turn the pages."#,
+        text: r#"When you read a comic page by page, press `Up`, `Down` or `Space` to turn the pages."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Books,
-        text: r#"For a manga, or any comic that reads from right to left, `Ctrl+D` flips the order of the two pages side by side, and Oryx remembers it for that comic."#,
+        text: r#"If a comic is read from right to left, such as a manga, press `Ctrl+D` to swap the two pages. Oryx remembers it for this comic."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Books,
-        text: r#"The examples folder installed with Oryx has sample documents, *The Adventures of Sherlock Holmes* to try the book reader, and an 8 MB markdown file to try a big one."#,
+        text: r#"To try a book or a big markdown file, open the `examples` folder installed with Oryx."#,
     },
     Tip {
         kind: TipKind::Tip,
         area: Area::Help,
-        text: r#"`F1` opens the quick reference: every shortcut, then every markdown construct Oryx understands, as written and as rendered. Press `F1` again, or `Escape`, to close it."#,
+        text: r#"Press `F1` to see the shortcuts and the markdown syntax. Press it again to close the page."#,
     },
     Tip {
         kind: TipKind::Note,
         area: Area::Help,
-        text: r#"`Escape` closes whatever is open: a dialog, the search bar, a selection, the editor. When nothing is open, it quits Oryx."#,
+        text: r#"`Escape` closes a dialog, the search bar, a selection or the editor. If nothing is open, it closes Oryx."#,
     },
 ];
 
@@ -1392,19 +1387,23 @@ mod tests {
     fn every_area_opens_on_its_most_basic_tip() {
         let order = rotation();
         let first: Vec<&str> = order[..10].iter().map(|&i| TIPS[i].text).collect();
-        assert!(first[0].starts_with("You can drop a file"), "{}", first[0]);
         assert!(
-            first[1].starts_with("`Up` and `Down` scroll"),
+            first[0].starts_with("To open a file, you can drop it"),
+            "{}",
+            first[0]
+        );
+        assert!(
+            first[1].starts_with("Press `Up` and `Down` to scroll"),
             "{}",
             first[1]
         );
         assert!(
-            first[2].starts_with("`Ctrl+F` opens the search bar"),
+            first[2].starts_with("Press `Ctrl+F` to search"),
             "{}",
             first[2]
         );
         assert!(
-            first[4].starts_with("`Ctrl+E` opens the editor"),
+            first[4].starts_with("Press `Ctrl+E` to edit the file"),
             "{}",
             first[4]
         );
@@ -1655,11 +1654,7 @@ mod tests {
             .map(|tip| tip.text);
         assert_eq!(
             tip,
-            Some(
-                "Formulas accept the commands of TeX, LaTeX, AMS and MediaWiki, the math of \
-                 Wikipedia. Press `F1` and follow the Math link to learn the notation and see \
-                 it, as written and as rendered."
-            )
+            Some("To learn how to write formulas, press `F1` and follow the Math link.")
         );
     }
 
