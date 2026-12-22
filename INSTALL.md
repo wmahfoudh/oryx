@@ -32,7 +32,7 @@ There are two ways to install Oryx on a Mac. Both give the same app, built for A
 - **Homebrew**: `brew install --cask wmahfoudh/tap/oryx`
 - **Disk image**: `oryx-<version>-macos-universal.dmg`. Open it and drag Oryx to Applications.
 
-The app is not signed with an Apple developer account, so macOS blocks it the first time you open it. To allow it, go to System Settings, then Privacy and Security, and click **Open Anyway**. You only do this once. On older macOS versions, right-click the app and choose **Open**.
+The app is not signed with an Apple developer account, so macOS blocks it the first time you open it. To allow it, go to System Settings, then Privacy and Security, and click **Open Anyway**. You only do this once. The app is built on GitHub's Mac machines, and I have no Mac to test it. On older macOS versions, right-click the app and choose **Open**.
 
 ## Linux
 

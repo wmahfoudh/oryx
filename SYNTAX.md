@@ -1,13 +1,13 @@
 ---
 title: Oryx syntax reference
-description: Every construct Oryx recognizes, as written and as rendered
+description: How to write everything Oryx can show
 ---
 
 # Oryx syntax reference
 
-Every construct Oryx recognizes, markdown and embedded HTML. Each one is shown twice: first its source in a code block, so the reader sees how it is written, then the same lines rendered right under it. On GitHub, the forms outside its own flavor (definition lists, highlight, subscript, superscript, abbreviations, heading IDs) appear as typed in the rendered copy, and Oryx renders them all.
+This page shows how to write everything that Oryx can show, in markdown and in HTML. Each example is there twice: first what you type, in a code block, then the result under it. If you read this page on GitHub, some results are not shown (definition lists, highlight, subscript, superscript, abbreviations, heading IDs). Open it in Oryx to see them.
 
-Oryx reads CommonMark, the GitHub Flavored Markdown extensions (tables, task lists, strikethrough, footnotes, alerts and math), and the extended syntax listed by the Markdown Guide (heading IDs, definition lists, subscript, superscript, highlight, abbreviations). Emoji shortcodes, smart punctuation and a YAML front matter block are recognized too, and the HTML subset GitHub allows in READMEs renders as GitHub renders it.
+Oryx reads CommonMark, the GitHub Flavored Markdown extensions (tables, task lists, strikethrough, footnotes, alerts and math), and the extended syntax listed by the Markdown Guide (heading IDs, definition lists, subscript, superscript, highlight, abbreviations). It also reads emoji names, smart punctuation, a YAML front matter block, and the HTML that GitHub allows in a README.
 
 ## Headings
 
@@ -33,11 +33,11 @@ Levels 1 and 2 are the title and the section headings of this file. The four sma
 ##### Heading 5
 ###### Heading 6
 
-Every heading gets an anchor from its text, in the GitHub style, and joins the sidebar outline. A heading repeated later in the file gets a numbered anchor, `-1` for the second, `-2` for the third, as on GitHub.
+The headings are listed in the outline of the sidebar. You can link to a heading with the anchor made from its text, as on GitHub: `[Math](#math)`. When the same heading is there several times, the second one has `-1` at the end of its anchor, and the third one `-2`.
 
 ### Heading IDs
 
-A heading can name its own anchor in braces at the end. The braces stay out of the title.
+You can choose the anchor of a heading: write it in braces at the end of the line. The braces are not shown.
 
 ```markdown
 ### A heading with its own id {#custom-id}
@@ -51,7 +51,7 @@ A heading can name its own anchor in braces at the end. The braces stay out of t
 
 ## Paragraphs and line breaks
 
-A blank line separates paragraphs. A line ending in two spaces or in a backslash breaks inside a paragraph; a plain line ending joins with the next line.
+A blank line separates paragraphs. To start a new line inside a paragraph, end the line with two spaces or a backslash. Without them, the next line continues the same line.
 
 ```markdown
 First paragraph.
@@ -83,7 +83,7 @@ Smart punctuation: "quotes", 'quotes', dashes -- and ---, ellipsis...
 
 ### Highlight
 
-Two equal signs or two colons around a phrase highlight it. The marks must sit at word edges, so `std::vector` in prose stays as typed.
+To highlight some words, put two equal signs or two colons before and after them. The marks work only at the start and at the end of a word: `std::vector` in a sentence is not changed.
 
 ```markdown
 ==highlighted with equal signs== and ::highlighted with colons::
@@ -93,7 +93,7 @@ Two equal signs or two colons around a phrase highlight it. The marks must sit a
 
 ### Subscript and superscript
 
-A single tilde or caret around a run with no spaces in it lowers or raises the run. A tilde between spaces strikes through instead, as on GitHub.
+Put a tilde before and after a character to write it below the line, and a caret to write it above. If the text between two tildes has a space, it is struck through, as on GitHub.
 
 ```markdown
 H~2~O and CO~2~, E = mc^2^ and x^10^, and ~a struck word~
@@ -141,7 +141,7 @@ Shortcodes: :tada: :rocket: :warning: and pasted emoji ☕ 🚀
 
 ### Definition lists
 
-A term on its own line, then one or more definitions each starting with a colon. The term renders bold and the definitions indent under it. A definition of several paragraphs indents its later paragraphs by four spaces.
+To create a definition list, write the term in one line and each definition in the next lines, with a colon at the start. The term is shown in bold. If a definition has several paragraphs, start the second one and the next ones with four spaces.
 
 ```markdown
 Oryx
@@ -231,7 +231,7 @@ def tilde_fences():
 
     an indented block renders as code too
 
-Fence languages cover the bundled grammar collection, from `rust` and `python` through `toml`, `kotlin`, `swift`, `typescript`, `dockerfile`, `zig`, `terraform`, `graphql` and `protobuf`. A `diff` fence shows its added lines in green and its removed lines in red. Oryx also opens source files directly and renders the whole file highlighted.
+Write the name of the language after the backticks to get its colors, for example `rust`, `python`, `toml`, `kotlin`, `swift`, `typescript`, `dockerfile`, `zig`, `terraform`, `graphql` or `protobuf`. A `diff` fence shows its added lines in green and its removed lines in red. Oryx also opens source files, with the same colors.
 
 ## Tables
 
@@ -277,11 +277,11 @@ Angle brackets too: <https://example.com> and <someone@example.com>
 ![local image](examples/oryx-test.png)
 ![remote image](https://img.shields.io/badge/oryx-syntax-blue.svg)
 
-A link to another file opens it in Oryx. Remote images fetch in the background and cache on disk. SVG renders, badges included. A broken path becomes a placeholder with the alt text. A path with a space or a parenthesis in it goes between angle brackets, `![a photo](<images/my photo.png>)`, which is what Oryx writes when you paste or drop a picture into a file.
+A link to another file opens it in Oryx. Web images are downloaded in the background and kept on your disk. SVG pictures and badges are shown too. If a picture is not found, you see its description in its place. If a path has a space or a parenthesis, put it between angle brackets, `![a photo](<images/my photo.png>)`, which is what Oryx writes when you paste or drop a picture into a file.
 
 ## Footnotes
 
-Footnotes are numbered in order of first use, whatever their labels say, and the definitions gather at the foot of the document in that order. The number at the foot links back to where the footnote is cited. A definition of several paragraphs indents its later paragraphs by four spaces.
+Footnotes are numbered in the order you use them, whatever name you give them. The notes are shown at the end of the document. Click the number of a note to go back to the text. If a note has several paragraphs, start the second one and the next ones with four spaces.
 
 ```markdown
 A claim with a footnote,[^note] and another.[^1]
@@ -303,7 +303,7 @@ A claim with a footnote,[^note] and another.[^1]
 
 ## Abbreviations
 
-A definition line gives the expansion of an abbreviation. The line disappears, and every whole word matching the label anywhere in the document gets a dotted underline. Hovering the word shows the expansion.
+Write what an abbreviation stands for in a line that starts with `*[`. The line is not shown, and the abbreviation has a dotted underline everywhere in the document. Put the mouse over it to see what it stands for.
 
 ```markdown
 The specification comes from the W3C, and RTL text reads right to left.
@@ -341,7 +341,7 @@ $$
 \int_{-\infty}^{\infty} e^{-x^2}\,dx = \sqrt{\pi}
 ```
 
-All four GitHub notations typeset through the same TeX engine in STIX Two Math. Oryx infers whether a dollar sign is a currency or a math delimiter: a digit right after a closing dollar, as in `$5-$10`, keeps it text. A backslash before `%`, `#`, `&`, `$` or `_` shows the character, as in KaTeX. A bare `%` starts a comment, as in TeX.
+The four ways to write math on GitHub work in Oryx. Prices are not taken for math: `$5-$10` stays text, because a digit follows the second dollar. A backslash before `%`, `#`, `&`, `$` or `_` shows the character, as in KaTeX. A bare `%` starts a comment, as in TeX.
 
 [MATH.md](MATH.md) teaches the math from the first formula to the advanced ones and lists every command Oryx knows, with how it renders and where it comes from.
 
@@ -352,7 +352,7 @@ A YAML block between `---` lines at the very top of a file is shown as a table o
 ```markdown
 ---
 title: Oryx syntax reference
-description: Every construct Oryx recognizes, as written and as rendered
+description: How to write everything Oryx can show
 ---
 ```
 
@@ -370,7 +370,7 @@ ___
 
 ## Page breaks
 
-A page break ends the page in a PDF export. On screen it shows as a dashed line. Seven spellings work, each alone on its line: the HTML most markdown tools honor, with the CSS 2 names (`page-break-after`, `page-break-before` with `always`) or the CSS 3 names (`break-after`, `break-before` with `page`), and the pandoc habit, three TeX commands. GitHub shows the HTML as nothing and the commands as text.
+A page break starts a new page in the PDF. On the screen, it is a dashed line. There are seven ways to write it, each alone on its line: four in HTML, which most markdown tools understand, and three TeX commands, as in pandoc. GitHub does not show the HTML, and shows the commands as text.
 
 ```markdown
 <div style="page-break-after: always"></div>
@@ -382,7 +382,7 @@ A page break ends the page in a PDF export. On screen it shows as a dashed line.
 \clearpage
 ```
 
-Written in a document, it should look like this:
+In a document, it looks like this:
 
 ```markdown
 The first stretch.
@@ -400,13 +400,13 @@ The rules:
 
 - A `<p>` works in place of the `<div>`. Capitals, a trailing semicolon and other declarations in the same `style` are fine.
 - `after` and `before` differ only when the tag holds text: `<div style="page-break-after: always">Last words</div>` breaks after the words, `before` breaks before them. An empty tag breaks either way.
-- A command stands alone in its paragraph, with a blank line above and below. Inside a sentence, a list item or a math block it stays text, so `\newpage` between `$$` fences is TeX, not a break.
+- A command needs a blank line above and below it. Inside a sentence, a list or a math block, it is not a page break.
 - Two breaks in a row make one new page. A break at the end of the file adds no empty page.
 - A book's chapters start on new pages on their own.
 
 ## Embedded HTML
 
-Oryx renders the HTML subset GitHub allows in READMEs. Anything outside it is stripped, keeping the inner text.
+Oryx shows the HTML that GitHub allows in a README. Other tags are removed, and their text is kept.
 
 ### Structure
 
@@ -488,7 +488,7 @@ Oryx renders the HTML subset GitHub allows in READMEs. Anything outside it is st
   <tr><td>no header at all</td><td>no header band</td></tr>
 </table>
 
-`colspan`, `rowspan` and `align` attributes are ignored; each cell takes one grid slot. An image inside a cell renders like any other.
+`colspan`, `rowspan` and `align` are ignored. A cell can have a picture.
 
 ### Collapsible sections
 
@@ -554,7 +554,7 @@ x<sup>2</sup> H<sub>2</sub>O line<br>break
 <a href="https://example.com"><img src="https://img.shields.io/badge/a-badge-green.svg" alt="a clickable badge"></a>
 <img src="examples/oryx-test.png" width="120">
 
-A `<picture>` element reduces to its `<img>`.
+For a `<picture>`, Oryx shows its `<img>`.
 
 ### Entities
 
@@ -564,11 +564,11 @@ A `<picture>` element reduces to its `<img>`.
 
 &lt; &gt; &amp; &quot; &#39; &nbsp; &copy; &mdash; &eacute; &#169; &#x1F600;
 
-Entities decode everywhere in HTML text, `<pre>` included: the five basic ones, the Latin-1 set from `&nbsp;` to `&yuml;` with the accented letters, the common typographic names (`&mdash;`, `&ndash;`, `&hellip;`, `&ldquo;`, `&rdquo;`, `&bull;`, `&euro;`, `&trade;`, the arrows), and numeric references in decimal or hex. Anything else stays as typed.
+Entities work everywhere in HTML text, `<pre>` included: the five basic ones, the Latin-1 set from `&nbsp;` to `&yuml;` with the accented letters, the common typographic names (`&mdash;`, `&ndash;`, `&hellip;`, `&ldquo;`, `&rdquo;`, `&bull;`, `&euro;`, `&trade;`, the arrows), and numeric references in decimal or hex. The others are shown as you typed them.
 
 ## Useful searches
 
-`Ctrl+F` searches any document, and the `.*` button in the search bar (or `Alt+R`) switches to regular expressions, in the Rust `fancy-regex` flavor. Some searches worth keeping around:
+`Ctrl+F` searches any document, and the `.*` button in the search bar (or `Alt+R`) switches to regular expressions, in the Rust `fancy-regex` flavor. Some useful searches:
 
 | Pattern | Finds |
 |---|---|

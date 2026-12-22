@@ -1,6 +1,6 @@
 # Oryx features
 
-Oryx is a fast editor for markdown and code, and a reader for ebooks and comics. This page describes what Oryx does, in more detail than the [README](README.md). The shortcuts are listed in [SHORTCUTS.md](SHORTCUTS.md), and [SYNTAX.md](SYNTAX.md) shows every markdown construct twice, as written and as rendered. Open SYNTAX.md in Oryx: some of its constructs are not supported by GitHub.
+Oryx is a fast everyday editor for notes, articles and code. It shows markdown as a finished page, and it reads ebooks and comics. This page describes what Oryx does, in more detail than the [README](README.md). The shortcuts are listed in [SHORTCUTS.md](SHORTCUTS.md), and [SYNTAX.md](SYNTAX.md) shows how to write everything in markdown, with the result under each example. Open SYNTAX.md in Oryx: GitHub does not support all of it.
 
 - [Markdown](#markdown)
 - [Math](#math)
@@ -15,9 +15,9 @@ Oryx is a fast editor for markdown and code, and a reader for ebooks and comics.
 
 ## Markdown
 
-Oryx reads CommonMark and the GitHub Flavored Markdown extensions: tables, task lists, strikethrough, footnotes, alerts and math. It also reads the extended syntax listed by the Markdown Guide: heading IDs in braces, definition lists, subscript and superscript (`H~2~O`, `x^2^`), highlight (`==highlight==`) and abbreviations, whose expansion shows when the mouse is over them. Emoji shortcodes are replaced by the emoji: `:tada:` gives :tada:. The [examples](examples/) folder is installed with Oryx and shows the syntax in real documents.
+Oryx reads CommonMark and the GitHub Flavored Markdown extensions: tables, task lists, strikethrough, footnotes, alerts and math. It also reads the extended syntax listed by the Markdown Guide: heading IDs in braces, definition lists, subscript and superscript (`H~2~O`, `x^2^`), highlight (`==highlight==`) and abbreviations (put the mouse over one to see what it stands for). You can write an emoji by its name: `:tada:` gives :tada:. The [examples](examples/) folder is installed with Oryx and shows the syntax in real documents.
 
-Lists nest as deep as needed, and a wrapped line lines up with the text above it, not with the bullet. You can align individual columns of a table, and the alignment is not lost when you copy the table. Every other row is shaded, and long cells wrap. A link to another file opens that file in Oryx.
+A list can have as many levels as you need. You can align individual columns of a table, and the alignment is not lost when you copy the table. Every other row is shaded, and long cells wrap. A link to another file opens that file in Oryx.
 
 The five GitHub alerts (note, tip, important, warning, caution) each have their own color and title. A YAML front matter block at the top of a file is shown as a table of its keys and values, in a small panel above the document. A value that is a web address is a link. In the settings (`Ctrl+,`), `Front matter` shows the block as text instead, or hides it.
 
@@ -31,13 +31,13 @@ An image alone in its paragraph is centered, as in a book. `align="left"` or `al
 
 ### Embedded HTML
 
-Oryx renders the HTML that GitHub allows in a README: tables with or without a header row, collapsible `<details>` sections, HTML headings, lists and quotes, definition lists, blocks aligned left, center or right, images with a set width or height, rows of clickable badges, and inline tags such as `mark`, `kbd` and `small`. Search also looks inside closed sections, and going to a match opens the section.
+Oryx renders the HTML that GitHub allows in a README: tables with or without a header row, collapsible `<details>` sections, HTML headings, lists and quotes, definition lists, blocks aligned left, center or right, images with a set width or height, rows of clickable badges, and inline tags such as `mark`, `kbd` and `small`. Search also looks inside closed sections, and going to a match opens the section. Oryx does not apply CSS and does not show whole HTML pages.
 
 <p align="center"><img src="images/features-readme.png" alt="A GitHub-style README rendered in Oryx" width="800"></p>
 
 ## Math
 
-Oryx typesets math written in TeX with the STIX Two Math font: fractions, roots, matrices, delimiters that grow with their content, and limits stacked above and below. STIX Two Math is used for math only, and is not in the font list of the settings. Oryx reads the four notations GitHub uses: `$...$`, `$$...$$`, a `math` code block, and ``$`...`$``. For example, `$E = mc^2$` gives $E = mc^2$. Prices such as `$5-$10` stay text.
+Oryx typesets math written in TeX with the STIX Two Math font: fractions, roots, matrices, brackets that grow with their content, and limits above and below a sum. STIX Two Math is used for math only, and is not in the font list of the settings. Oryx reads the four notations GitHub uses: `$...$`, `$$...$$`, a `math` code block, and ``$`...`$``. For example, `$E = mc^2$` gives $E = mc^2$. Prices such as `$5-$10` stay text.
 
 Formulas accept the commands of TeX, LaTeX, AMS and MediaWiki, the math of Wikipedia: Greek letters, operators, relations and their negations, arrows, accents, the math alphabets, operator names, spacing, the matrix environments, and `\newcommand` macros. An unknown command is shown as written, and the rest of the formula renders normally. Text in a script that the math font does not have, such as Chinese, is drawn in the body font. Arabic and Hebrew use Amiri and David Libre, as in a paragraph. A formula wider than the window is reduced to fit, within a limit.
 
@@ -99,7 +99,7 @@ The search field works like a text box: `Ctrl+Left` and `Ctrl+Right` move by wor
 
 You can also copy with the mouse. Turn on `Copy on right click` in the settings (`Ctrl+,`): a right click anywhere on the page then copies the selection, as `Ctrl+C` does, and a notice says `Copied`. It is off by default.
 
-A double click selects a word and highlights every other place where the same word appears. A selection of several words on one line, made with the mouse or the keyboard, highlights its other occurrences too. A triple click selects the paragraph, the line of code or the table cell, and a click with `Shift` held extends the selection to that point. When you drag past the top or the bottom of the window, the page scrolls and the selection grows while you hold the button.
+A double click selects a word and highlights the other places where the same word appears. A selection of several words on one line, made with the mouse or the keyboard, highlights its other occurrences too. A triple click selects the paragraph, the line of code or the table cell, and a click with `Shift` held extends the selection to that point. When you drag past the top or the bottom of the window, the page scrolls and the selection grows while you hold the button.
 
 Select all is instant whatever the size of the file. A selection stays when you zoom, change the theme or resize the window, and both kinds of copy work before a big file has finished loading.
 
@@ -125,7 +125,7 @@ Started without a file, Oryx shows a short welcome page with the main shortcuts 
 
 ### Live reload
 
-When another program changes the open file, Oryx reloads it the next time you come back to the window, as long as you have no unsaved edits. `F5` or `Ctrl+R` reload it at any time. If the file is deleted or moved by another program, a notice says so, the title shows the unsaved dot, and `Ctrl+S` writes the text back.
+When another program changes the open file, Oryx reloads it the next time you come back to the window, as long as you have no unsaved edits. This is useful with an AI assistant that writes a report or changes your code: you come back to Oryx, and the page is up to date. `F5` or `Ctrl+R` reload it at any time. If the file is deleted or moved by another program, a notice says so, the title shows the unsaved dot, and `Ctrl+S` writes the text back.
 
 ### Go to line
 
@@ -148,7 +148,7 @@ The status bar is a row at the bottom of the window. It shows:
 - a typewriter, when typewriter mode is on
 - the direction, when you set it with `Ctrl+D`
 - the zoom, when it is not 100%
-- the line and the column of the caret, in the editor
+- the line and the column of the cursor, in the editor
 - the words, characters, lines and reading time, for the whole file or for the selection
 
 `F1` shows what each icon means and the key that changes it.
@@ -159,7 +159,7 @@ The size is the size of the file on the disk: it changes when you save, not whil
 
 ### Busy indicator
 
-While Oryx is busy with the open file, a small diamond shows in the bottom right corner, at the right end of the status bar when it is on. Oryx is busy while it reads, measures or colors a big file, counts its words or exports it to PDF. You can read and type meanwhile. The diamond goes out when the work is done.
+While Oryx is busy with the open file, a small diamond shows in the bottom right corner, at the right end of the status bar when it is on. Oryx is busy while it reads, lays out or colors a big file, counts its words or exports it to PDF. You can read and type meanwhile. In a file of several megabytes, a few lines can get their colors a moment after you reach them, and a PDF export waits for the colors. The diamond disappears when the work is done.
 
 ### Zoom, display scale and touch
 
@@ -187,7 +187,7 @@ The size and position of the window, the theme, the sidebar and the last folder 
 
 ## Editing
 
-Oryx is a full editor, made for the keyboard. For markdown, it has everything you need to write. For code, it is made for quick edits and is not designed to compete with code editors like VS Code or Zed.
+Oryx is a full editor, made for the keyboard. You can write an article in it, and edit your code every day. It is not an IDE: it has no extensions, no code completion and no Git client.
 
 ### Edit mode
 
@@ -252,7 +252,7 @@ With text selected, typing a bracket or a quote wraps the selection instead of r
 
 To type Chinese, Japanese or Korean, turn on `Input method` in the settings (`Ctrl+,`). It is off by default.
 
-With the setting on, the input method of the system works in the editor and in the text fields, such as the search bar. The letters you type show at the caret, underlined, and the candidates open beside them. `Escape` cancels them, and the editor stays open.
+With the setting on, the input method of the system works in the editor and in the text fields, such as the search bar. The letters you type show at the cursor, underlined, and the candidates open beside them. `Escape` cancels them, and the editor stays open.
 
 The input method is on only where you type text. While you read, `Space` and the arrows still move the page.
 
@@ -338,7 +338,7 @@ When it cuts the document into pages, Oryx avoids:
 
 ## The program
 
-Oryx is one binary, with a folder of themes and a folder of examples. It has no browser engine and no runtime. The themes and the syntax colors come with it, so nothing has to be downloaded. The Windows release is compiled on my Linux machine.
+Oryx is one program, with a folder of themes and a folder of examples. There is no web browser inside, and nothing else to install or download. The Windows release is compiled on my Linux machine.
 
 A few choices are opinionated:
 

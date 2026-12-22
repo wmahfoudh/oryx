@@ -9,9 +9,9 @@
 </picture>
 </h1>
 
-**Native code and text editor with the fastest Markdown renderer.**<br>
-Full-spec Markdown, LaTeX math, and ebook or comic reading on a custom rendering engine  
-for Linux, Windows, and macOS.
+**The fast everyday editor for your notes, your articles and your code, with the fastest Markdown renderer.**<br>
+It opens big files in under a second, shows Markdown as a finished page, and reads ebooks and comics.<br>
+For Linux, Windows and macOS.
 
 <a href="https://github.com/wmahfoudh/oryx/releases"><img alt="Release" src="https://img.shields.io/github/v/release/wmahfoudh/oryx?style=for-the-badge&label=RELEASE&color=purple"></a>
 <a href="https://www.rust-lang.org"><img alt="Language" src="https://img.shields.io/badge/LANGUAGE-RUST-orange?style=for-the-badge&logo=rust&logoColor=white"></a>
@@ -23,7 +23,11 @@ for Linux, Windows, and macOS.
 
 </div>
 
-Oryx is a daily-driver code and text editor made for a keyboard-first workflow. Files open directly in reading mode, and `Ctrl+E` toggles instantly between reading and editing. With no menus and no toolbars, the interface stays out of your way so you can focus on your code, writing, and reading. As a true native app running its own rendering engine (with no embedded browser or Electron), it combines raw speed with clean typography: showing an **8 MB** Markdown file takes **milliseconds** (compare it against your current editor with the `markdown-challenge.md` file in the [examples](examples/) folder).
+Oryx is an editor you can use all day, for everything that is text: notes, an article, a script, a settings file, a log. It has the tools you need for daily work, and it stays simple and fast.
+
+A Markdown file opens as a finished page, with its headings, tables, pictures and formulas. Press `Ctrl+E` to edit it, and `Ctrl+E` again to go back to the page. There are no menus and no toolbars, and you can do everything from the keyboard.
+
+Markdown is everywhere today. If you work with an AI assistant, you read a lot of it: answers, plans, reports. Oryx started as a Markdown reader, and it is [the fastest one](PERFORMANCE.md#oryx-beside-other-editors). To see it, open `markdown-challenge.md` from the [examples](examples/) folder: 8 MB of Markdown, on screen in under a second. The other editors I tried took from 6 to 40 seconds, or did not show it.
 
 ## Install
 
@@ -44,69 +48,79 @@ For detailed installation instructions and for building from source, please chec
 
 ### Fast with any file size
 
-Oryx lays out only the first screens on open and processes the rest in the background across CPU cores. Memory stays flat while scrolling because only the visible region is drawn, and an idle window uses zero CPU. A lot of engineering went into making this scale without sluggishness, tested on files up to 200 MB, so Oryx runs smoothly even on an old laptop without a dedicated GPU. I do check Oryx [performance](PERFORMANCE.md) before every release.
+Oryx shows the first page of a file in under a second, even when the file is 200 MB. It is a native app, with no web browser inside, and it runs well on an old laptop. I measure every release before it ships: the figures, and a comparison with other editors, are in [PERFORMANCE.md](PERFORMANCE.md).
 
-### Uses the file system
+### Writing without distraction
 
-Oryx works directly on your disk: no vault, no library, and nothing to import. Organize your files in plain folders, just as you always have. Open anything from the sidebar, with `Ctrl+O`, by dropping a file or folder onto the window, or from a terminal with `oryx notes.md`. The sidebar displays the current folder alongside an outline of the active file.
+Press `F8`, and the text around the line you write is dimmed. Press `F9`, and your line stays in the middle of the window while the text scrolls. You can also choose the width of the text and the space between the lines.
 
-Switch to another file in the sidebar and return later to find your exact scroll position preserved. `Alt+Left` and `Alt+Right` navigate backward and forward across your file history or jump between locations in the same document, just like a web browser. Middle-click any file in the sidebar, or press `Ctrl+Enter`, to open it in a separate Oryx window (no tabs for the moment 🙂).
+The number of words and the reading time are at the bottom of the window. For a quick note, press `Ctrl+M` and start typing. Oryx keeps a copy while you type, and offers the note back after a crash or a power cut.
 
-<p align="center"><img src="images/sidebar.png" alt="The Oryx sidebar on a folder of notes, with a note open" width="800"></p>
+When the text is ready, copy it into an email or a Word document with its formatting, or press `Ctrl+P` to make a PDF.
 
-### All the Markdown, and more
+### Code
 
-Oryx supports CommonMark, GitHub Flavored Markdown, and Markdown Guide extensions, including tables, footnotes, alerts, definition lists, and abbreviations. It renders GitHub-style HTML such as badges, centered blocks, and collapsible sections, and caches remote images and badges locally so they stay visible offline. The front matter at the top of a file is shown as a table, as text, or not at all: you choose in the settings.
+Oryx is a full editor for your daily code: a script, a settings file, a web page, a fix in a project. It colors the code of more than a hundred file extensions, and you can:
 
-Math support covers TeX, LaTeX, AMS, KaTeX, and MediaWiki syntax, typeset with STIX Two Math and preserved consistently in PDF export. See [SYNTAX.md](SYNTAX.md) for supported constructs and [MATH.md](MATH.md) for math syntax and commands. Press `F1` to open a quick reference covering syntax, math, and shortcuts.
+- move, duplicate, delete or comment out lines with one shortcut
+- find and replace, with regular expressions too
+- double-click a word to see the other places where it is used
+- show the line numbers, and go to a line with `Ctrl+G`
+- open a source file of 50 MB and type in it
 
-<p align="center"><img src="images/markdown.png" alt="Oryx rendering an alert, a table and typeset math" width="800"></p>
+From a terminal, `oryx main.rs:412` opens the file at line 412, and `git diff | oryx` shows the changes in color.
 
-### Themes and PDF export
-
-Oryx includes 34 themes (12 exclusive to Oryx), each defining 51 color tokens so every Markdown and syntax element has distinct styling. Press `Ctrl+T` to browse themes with instant live preview using the arrow keys, `Enter` to apply, or `Escape` to cancel. A theme editor is also included to customize existing themes or create your own with live preview.
-
-`Ctrl+P` exports the current document using the same rendering engine that draws the screen, preserving exact layout, fonts, syntax highlighting, and math, while turning headings into PDF bookmarks. Oryx handles pagination cleanly: it avoids splitting text lines, images, or table rows across page breaks and prevents orphaned headings at the bottom of a page. Export theme, fonts, and page size are configured separately in the PDF tab of the settings (`Ctrl+,`), including a `black-and-white` theme for monochrome output, so you can read in a dark theme and export to a light page without switching.
-
-<p align="center"><img src="images/themes.png" alt="The Oryx theme browser open over a document" width="800"></p>
-
-<p align="center"><img src="images/pdf.png" alt="A PDF exported by Oryx" width="800"></p>
-
-### Text and code, for quick edits
-
-Oryx opens any text file and highlights syntax for more than a hundred file extensions, as well as extensionless files like `.bashrc` or scripts starting with a `#!` shebang.
-
-From the terminal, `oryx main.rs:412:10` jumps straight to line 412, column 10, while `git diff | oryx` renders a colored diff directly in the viewer.
-
-Press `Ctrl+E` to enter edit mode with essential code-editing tools: move, duplicate, or delete lines, toggle language-aware comments, run plain or regex find-and-replace, jump to a line, and display line numbers. Saving preserves existing line endings, keeping CRLF and LF files intact.
-
-For everyday text and code editing, Oryx replaces Notepad, Notepad++, and similar editors. While it starts and renders [faster](PERFORMANCE.md#oryx-beside-other-editors) than heavyweights like VS Code or Zed, it does not try to match their full IDE feature set: there is no built-in Git client, agentic workflow, or plugin ecosystem.
+Oryx replaces Notepad, Notepad++ and similar editors, and it starts [faster](PERFORMANCE.md#oryx-beside-other-editors) than VS Code or Zed. It is not an IDE: it has no extensions, no code completion and no Git client.
 
 <p align="center"><img src="images/code.png" alt="Editing code in Oryx with line numbers and regex find and replace" width="800"></p>
 
-### Writing
+### Markdown
 
-Press `F8` for focus mode: the text around the line you write is dimmed. Press `F9` for typewriter mode: the line you write stays in the middle of the window, and the text scrolls. You can use both together.
+Oryx reads the Markdown you know from GitHub, and more: tables, task lists, footnotes, alerts, definition lists, highlighted text and collapsible sections. The front matter at the top of a file is shown as a table.
 
-In the settings (`Ctrl+,`), you can choose the width of the text, the space between the lines, and autosave. The status bar shows the number of words and the reading time, for the whole file or for the text you selected.
+Math works too, from a simple fraction to a full page of equations. [SYNTAX.md](SYNTAX.md) shows how to write everything, and [MATH.md](MATH.md) teaches the math from the first formula. `F1` opens both inside Oryx.
+
+If an AI assistant writes the file, keep it open in Oryx: each time you come back to the window, the page is up to date.
+
+<p align="center"><img src="images/markdown.png" alt="Oryx rendering an alert, a table and typeset math" width="800"></p>
+
+### Files and folders
+
+Your files stay where they are: there is no library, and nothing to import. The sidebar shows the files of the folder and the outline of the document.
+
+When you go to another file and come back, you are at the same place in the text. `Alt+Left` and `Alt+Right` go back and forward, as in a web browser. A middle click on a file in the sidebar, or `Ctrl+Enter`, opens it in a second window (no tabs for the moment 🙂).
+
+<p align="center"><img src="images/sidebar.png" alt="The Oryx sidebar on a folder of notes, with a note open" width="800"></p>
+
+### Themes
+
+Oryx comes with 34 themes, 12 of them made for Oryx. Press `Ctrl+T` and move through the list with the arrow keys: your document changes with each theme. You can also change the colors of a theme, or make a new one.
+
+<p align="center"><img src="images/themes.png" alt="The Oryx theme browser open over a document" width="800"></p>
+
+### PDF export
+
+`Ctrl+P` makes a PDF that looks like the page on your screen, with the same fonts, colors and math. It has separate settings, so you can read in a dark theme and export in a light one.
+
+<p align="center"><img src="images/pdf.png" alt="A PDF exported by Oryx" width="800"></p>
 
 ### Ebooks and comics
 
-Oryx opens EPUB, MOBI, AZW3 (Kindle), and FB2 books, rendering them with your active theme and fonts rather than the publisher's styling. Text is justified like a printed book (`Ctrl+J` toggles justification if you don't like it), the sidebar displays the table of contents, and the reading position is saved automatically. *The Adventures of Sherlock Holmes* is included in the examples folder to test it out.
+Oryx opens EPUB, MOBI, AZW3 (Kindle) and FB2 books, with your theme and your fonts. A book opens again where you stopped reading. *The Adventures of Sherlock Holmes* is in the examples folder, if you want to try.
 
-For Arabic and Hebrew, Oryx detects text direction per paragraph, so mixed English and RTL passages flow properly on the same page. Amiri (Arabic) and David Libre (Hebrew) are bundled for clean rendering out of the box.
-
-Oryx also reads CBZ and CBR comics. Issues open as a continuous vertical strip suited to webtoons; `Ctrl+Minus` cycles to single-page view and two-page spread view, while `Ctrl+D` reverses page order for manga.
+Arabic and Hebrew are read from right to left, with dedicated fonts shipped with Oryx. A page can mix them with English.
 
 <p align="center"><img src="images/book-arabic.png" alt="An Arabic book in Oryx, justified from right to left" width="800"></p>
+
+Oryx also reads CBZ and CBR comics. You can scroll through the pages, or see one page or two pages at a time, from right to left for manga.
 
 <p align="center"><img src="images/comic.jpg" alt="A comic in Oryx, two pages side by side" width="800"></p>
 
 ## Keyboard
 
-Oryx has no menus and no toolbars. Everything relies on keyboard and mouse using standard shortcuts like `Ctrl+F` to find, `Ctrl+S` to save, and `Ctrl+B` for bold. There are no modal states: while less expressive than Vim, this modeless flow is easier for most people.
+You can do everything in Oryx from the keyboard, with the shortcuts you already know: `Ctrl+F` to find, `Ctrl+S` to save, `Ctrl+B` for bold. Unlike Vim, it has no commands to learn before you can type.
 
-A few consistent rules apply across the app: `Escape` closes the active overlay (or quits Oryx when nothing is open), formatting shortcuts act as toggles, and arrow keys navigate and adjust values inside dialogs. Press `F1` to open a searchable reference of all shortcuts and supported Markdown syntax, or check [SHORTCUTS.md](SHORTCUTS.md) for the full list of shortcuts and CLI flags.
+`Escape` closes what is open, or quits Oryx when nothing is open. Press `F1` to see all the shortcuts, or read [SHORTCUTS.md](SHORTCUTS.md).
 
 <p align="center"><img src="images/editor-tricks.gif" alt="Writing markdown in Oryx with the keyboard only, then reading the page: headings, lists and tasks, bold, italic and highlight, a link, a pasted picture, aligned table columns, find and replace with groups, and lines moved and hidden"></p>
 
@@ -121,17 +135,20 @@ A few consistent rules apply across the app: `Escape` closes the active overlay 
 | `Ctrl+G` | Go to a line:column |
 | `Alt+Left` / `Alt+Right` | Back and forward |
 | `Ctrl+T` | Choose a theme |
-| `Ctrl+,` | Settings: fonts, sizes, interface scale, line numbers, status bar, text width, line spacing, front matter, autosave, input method, copy on right click, typewriter mode, focus mode, PDF settings |
+| `Ctrl+,` | Settings: fonts, sizes, line spacing, autosave, PDF and more |
 | `Ctrl+P` | Export to PDF |
 | `F1` | All shortcuts and the markdown syntax |
 
-On macOS, substitute `Cmd` for `Ctrl`, and use `Cmd+[` / `Cmd+]` to navigate back and forward.
+On a Mac, use `Cmd` in place of `Ctrl`, and `Cmd+[` and `Cmd+]` to go back and forward.
 
 ## Is Oryx for me?
 
-Oryx is made for people who want to read and write Markdown quickly from the keyboard in a single window. Files open formatted and themed immediately, even when they are huge. Code editing, ebook reading, and comic viewing follow naturally from the same underlying text and layout engine.
+Oryx is for people who work with text every day and want one fast editor for it:
 
-It also fits workflows with LLMs and coding agents, which output large amounts of Markdown. Oryx reloads modified files from disk as soon as the window regains focus, keeping an agent's plan or report formatted and up to date, and you can pipe terminal output directly into it with `llm "your question" | oryx --as md`.
+- **You write** articles, notes or a book, and you want to see your text and nothing around it.
+- **You code**, or you learn to, and you want to open a file, change it and close it, without waiting for an IDE.
+- **You use AI tools**, and you have many Markdown files to read and correct.
+- **You read** ebooks and comics, and you want them in your colors and your fonts.
 
 For other needs, other tools might be a better fit:
 
@@ -142,33 +159,22 @@ For other needs, other tools might be a better fit:
 - A library to organize and convert ebooks: Calibre.
 - Markdown in the terminal: Glow or Neovim.
 
-## Performance
-
-Every release is benchmarked on my daily machine, a 2019 laptop with no dedicated GPU. A release ships only if it matches the previous version's speed, or if any regression has a clear, justified cause. Oryx shows the first page of a file in under a second, even when the file is 200 MB.
-
-My goal is to make Oryx one of the fastest Markdown editors and renderers available. The figures are in [PERFORMANCE.md](PERFORMANCE.md), with a comparison with earlier versions and with other editors.
-
-To test large-file performance yourself, the [examples](examples/) folder includes `markdown-challenge.md`, an 8 MB Markdown file of real text.
-
 ## Privacy
 
-Oryx requires no account and collects zero telemetry. It never reports what you open, how you use it, or even that it is installed. Network access is used solely to fetch remote images linked inside a Markdown file or a book, such as README badges. Fetched images are cached locally so subsequent opens remain instant, and `oryx --clear-cache` clears the cache. See [PRIVACY.md](PRIVACY.md) for full details.
+Oryx has no account and does not collect anything: not what you open, not how you use it, not even that it is installed. It uses the network for one thing, to download the web images that a Markdown file or a book links to. It keeps them on your computer, and `oryx --clear-cache` removes them. More details in [PRIVACY.md](PRIVACY.md).
 
 ## Limitations
 
-- Oryx opens text files in UTF-8 only. A file in an older encoding, like Windows-1252 or Shift JIS, is refused rather than shown wrong. Binary files are refused too.
-- Books protected by DRM and fixed-layout EPUB books are not supported. CBR comics open when their pages are stored in the RAR archive without compression, which is the usual case.
-- Oryx renders the HTML that GitHub allows in a README, plus page breaks and aligned blocks. It does not apply CSS and does not render whole HTML pages.
-- The input methods for Chinese, Japanese and Korean are off by default. You turn them on with `Input method` in the settings (`Ctrl+,`). They are not tested on the Mac (for the moment).
-- On a file of several megabytes, the rest of the file is laid out and colored in the background, so a few lines can change color a moment after you reach them. A PDF export waits for this coloring to finish.
-- On Linux, Oryx needs glibc 2.35 and OpenSSL 3, which recent distributions have ([the list](INSTALL.md#requirements)).
-- The Mac build is made on GitHub's Mac machines and tested by some nice Mac users (thank you!).
+- Text files are opened in UTF-8 only.
+- Books protected by DRM and fixed-layout EPUB books are not supported.
+- HTML in a Markdown file works as on GitHub. Whole web pages with their styles are not shown.
+- The Mac app is not signed, and I have no Mac to test it. Some nice Mac users tested earlier versions (thank you!).
 
 ## Why Oryx?
 
-I read and write Markdown constantly and tried most of the free tools out there. Most open slowly, bog down or crash on large files, or wrap a browser engine or Electron around a fraction of what they actually do. I was thinking of a lightweight desktop app that renders formatted Markdown, opens immediately on any hardware, does not share my notes with somebody on the other side of the planet, and exports clean PDFs. Obsidian came closest, except its vault model got in the way of my workflow.
+I read and write Markdown all the time, and I tried most of the free tools. Most of them open slowly, or slow down and crash on large files. Many are a web browser with an editor inside. I needed a light desktop app that shows formatted Markdown, opens right away on any computer, does not share my notes with somebody on the other side of the planet, and makes clean PDFs. Obsidian came closest, but its vault got in the way of my workflow.
 
-Because of that, Oryx started as a renderer rather than an editor. Most Markdown tools default to showing raw source first; a browser does not open pages as raw HTML, and a formatted document should not either. Editing followed naturally, along with ebooks and comics once the core engine could handle them. Some ideas were deliberately dropped: adding PDF reading would have cost 5 MB without beating dedicated PDF viewers, and Git or AI agent integrations are unlikely ever to land. Every future feature has to keep Oryx `Fast and Beautiful`.
+So Oryx started as a reader. Most Markdown tools show you the source first. A web browser does not open a page as raw HTML, and a formatted document should not open that way either. Editing came next, then ebooks and comics. Some ideas were dropped: a PDF reader would add 5 MB and would not be better than the ones you have, and Git or AI agents inside Oryx are unlikely. Every new feature has to keep Oryx `Fast and Beautiful`. I hope next release will finally bring mermaid diagrams.
 
 ## Feedback
 
