@@ -1,6 +1,6 @@
 # Performance
 
-I check the speed of Oryx before every release, on my daily machine: a 2019 laptop with an Intel Core i7-8565U, 16 GB of RAM, an NVMe drive, and no dedicated GPU. A release ships only if it matches the previous version's speed, or if any regression has a clear, justified cause.
+Oryx's performance is checked before every release on a 2019 laptop with an Intel Core i7-8565U, 16 GB of RAM, an NVMe drive, and no dedicated GPU. It's a way to prove improvements and to monitor regressions. A release ships when it's faster, and possible regressions should be justified.
 
 This page has three parts:
 
@@ -38,9 +38,9 @@ For a key in the editor, the figure is how long the window is busy after the key
 
 ## Oryx beside other editors
 
-In November 2026, I measured Oryx 1.4.0 beside eight well-known editors, on a 50 MB Rust file and on an 8 MB Markdown file. Oryx showed the Markdown page in under a second. The five other editors that render Markdown took from 6 to 40 seconds, or did not show it. On the Rust file, Oryx showed the code with its colors in under a second, as did one other editor.
+In November 2026, I measured Oryx 1.4.0 beside eight well-known editors, on a 50 MB Rust file and on an 8 MB Markdown file. Oryx showed the Markdown page in under a second. The five other editors that render Markdown took from 6 to 40 seconds, or did not show it. On the Rust file, Oryx showed the code with its colors in under a second, as did Kate. This is a way for me to see where we lag behind similar editors and what needs to be improved next.
 
-To compare editors yourself, open [`markdown-challenge.md`](examples/markdown-challenge.md) in each. It is 8 MB of real text.
+To compare editors yourself on Markdown, where Oryx shines, **render** [`markdown-challenge.md`](examples/markdown-challenge.md) in each. It is 8 MB of real content crafted to break the most capable Markdown renderers.
 
 ## The figures of Oryx 1.5.0
 
