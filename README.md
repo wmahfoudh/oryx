@@ -58,6 +58,8 @@ The number of words and the reading time are at the bottom of the window. For a 
 
 When the text is ready, copy it into an email or a Word document with its formatting, or press `Ctrl+P` to make a PDF.
 
+<p align="center"><img src="images/focus.png" alt="Writing an article in Oryx with focus mode and typewriter mode: the five lines in the middle are in full color, the rest is dimmed" width="800"></p>
+
 ### Code
 
 Oryx is a full editor for your daily code: a script, a settings file, a web page, a fix in a project. It colors the code of more than a hundred file extensions, and you can:
