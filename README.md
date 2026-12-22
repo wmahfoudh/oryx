@@ -124,7 +124,7 @@ You can do everything in Oryx from the keyboard, with the shortcuts you already 
 
 `Escape` closes what is open, or quits Oryx when nothing is open. Press `F1` to see all the shortcuts, or read [SHORTCUTS.md](SHORTCUTS.md).
 
-<p align="center"><img src="images/editor-tricks.gif" alt="Writing markdown in Oryx with the keyboard only, then reading the page: headings, lists and tasks, bold, italic and highlight, a link, a pasted picture, aligned table columns, find and replace with groups, and lines moved and hidden"></p>
+<p align="center"><img src="images/editor-tricks.gif" width="800" alt="Oryx shortcuts, each with its result on the page: headings, lists and tasks, bold and italic, links, a pasted picture, a table, find and replace, lines moved and hidden, the outline, and the help page"></p>
 
 | Key | What it does |
 |---|---|
