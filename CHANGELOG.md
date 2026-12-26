@@ -1,5 +1,7 @@
 # Changelog
 
+## v1.6.0
+
 ## v1.5.0
 
 This is a major release for writers and journalists. It also ships a new modern UI (yes, I know, the old one came from the 90s). New in this release: a focus mode that dims the text around the lines you write, a typewriter mode that keeps your line in the middle of the window, and a status bar. You can now choose the width of the text and the space between the lines, and show the front matter of a Markdown file as a table, or even hide it. Oryx is also faster: a key in the editor takes about 7 ms of work instead of 26, and code gets its colors three to four times sooner. The text you copy from a PDF is now right, and two crashes were fixed. Thanks to all those who reported issues or proposed improvements.
