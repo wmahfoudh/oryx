@@ -18,24 +18,22 @@ homepage: https://github.com/wmahfoudh/oryx
 license: GPL-3.0-only
 description: |
   Fast editor for markdown and code, reader for ebooks and comics
-  Oryx opens markdown, source code and plain text files, and reads ebooks
-  (EPUB, FB2, MOBI and AZW3) and comics (CBZ and CBR). A document displays
-  in under 100 ms, even an 8 MB markdown file or a 200 MB book, and memory
-  stays flat however far you scroll. There are no panes, no toolbars and
-  no menus: everything is done from the keyboard, F1 lists the shortcuts
-  and Esc closes whatever is open.
+  Oryx is the fast everyday editor for notes, articles and code, with the
+  fastest Markdown renderer. It also reads ebooks (EPUB, MOBI, AZW3, FB2)
+  and comics (CBZ, CBR). The first page of a file shows in under a second,
+  even when the file is 200 MB.
 
-  Markdown is rendered the way GitHub shows it, with syntax colors for
-  over a hundred languages and typeset TeX math. Over thirty themes with
-  editable colors apply to reading and to PDF export alike, and the
-  exported PDF reproduces the page as read. Fonts for Latin, Arabic and
-  Hebrew are embedded, and right-to-left books read correctly.
+  A Markdown file opens as a finished page, with its headings, tables,
+  pictures and formulas. Press Ctrl+E to edit it, and Ctrl+E again to go
+  back to the page. Focus mode dims the text around the line you write,
+  and typewriter mode keeps that line in the middle of the window. Oryx
+  colors the code of more than a hundred file types, has 34 themes, and
+  exports to PDF.
 
-  Oryx is a single binary with no browser engine, no runtime and no GPU
-  requirement. It asks for no account and sends no telemetry. The only
-  thing it downloads is the images a markdown file links to. Oryx is also
-  a light editor for markdown and text, and it writes back only the lines
-  that changed.
+  Oryx is a native app, with no web browser inside. It runs well on old
+  hardware and does not need a graphics card. There are no menus and no
+  toolbars: F1 lists the shortcuts. Files stay where they are on the disk:
+  no account, nothing to import, no telemetry.
 contents:
   - src: ./usr
     dst: /usr

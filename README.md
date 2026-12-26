@@ -9,7 +9,7 @@
 </picture>
 </h1>
 
-**The fast everyday editor for your notes, your articles and your code, with the fastest Markdown renderer.**<br>
+**The fast everyday editor for notes, articles and code, with the fastest Markdown renderer.**<br>
 It opens big files in under a second, shows Markdown as a finished page, and reads ebooks and comics.<br>
 For Linux, Windows and macOS.
 
