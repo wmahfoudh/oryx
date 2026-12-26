@@ -1,0 +1,75 @@
+# Oryx's copy of pulldown-cmark 0.13.6, built in place of the crate from
+# crates.io (`[patch.crates-io]` in the manifest of Oryx). `ORYX.md`
+# beside this file says what was changed and when the copy goes.
+#
+# This manifest is the published one, less the examples, the tests and
+# the build script, which are not copied.
+
+[package]
+edition = "2021"
+rust-version = "1.71.1"
+name = "pulldown-cmark"
+version = "0.13.6"
+authors = [
+    "Raph Levien <raph.levien@gmail.com>",
+    "Marcus Klaas de Vries <mail@marcusklaas.nl>",
+]
+build = false
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = "A pull parser for CommonMark"
+keywords = [
+    "markdown",
+    "commonmark",
+]
+categories = ["text-processing"]
+license = "MIT"
+repository = "https://github.com/raphlinus/pulldown-cmark"
+
+[features]
+default = [
+    "getopts",
+    "html",
+]
+html = ["pulldown-cmark-escape"]
+simd = ["pulldown-cmark-escape?/simd"]
+
+[lib]
+name = "pulldown_cmark"
+path = "src/lib.rs"
+
+[[bin]]
+name = "pulldown-cmark"
+path = "src/main.rs"
+doc = false
+required-features = ["getopts"]
+
+[dependencies.bitflags]
+version = "2"
+
+[dependencies.getopts]
+version = "0.2"
+optional = true
+
+[dependencies.memchr]
+version = "2.5"
+
+[dependencies.pulldown-cmark-escape]
+version = "0.11"
+optional = true
+
+[dependencies.serde]
+version = "1.0"
+features = ["derive"]
+optional = true
+
+[dependencies.unicase]
+version = "2.6"
+
+[lints.rust.unexpected_cfgs]
+level = "warn"
+priority = 0
+check-cfg = ["cfg(rustbuild)"]

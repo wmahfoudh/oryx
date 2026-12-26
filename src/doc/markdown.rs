@@ -70,13 +70,12 @@ pub(crate) fn options() -> Options {
         | Options::ENABLE_DEFINITION_LIST
 }
 
-/// The currency gate over dollar-delimited math. pulldown already requires
-/// non-space flanks and honors `\$`, which keeps most prices prose; the one
-/// reading it shares with prose is a closing dollar glued to a following
-/// number, `$5-$10` becoming math between the signs. A digit right after
-/// the closing delimiter therefore rejects the event, and the builder
-/// downgrades it to the text the author typed.
-fn dollar_math_allowed(source: &str, range: &Range<usize>) -> bool {
+/// Whether a display formula stands: one whose closing `$$` is before a
+/// digit, `$$5$$10`, is shown as the text the author typed. An inline
+/// formula needs no such check: the parser closes none at a `$` before
+/// a digit (`vendor/pulldown-cmark/ORYX.md`), so `$5-$10` reaches the
+/// builder as text, with the marks between two prices read.
+fn display_math_allowed(source: &str, range: &Range<usize>) -> bool {
     !source
         .as_bytes()
         .get(range.end)
@@ -639,22 +638,14 @@ impl Builder {
                 self.push(span);
             }
             Event::InlineMath(tex) => {
-                if dollar_math_allowed(&self.source, &range) {
-                    let raw = tex.into_string();
-                    let mut span = self.style();
-                    span.set_text(strip_backtick_form(&raw));
-                    span.math = true;
-                    self.push(span);
-                } else {
-                    // The currency downgrade: the reader sees the dollars
-                    // and digits the author typed.
-                    let mut span = self.style();
-                    span.set_text(self.source[range].to_string());
-                    self.push(span);
-                }
+                let raw = tex.into_string();
+                let mut span = self.style();
+                span.set_text(strip_backtick_form(&raw));
+                span.math = true;
+                self.push(span);
             }
             Event::DisplayMath(tex) => {
-                if dollar_math_allowed(&self.source, &range) {
+                if display_math_allowed(&self.source, &range) {
                     if self.table.is_some() {
                         // A cell holds no block: the formula is the cell's,
                         // set in display style as `$$` asks.
@@ -4168,9 +4159,9 @@ mod tests {
 
     #[test]
     fn currency_dollars_stay_prose() {
-        // The bug class the gate exists for: pulldown reads these as math,
-        // the digit after the closing dollar downgrades them.
-        for src in ["$5-$10", "US$100 vs CA$120", "$5 or $6, $7"] {
+        // A `$` before a digit closes no formula, and a display formula
+        // closed before a digit is shown as typed.
+        for src in ["$5-$10", "US$100 vs CA$120", "$5 or $6, $7", "$$5$$10"] {
             let d = parse(src);
             let BlockKind::Paragraph { spans } = &d.blocks[0].kind else {
                 panic!("{src}")
@@ -4184,6 +4175,68 @@ mod tests {
         }
     }
 
+    /// The first paragraph of `src` as the page reads it: bold in
+    /// brackets, a code span in backticks, a link's text in angle
+    /// brackets with its address, a formula in braces.
+    fn marked(src: &str) -> String {
+        let d = parse(src);
+        let BlockKind::Paragraph { spans } = &d.blocks[0].kind else {
+            panic!("{src}")
+        };
+        let mut out = String::new();
+        for span in spans {
+            let mut text = span.text(&d.source).to_string();
+            if span.math {
+                text = format!("{{{text}}}");
+            }
+            if span.code {
+                text = format!("`{text}`");
+            }
+            if let Some(address) = &span.link {
+                text = format!("<{text}|{address}>");
+            }
+            if span.bold {
+                text = format!("[{text}]");
+            }
+            out.push_str(&text);
+        }
+        out.replace("][", "")
+    }
+
+    /// A `$` before a digit closes no formula, so the bold, the links
+    /// and the code spans between two prices are read. The shapes are
+    /// those of a user's course notes (Task 588), where the page showed
+    /// the `**` as typed.
+    #[test]
+    fn the_marks_between_two_prices_are_read() {
+        assert_eq!(
+            marked("cost **$300.50** vs **$245.00** each"),
+            "cost [$300.50] vs [$245.00] each"
+        );
+        assert_eq!(
+            marked("total $20 m + $5,000 = **$70 m**, average **$7,000** each"),
+            "total $20 m + $5,000 = [$70 m], average [$7,000] each"
+        );
+        assert_eq!(
+            marked("unit **$14**, ratio **40%**, income **$700** now"),
+            "unit [$14], ratio [40%], income [$700] now"
+        );
+        assert_eq!(
+            marked("pay $5 at [the shop](http://shop.example) (**$6** online)"),
+            "pay $5 at <the shop|http://shop.example> ([$6] online)"
+        );
+        assert_eq!(
+            marked("pay $5 `in cash` (**$6**)"),
+            "pay $5 `in cash` ([$6])"
+        );
+        // A formula beside a price is still one, and its opener can
+        // stand before a digit.
+        assert_eq!(
+            marked("pay **$6**, where $x$ and **$2x+1$** hold"),
+            "pay [$6], where {x} and [{2x+1}] hold"
+        );
+    }
+
     #[test]
     fn currency_pins_pulldown_math_events() {
         use pulldown_cmark::{Event, Options, Parser};
@@ -4195,12 +4248,14 @@ mod tests {
             .filter(|e| matches!(e, Event::InlineMath(_) | Event::DisplayMath(_)))
             .count()
         };
-        // These two reach the builder as math today; the gate catches them.
-        assert_eq!(count("$5-$10"), 1);
-        assert_eq!(count("US$100 vs CA$120"), 1);
-        // These never become math events; a change here means pulldown's
-        // delimiter rules moved and the gate needs a second look.
+        // These never become math events. The first three were one each
+        // before pulldown-cmark's change 1098: a count of 1 here means
+        // the build has a pulldown-cmark without it, and the builder
+        // has no check of its own for an inline formula.
         for src in [
+            "$5-$10",
+            "US$100 vs CA$120",
+            "$1$2",
             "$5",
             "5$ and 10$",
             "$ x $",
@@ -4209,6 +4264,11 @@ mod tests {
         ] {
             assert_eq!(count(src), 0, "{src}");
         }
+        // The opener can stand before a digit, and a display formula is
+        // closed before one: the builder shows that one as typed.
+        assert_eq!(count("$1$"), 1);
+        assert_eq!(count("$1$2$3$"), 1);
+        assert_eq!(count("$$5$$10"), 1);
     }
 
     #[test]

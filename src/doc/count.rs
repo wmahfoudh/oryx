@@ -467,6 +467,15 @@ mod tests {
         assert_eq!(c.lines, 1);
     }
 
+    /// A price is text, as the page shows it: the `$` before a digit
+    /// closes no formula.
+    #[test]
+    fn a_price_counts_as_its_text() {
+        let line = "prices $5-$10 here\n";
+        assert_eq!(markdown(line), text(line));
+        assert_eq!(markdown(line).words, 3);
+    }
+
     #[test]
     fn a_text_file_counts_every_line_that_holds_text() {
         assert_eq!(text("first line\n\nsecond\n"), counts(3, 16, 2));

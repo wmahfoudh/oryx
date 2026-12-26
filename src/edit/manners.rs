@@ -1845,8 +1845,8 @@ fn paragraphs_around(source: &str, range: &std::ops::Range<usize>) -> std::ops::
 /// reference definition's address; an autolink holds no whitespace; a
 /// tag is what CommonMark reads as one (`html_tag_len`). A formula is
 /// what the page shows as one: the parser's pairing (`formula_end`),
-/// then the page's currency rule, by which a paired formula whose
-/// closer precedes a digit is text. An escaped dollar sign is text. A
+/// then the page's rule for a display formula, which is text when its
+/// closer is before a digit. An escaped dollar sign is text. A
 /// press costs about the text's length: a length of backtick run found
 /// unclosed is not searched again in its paragraph, the `$` signs of a
 /// paragraph are read once into a table each opener finds its closer in
@@ -1941,8 +1941,9 @@ fn kept_pieces(text: &str, blocks: Blocks) -> Vec<std::ops::Range<usize>> {
                 match found {
                     Formula::Closed(len) => {
                         let end = i + signs + len;
-                        // The page's currency rule: a formula whose
-                        // closer precedes a digit is the text typed.
+                        // The page shows a display formula closed before
+                        // a digit as the text typed. An inline formula is
+                        // never closed there.
                         if !text.as_bytes().get(end).is_some_and(u8::is_ascii_digit) {
                             kept.push(i..end);
                         }
@@ -2042,12 +2043,13 @@ enum Formula {
 }
 
 /// Where the formula opened by a `$` or a `$$` ends, as the markdown
-/// parser reads it (pulldown-cmark 0.13.4, `src/firstpass.rs` and
-/// `src/parse.rs`, its spec tests 10 and 21): braces are counted from
-/// the opener, and only a `$` at the opener's level can pair with it.
-/// An inline formula closes at the first such `$` whose previous
-/// character is not whitespace; one that cannot close makes the opener
-/// text, since a formula cannot hold a `$`. A display formula closes at
+/// parser reads it (pulldown-cmark 0.13.6 with its change 1098,
+/// `src/firstpass.rs` and `src/parse.rs`, its spec tests 10 and 21):
+/// braces are counted from the opener, and only a `$` at the opener's
+/// level can pair with it. An inline formula closes at the first such
+/// `$` whose previous character is not whitespace and that no digit
+/// follows; one that cannot close makes the opener text, since a
+/// formula cannot hold a `$`. A display formula closes at
 /// the first `$$` at its level, and a lone `$` there makes the opener
 /// text. A `}` below the opener's level makes it text too. A `$` at
 /// the start of a line, past the quote markers, has no character
@@ -2093,7 +2095,9 @@ fn formula_end(after: &str, display: bool) -> Formula {
                         if next == Some('$') {
                             return Formula::Closed(i + 2);
                         }
-                    } else if previous.is_some_and(|p| !p.is_ascii_whitespace()) {
+                    } else if previous.is_some_and(|p| !p.is_ascii_whitespace())
+                        && !next.is_some_and(|n| n.is_ascii_digit())
+                    {
                         return Formula::Closed(i + 1);
                     }
                     text = true;
@@ -2235,8 +2239,9 @@ impl Dollars {
             } else {
                 // Right after the opener nothing stands before the sign.
                 let prev = self.prev[j].filter(|_| self.pos[j] > after);
-                prev.is_some_and(|p| !p.is_ascii_whitespace())
-                    .then_some(self.pos[j] + 1)
+                (prev.is_some_and(|p| !p.is_ascii_whitespace())
+                    && !self.next[j].is_some_and(|n| n.is_ascii_digit()))
+                .then_some(self.pos[j] + 1)
             };
             if let Some(end) = end {
                 return Some(Formula::Closed(end - after));
@@ -4143,15 +4148,24 @@ mod tests {
             case_of("pay $5 <b>now</b> or $6"),
             "Pay $5 <b>Now</b> Or $6"
         );
+        // The second price has no space before it: it closes nothing,
+        // since a digit follows it (Task 588).
+        assert_eq!(
+            case_of("pay $5 or `foo bar` (**$6**) ok"),
+            "Pay $5 Or `foo bar` (**$6**) Ok"
+        );
+        assert_eq!(
+            case_of("pay $5 at [the shop](http://shop.example) (**$6**)"),
+            "Pay $5 At [The Shop](http://shop.example) (**$6**)"
+        );
     }
 
-    /// The inline rules are the parser's (pulldown-cmark 0.13.4, its
-    /// spec tests 10 and 21): a `$` at the opener's brace level that
-    /// cannot close makes the opener text, so what the page shows as
-    /// text changes; braces hold an inner `$`; a `}` below the opener's
-    /// level ends it; a formula the parser pairs whose closer precedes
-    /// a digit is the page's currency text, the scan going on after its
-    /// closer.
+    /// The inline rules are the parser's (pulldown-cmark 0.13.6 with
+    /// its change 1098, its spec tests 10 and 21): a `$` at the
+    /// opener's brace level that cannot close makes the opener text, so
+    /// what the page shows as text changes; braces hold an inner `$`; a
+    /// `}` below the opener's level ends it; a `$` before a digit
+    /// closes nothing, and can open the formula a later `$` closes.
     #[test]
     fn the_inline_rules_follow_the_parser() {
         assert_eq!(case_of("$x $ x$"), "$X $ X$", "the parser's spec test 10");
@@ -4171,8 +4185,8 @@ mod tests {
         );
         assert_eq!(
             case_of("from $5-$10 to x$ here"),
-            "From $5-$10 To X$ Here",
-            "the currency text, then a $ that cannot open"
+            "From $5-$10 to x$ Here",
+            "the second price closes nothing and opens the formula the page shows"
         );
         assert_eq!(
             case_of("a $x {$y$} z$ b"),

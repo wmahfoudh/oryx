@@ -1,8 +1,8 @@
 [workspace]
 members = ["noad", "palmbook", "rarball"]
-# Someone else's crate, copied: built as a dependency, not checked as
+# Someone else's crates, copied: built as dependencies, not checked as
 # Oryx's own code.
-exclude = ["vendor/syntect"]
+exclude = ["vendor/syntect", "vendor/pulldown-cmark"]
 
 [package]
 name = "oryx"
@@ -100,6 +100,10 @@ input-log = []
 # version that has it: `vendor/syntect/ORYX.md`.
 [patch.crates-io]
 syntect = { path = "vendor/syntect" }
+# pulldown-cmark 0.13.6 with its change 1098, by which a `$` before a
+# digit closes no formula, until a release has it:
+# `vendor/pulldown-cmark/ORYX.md`.
+pulldown-cmark = { path = "vendor/pulldown-cmark" }
 
 [profile.release]
 lto = true
