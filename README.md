@@ -170,6 +170,7 @@ Oryx has no account and does not collect anything: not what you open, not how yo
 - Text files are opened in UTF-8 only.
 - Books protected by DRM and fixed-layout EPUB books are not supported.
 - HTML in a Markdown file works as on GitHub. Whole web pages with their styles are not shown.
+- With a variable font, bold text looks like regular text.
 - The Mac app is not signed, and I have no Mac to test it. Some nice Mac users tested earlier versions (thank you!).
 
 ## Why Oryx?
