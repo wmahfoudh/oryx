@@ -6,9 +6,9 @@ pkgdesc='Fast editor for markdown and code, reader for ebooks and comics'
 arch=('x86_64')
 url='https://github.com/wmahfoudh/oryx'
 license=('GPL-3.0-only')
-# gcc-libs ships the libgcc_s.so.1 the binary links; namcap calls it
+# libgcc ships the libgcc_s.so.1 the binary links; namcap calls it
 # implicitly satisfied, it is listed all the same.
-depends=('openssl' 'gcc-libs' 'glibc' 'hicolor-icon-theme' 'libxkbcommon-x11')
+depends=('openssl' 'libgcc' 'glibc' 'hicolor-icon-theme' 'libxkbcommon-x11')
 makedepends=('librsvg')
 provides=('oryx-editor')
 # The command is oryx. The extra repository ships an unrelated oryx (a

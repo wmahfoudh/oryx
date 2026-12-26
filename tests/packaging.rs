@@ -1295,7 +1295,7 @@ fn the_source_pkgbuild_builds_the_tag_of_the_last_release_and_conflicts_with_ory
     assert_eq!(pkgbuild_field(&text, "conflicts"), "('oryx')");
     assert_eq!(
         pkgbuild_field(&text, "depends"),
-        "('openssl' 'gcc-libs' 'glibc' 'hicolor-icon-theme' 'libxkbcommon-x11')"
+        "('openssl' 'libgcc' 'glibc' 'hicolor-icon-theme' 'libxkbcommon-x11')"
     );
     assert_eq!(pkgbuild_field(&text, "makedepends"), "('cargo' 'librsvg')");
     assert!(
@@ -1323,7 +1323,7 @@ fn the_bin_pkgbuild_fetches_the_release_files_and_provides_oryx_editor() {
     assert_eq!(pkgbuild_field(&text, "conflicts"), "('oryx' 'oryx-editor')");
     assert_eq!(
         pkgbuild_field(&text, "depends"),
-        "('openssl' 'gcc-libs' 'glibc' 'hicolor-icon-theme' 'libxkbcommon-x11')"
+        "('openssl' 'libgcc' 'glibc' 'hicolor-icon-theme' 'libxkbcommon-x11')"
     );
     assert_eq!(pkgbuild_field(&text, "makedepends"), "('librsvg')");
     for source in [
