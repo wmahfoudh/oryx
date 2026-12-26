@@ -542,9 +542,16 @@ mod tests {
         }
         assert_eq!(c.press(2.0, 2.0, soon), Decision::Hold, "outside, soon");
         assert_eq!(c.press(2.0, 2.0, c.opened + DOUBLE_CLICK), Decision::Cancel);
-        // The call of the window reads the clock.
+        // The call of the window reads the clock. The opening is set
+        // beside each click: on a busy machine the draw above takes
+        // longer than a double click.
         let (x, y) = center(rows[DISCARD]);
+        c.opened = Instant::now();
         assert_eq!(c.click(x, y), Decision::Hold, "a click at once");
+        c.opened = Instant::now()
+            .checked_sub(DOUBLE_CLICK)
+            .expect("the clock is past a double click");
+        assert_eq!(c.click(x, y), Decision::Discard, "a click after it");
     }
 
     #[test]
