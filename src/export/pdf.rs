@@ -2,6 +2,8 @@
 //! subsetted CID font positioned where the layout put them, and every
 //! sheet is filled with the theme background before anything else.
 
+pub mod diagram;
+
 use std::borrow::Cow;
 use std::collections::HashMap;
 

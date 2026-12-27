@@ -205,9 +205,9 @@ pub struct Palette {
 }
 
 impl Palette {
-    /// The color of a fill or of a line. A color the author wrote wins
-    /// over the part's. A part the table does not know has the color of
-    /// the page's text: a painter does not stop on it.
+    /// The color of a fill, with its opacity. A color the author wrote
+    /// wins over the part's. A part the table does not know has the
+    /// color of the page's text: a painter does not stop on it.
     pub fn ink(&self, ink: Ink) -> Rgba {
         match ink.author {
             Some([r, g, b, a]) => Rgba { r, g, b, a },
@@ -222,6 +222,17 @@ impl Palette {
     /// The color of a label. A text has no opacity on a page, so the
     /// opacity of its color is a mix with the page's background.
     pub fn text(&self, ink: Ink) -> Rgba {
+        self.opaque(ink)
+    }
+
+    /// The color of a line. A PDF page has a state for the opacity of
+    /// a fill and none for a line's, so a line is as a text on the page
+    /// and in the PDF: its opacity is a mix with the page's background.
+    pub fn line(&self, ink: Ink) -> Rgba {
+        self.opaque(ink)
+    }
+
+    fn opaque(&self, ink: Ink) -> Rgba {
         let color = self.ink(ink);
         let share = u32::from(color.a);
         let mix = |c: u8, ground: u8| {
@@ -365,6 +376,18 @@ mod tests {
         };
         assert_eq!(palette.ink(ink), rgb(1, 2, 3));
         assert_eq!(palette.text(ink), rgb(1, 2, 3));
+    }
+
+    #[test]
+    fn the_opacity_of_a_line_is_a_mix_with_the_page() {
+        let palette = Table::shipped().palette(Kind::Pie, &light());
+        let ink = Ink {
+            author: Some([200, 0, 0, 128]),
+            ..part(Kind::Pie, "slice-line")
+        };
+        assert_eq!(palette.ink(ink).a, 128);
+        assert_eq!(palette.line(ink), rgb(227, 127, 127));
+        assert_eq!(palette.line(ink), palette.text(ink));
     }
 
     #[test]

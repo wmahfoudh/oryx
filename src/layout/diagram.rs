@@ -13,7 +13,10 @@ use std::fmt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use cosmic_text::{Attrs, Buffer, Family, Metrics, Shaping, Style, Weight};
-use oryx_mermaid::{Drawing, Error, Extent, Figure, Ink, Kind, Limits, Measure, Shape, TEXT_SIZE};
+use oryx_mermaid::{
+    Drawing, Error, Extent, Figure, Ink, Kind, Limits, Line, Measure, Outline, Seg, Shape,
+    TEXT_SIZE,
+};
 
 use super::{DecoRect, DocY, LayoutDoc, TextRun, ViewConfig};
 use crate::style::diagram::Palette;
@@ -102,6 +105,7 @@ pub fn layout(
     } else {
         unit
     };
+    debug_assert!(scale.is_finite() && scale > 0.0, "a diagram has a scale");
     let shrink = scale / unit;
     let mut figures = Vec::new();
     let mut labels = Vec::new();
@@ -150,7 +154,37 @@ fn drawn(source: &str, measure: &dyn Measure) -> Result<Drawing, Refused> {
     .map_err(Refused::Source)
 }
 
+/// Whether an outline has something to paint: a rectangle or an ellipse
+/// with an area, a path that starts with a move and goes on.
+pub fn paintable(outline: &Outline) -> bool {
+    match outline {
+        &Outline::Rect { width, height, .. } => width > 0.0 && height > 0.0,
+        &Outline::Ellipse { rx, ry, .. } => rx > 0.0 && ry > 0.0,
+        Outline::Path(segs) => {
+            matches!(segs.first(), Some(Seg::Move { .. }))
+                && segs
+                    .iter()
+                    .any(|seg| matches!(seg, Seg::Line { .. } | Seg::Cubic { .. }))
+        }
+    }
+}
+
+/// The dash of a line when a painter can draw it: two lengths, none
+/// negative and one above zero. Any other line is solid.
+pub fn dash(line: &Line) -> Option<[f32; 2]> {
+    line.dash
+        .filter(|[dash, gap]| *dash >= 0.0 && *gap >= 0.0 && dash + gap > 0.0)
+        .filter(|[dash, gap]| (dash + gap).is_finite())
+}
+
 impl Diagram {
+    /// The width of a line in the units of the drawing. On the page it
+    /// is a pixel at least, and in a PDF a point: a thinner line fades
+    /// on a diagram that is scaled down.
+    pub fn line_width(&self, line: &Line) -> f32 {
+        line.width.max(1.0 / self.scale)
+    }
+
     /// Adds the labels to a layout as runs of side text, the diagram's
     /// top left corner at (`x`, `y`). As a list marker, a label is no
     /// part of a selection.

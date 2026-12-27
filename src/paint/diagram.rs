@@ -11,7 +11,7 @@ use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Rect, Stroke, StrokeDash, 
 use oryx_mermaid::{Outline, Seg};
 
 use crate::doc::model::Document;
-use crate::layout::diagram::Diagram;
+use crate::layout::diagram::{dash, paintable, Diagram};
 use crate::layout::{LayoutDoc, TextRun, ViewConfig};
 use crate::style::diagram::Palette;
 use crate::style::fonts::FontStore;
@@ -29,6 +29,9 @@ pub fn figures(pixmap: &mut Pixmap, diagram: &Diagram, palette: &Palette, x: f32
         ..Paint::default()
     };
     for figure in &diagram.figures {
+        if !paintable(&figure.outline) {
+            continue;
+        }
         let Some(path) = outline(&figure.outline) else {
             continue;
         };
@@ -38,15 +41,11 @@ pub fn figures(pixmap: &mut Pixmap, diagram: &Diagram, palette: &Palette, x: f32
             pixmap.fill_path(&path, &paint, FillRule::Winding, transform, None);
         }
         if let Some(line) = figure.line {
-            let color = palette.ink(line.ink);
+            let color = palette.line(line.ink);
             paint.set_color_rgba8(color.r, color.g, color.b, color.a);
             let stroke = Stroke {
-                // A pixel at least: a thinner line fades on a diagram
-                // that is scaled down.
-                width: line.width.max(1.0 / diagram.scale),
-                dash: line
-                    .dash
-                    .and_then(|[dash, gap]| StrokeDash::new(vec![dash, gap], 0.0)),
+                width: diagram.line_width(&line),
+                dash: dash(&line).and_then(|[dash, gap]| StrokeDash::new(vec![dash, gap], 0.0)),
                 ..Stroke::default()
             };
             pixmap.stroke_path(&path, &paint, &stroke, transform, None);
@@ -55,7 +54,7 @@ pub fn figures(pixmap: &mut Pixmap, diagram: &Diagram, palette: &Palette, x: f32
 }
 
 /// The path of an outline, in the units of the drawing. None for an
-/// outline with no area or with no segment.
+/// outline the path builder refuses.
 fn outline(outline: &Outline) -> Option<tiny_skia::Path> {
     match outline {
         &Outline::Rect {
@@ -384,5 +383,96 @@ mod tests {
         assert_eq!(pixel(&pixmap, 20.0, 80.0), red);
         assert_eq!(pixel(&pixmap, 40.0, 80.0), clear);
         assert_eq!(pixel(&pixmap, 60.0, 80.0), red);
+    }
+
+    #[test]
+    fn the_opacity_of_a_line_is_a_mix_with_the_page() {
+        use oryx_mermaid::{Figure, Line};
+        let theme = Theme::default_dark();
+        let palette = Table::shipped().palette(Kind::Pie, &theme);
+        let blue = Ink {
+            author: Some([0, 0, 255, 255]),
+            ..part("outline")
+        };
+        let faint = Ink {
+            author: Some([255, 0, 0, 128]),
+            ..part("outline")
+        };
+        // A line at half opacity across a blue box.
+        let diagram = Diagram {
+            kind: Kind::Pie,
+            width: 100.0,
+            height: 100.0,
+            scale: 1.0,
+            figures: vec![
+                Figure {
+                    outline: Outline::Rect {
+                        x: 10.0,
+                        y: 10.0,
+                        width: 80.0,
+                        height: 80.0,
+                        radius: 0.0,
+                    },
+                    fill: Some(blue),
+                    line: None,
+                },
+                Figure {
+                    outline: Outline::Path(vec![
+                        Seg::Move { x: 0.0, y: 50.0 },
+                        Seg::Line { x: 100.0, y: 50.0 },
+                    ]),
+                    fill: None,
+                    line: Some(Line {
+                        ink: faint,
+                        width: 6.0,
+                        dash: None,
+                    }),
+                },
+            ],
+            labels: Vec::new(),
+        };
+        let mut pixmap = Pixmap::new(100, 100).unwrap();
+        figures(&mut pixmap, &diagram, &palette, 0.0, 0.0);
+        // On the box as beside it, the line has the color the PDF
+        // writes: no blue shows through.
+        let mixed = palette.line(faint);
+        assert_eq!(mixed.a, 255);
+        assert_eq!(pixel(&pixmap, 50.0, 50.0), mixed);
+        assert_eq!(pixel(&pixmap, 4.0, 50.0), mixed);
+    }
+
+    #[test]
+    fn a_line_is_a_pixel_wide_at_least_and_a_dash_is_one_a_painter_draws() {
+        use oryx_mermaid::Line;
+        let line = |width: f32, dash: Option<[f32; 2]>| Line {
+            ink: part("outline"),
+            width,
+            dash,
+        };
+        let diagram = |scale: f32| Diagram {
+            kind: Kind::Pie,
+            width: 10.0,
+            height: 10.0,
+            scale,
+            figures: Vec::new(),
+            labels: Vec::new(),
+        };
+        // In the units of the drawing: a line of one unit is two units
+        // wide on a diagram at half its size, a pixel on the page.
+        assert_eq!(diagram(0.5).line_width(&line(1.0, None)), 2.0);
+        assert_eq!(diagram(2.0).line_width(&line(1.0, None)), 1.0);
+        assert_eq!(diagram(2.0).line_width(&line(0.1, None)), 0.5);
+        assert_eq!(dash(&line(1.0, Some([4.0, 2.0]))), Some([4.0, 2.0]));
+        assert_eq!(dash(&line(1.0, Some([0.0, 2.0]))), Some([0.0, 2.0]));
+        assert_eq!(dash(&line(1.0, None)), None);
+        for wrong in [
+            [0.0, 0.0],
+            [-1.0, 2.0],
+            [2.0, -1.0],
+            [f32::NAN, 1.0],
+            [f32::INFINITY, 1.0],
+        ] {
+            assert_eq!(dash(&line(1.0, Some(wrong))), None, "{wrong:?}");
+        }
     }
 }
