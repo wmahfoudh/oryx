@@ -324,6 +324,82 @@ mod tests {
         assert_eq!(rows, parts);
     }
 
+    fn bundled() -> Vec<(String, Theme)> {
+        let themes = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("themes");
+        let found: Vec<(String, Theme)> = theme::scan(&themes)
+            .into_iter()
+            .map(|entry| {
+                let theme = theme::load_file(&entry.path).unwrap();
+                (entry.name, theme)
+            })
+            .collect();
+        assert!(!found.is_empty());
+        found
+    }
+
+    /// The colors of the twelve slices of a pie, by the shipped table.
+    fn slices(theme: &Theme) -> Vec<Rgba> {
+        let palette = Table::shipped().palette(Kind::Pie, theme);
+        (1..=12)
+            .map(|slice| palette.ink(part(Kind::Pie, &format!("slice-{slice}"))))
+            .collect()
+    }
+
+    #[test]
+    fn the_slices_of_a_pie_are_twelve_colors_where_the_alerts_are_five() {
+        // The slices are made of the five alert colors and a gray. Two
+        // slices are the same color only in a theme where two alerts
+        // are the same color.
+        let mut tried = 0;
+        for (name, theme) in bundled() {
+            let alerts = &theme.alerts;
+            let five = [
+                alerts.note,
+                alerts.tip,
+                alerts.important,
+                alerts.warning,
+                alerts.caution,
+            ];
+            let repeated = (0..5).any(|first| five[first + 1..].contains(&five[first]));
+            if repeated {
+                continue;
+            }
+            tried += 1;
+            let colors = slices(&theme);
+            for first in 0..12 {
+                for second in first + 1..12 {
+                    assert_ne!(
+                        colors[first],
+                        colors[second],
+                        "{name}: slices {} and {}",
+                        first + 1,
+                        second + 1
+                    );
+                }
+            }
+        }
+        assert!(tried > 0);
+    }
+
+    #[test]
+    fn two_slices_in_a_row_differ_in_each_bundled_theme() {
+        // The shares of two neighbors differ, so that they differ in a
+        // theme of one color too. The twelfth slice is beside the first.
+        for (name, theme) in bundled() {
+            let colors = slices(&theme);
+            for slice in 0..12 {
+                let next = (slice + 1) % 12;
+                assert_ne!(
+                    colors[slice],
+                    colors[next],
+                    "{name}: slices {} and {}",
+                    slice + 1,
+                    next + 1
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_color_is_the_mix_of_two_roles_by_their_shares() {
         let text = table_with(

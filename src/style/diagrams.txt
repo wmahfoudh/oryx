@@ -9,20 +9,26 @@
 #
 # diagram part      light themes                                      dark themes
 
+# A pie has six colors, the five alerts and a gray. Each color is strong
+# in one slice and pale in another, and a strong slice is beside a pale
+# one. In light themes the slices are tints, and a percentage is in the
+# color of the text. In dark themes a strong slice is the color as the
+# theme gives it, and a percentage is in the color of the page.
+
 pie title           surface.foreground:100 surface.background:0  100  surface.foreground:100 surface.background:0  100
-pie slice-1         alerts.note:60         surface.background:40 100  alerts.note:60         surface.background:40 100
-pie slice-2         alerts.tip:40          surface.background:60 100  alerts.tip:40          surface.background:60 100
-pie slice-3         alerts.warning:60      surface.background:40 100  alerts.warning:60      surface.background:40 100
-pie slice-4         alerts.caution:40      surface.background:60 100  alerts.caution:40      surface.background:60 100
-pie slice-5         alerts.important:60    surface.background:40 100  alerts.important:60    surface.background:40 100
-pie slice-6         syntax.string:40       surface.background:60 100  syntax.string:40       surface.background:60 100
-pie slice-7         syntax.keyword:60      surface.background:40 100  syntax.keyword:60      surface.background:40 100
-pie slice-8         syntax.function:40     surface.background:60 100  syntax.function:40     surface.background:60 100
-pie slice-9         syntax.number:60       surface.background:40 100  syntax.number:60       surface.background:40 100
-pie slice-10        syntax.type:40         surface.background:60 100  syntax.type:40         surface.background:60 100
-pie slice-11        text.link:60           surface.background:40 100  text.link:60           surface.background:40 100
-pie slice-12        headings.h1:40         surface.background:60 100  headings.h1:40         surface.background:60 100
-pie slice-line      surface.foreground:60  surface.background:40 100  surface.foreground:60  surface.background:40 100
-pie slice-text      surface.foreground:100 surface.background:0  100  surface.foreground:100 surface.background:0  100
+pie slice-1         alerts.note:55         surface.background:45 100  alerts.note:100        surface.background:0  100
+pie slice-2         alerts.caution:30      surface.background:70 100  alerts.caution:50      surface.foreground:50 100
+pie slice-3         alerts.tip:55          surface.background:45 100  alerts.tip:100         surface.background:0  100
+pie slice-4         alerts.important:30    surface.background:70 100  alerts.important:50    surface.foreground:50 100
+pie slice-5         alerts.caution:55      surface.background:45 100  alerts.caution:100     surface.background:0  100
+pie slice-6         alerts.warning:30      surface.background:70 100  alerts.warning:50      surface.foreground:50 100
+pie slice-7         alerts.important:55    surface.background:45 100  alerts.important:100   surface.background:0  100
+pie slice-8         alerts.tip:30          surface.background:70 100  alerts.tip:50          surface.foreground:50 100
+pie slice-9         surface.foreground:38  surface.background:62 100  surface.foreground:60  surface.background:40 100
+pie slice-10        surface.foreground:16  surface.background:84 100  surface.foreground:88  surface.background:12 100
+pie slice-11        alerts.warning:55      surface.background:45 100  alerts.warning:100     surface.background:0  100
+pie slice-12        alerts.note:30         surface.background:70 100  alerts.note:50         surface.foreground:50 100
+pie slice-line      surface.foreground:60  surface.background:40 100  surface.background:100 surface.foreground:0  100
+pie slice-text      surface.foreground:100 surface.background:0  100  surface.background:100 surface.foreground:0  100
 pie legend-text     surface.foreground:100 surface.background:0  100  surface.foreground:100 surface.background:0  100
 pie outline         surface.foreground:60  surface.background:40 100  surface.foreground:60  surface.background:40 100
