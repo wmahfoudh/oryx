@@ -291,15 +291,17 @@ fn read_joins(fonts: &mut FontStore, face: &str) -> Option<Joins> {
                 return None;
             }
             if a.id != one.id || b.id != two.id {
+                // The tables are read at the first such pair: a face
+                // they refuse is not shaped pair by pair to its end.
+                if !replaced && !tables_keep_the_cell(fonts, &alone) {
+                    return None;
+                }
                 replaced = true;
                 if first.is_ascii_punctuation() && second.is_ascii_punctuation() {
                     joins[first as usize] |= 1 << second;
                 }
             }
         }
-    }
-    if replaced && !tables_keep_the_cell(fonts, &alone) {
-        return None;
     }
     Some(joins)
 }
@@ -393,12 +395,14 @@ fn keeps_the_cell(face: &ttf_parser::Face, start: &[u16]) -> bool {
 }
 
 /// The features the shaper applies to printable ASCII set from left to
-/// right (harfrust 0.5.2, `ot_shape.rs`). It also adds `frac`, `numr`
-/// and `dnom`, around U+2044 only.
-const APPLIED: [&[u8; 4]; 22] = [
-    b"rvrn", b"ltra", b"ltrm", b"rand", b"Harf", b"HARF", b"Buzz", b"BUZZ", b"abvm", b"blwm",
-    b"ccmp", b"locl", b"mark", b"mkmk", b"rlig", b"calt", b"clig", b"curs", b"dist", b"kern",
-    b"liga", b"rclt",
+/// right (harfrust 0.5.2, `ot_shape.rs`), `trak` among them: the shaper
+/// turns it on for the table of that name, and a lookup under it
+/// applies as any other. It also adds `frac`, `numr` and `dnom`, around
+/// U+2044 only.
+const APPLIED: [&[u8; 4]; 23] = [
+    b"rvrn", b"ltra", b"ltrm", b"rand", b"trak", b"Harf", b"HARF", b"Buzz", b"BUZZ", b"abvm",
+    b"blwm", b"ccmp", b"locl", b"mark", b"mkmk", b"rlig", b"calt", b"clig", b"curs", b"dist",
+    b"kern", b"liga", b"rclt",
 ];
 
 /// The glyphs that the substitutions of `face` can put in place of the
@@ -578,6 +582,33 @@ pub fn average_char(fonts: &mut FontStore, face: &str, size: f32) -> f32 {
     width / SAMPLE.chars().count() as f32
 }
 
+/// The code font with programming ligatures the tests of the joined
+/// pairs run in.
+#[cfg(test)]
+pub(crate) const LILEX: &str = "Lilex";
+
+/// Whether this machine has the static Regular file of Lilex. The
+/// tests of the joined pairs say so and stop where it has not.
+#[cfg(test)]
+pub(crate) fn has_lilex(fonts: &FontStore) -> bool {
+    let db = fonts.font_system.db();
+    let regular = db.faces().find(|face| {
+        face.families.iter().any(|(name, _)| name == LILEX)
+            && face.weight == cosmic_text::Weight::NORMAL
+            && face.style == cosmic_text::Style::Normal
+    });
+    let found = regular.is_some_and(|face| {
+        db.with_face_data(face.id, |data, index| {
+            ttf_parser::Face::parse(data, index).is_ok_and(|face| !face.is_variable())
+        })
+        .unwrap_or(false)
+    });
+    if !found {
+        eprintln!("no static Lilex on this machine: the joined pairs are not tested");
+    }
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -635,33 +666,36 @@ mod tests {
         );
     }
 
-    /// The code font with programming ligatures the tests of the joined
-    /// pairs run in.
-    const LILEX: &str = "Lilex";
-
-    /// Whether this machine has the static Regular file of Lilex. The
-    /// tests of the joined pairs say so and stop where it has not.
-    fn has_lilex(fonts: &FontStore) -> bool {
-        let db = fonts.font_system.db();
-        let regular = db.faces().find(|face| {
-            face.families.iter().any(|(name, _)| name == LILEX)
-                && face.weight == cosmic_text::Weight::NORMAL
-                && face.style == cosmic_text::Style::Normal
-        });
-        let found = regular.is_some_and(|face| {
-            db.with_face_data(face.id, |data, index| {
-                ttf_parser::Face::parse(data, index).is_ok_and(|face| !face.is_variable())
-            })
-            .unwrap_or(false)
-        });
-        if !found {
-            eprintln!("no static Lilex on this machine: the joined pairs are not tested");
+    /// The code face has a ligature of three glyphs under `frac`, which
+    /// the shaper applies around U+2044 only: its tables keep the cell.
+    /// The same font with the feature named `trak`, one the shaper
+    /// applies to each character (harfrust 0.5.2, `ot_shape.rs`, the
+    /// line of "Tracking"), does not.
+    #[test]
+    fn a_ligature_under_a_feature_the_shaper_applies_refuses_the_face() {
+        let font: &[u8] = include_bytes!("../../assets/fonts/CourierPrime_Regular.ttf");
+        let mut renamed = font.to_vec();
+        let mut features = 0;
+        for at in 0..renamed.len() - 3 {
+            if &renamed[at..at + 4] == b"frac" {
+                renamed[at..at + 4].copy_from_slice(b"trak");
+                features += 1;
+            }
         }
-        found
+        assert!(features > 0, "the font has no feature named frac");
+        for (data, keeps) in [(font, true), (&renamed[..], false)] {
+            let face = ttf_parser::Face::parse(data, 0).unwrap();
+            let start: Vec<u16> = (FIRST..=LAST)
+                .map(|byte| face.glyph_index(char::from(byte)).unwrap().0)
+                .collect();
+            assert_eq!(reachable(&face, &start).is_some(), keeps);
+            assert_eq!(keeps_the_cell(&face, &start), keeps);
+        }
     }
 
-    /// The tables alone: the code face keeps the cell, and the body
-    /// face, whose `fi` is one glyph, does not.
+    /// The tables of the fonts as the shaper gives their glyphs: the
+    /// code face keeps the cell, and the body face, whose characters
+    /// have each their advance, does not.
     #[test]
     fn the_tables_say_which_face_keeps_the_cell() {
         fn reads(fonts: &mut FontStore, face: &str) -> bool {

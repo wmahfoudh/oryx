@@ -9323,9 +9323,11 @@ fn a_long_code_file_counted_stands_where_the_shaped_one_does() {
 
 /// The same in a code font with programming ligatures, where this
 /// machine has the static file of Lilex. The lines have the pairs of
-/// marks the font joins, in rows narrow enough to wrap at them.
+/// marks the font joins, in rows narrow enough to wrap at them. That
+/// such a face is counted is the engine's test
+/// `a_long_block_in_a_face_with_ligatures_is_counted`.
 #[test]
-fn a_long_code_file_in_a_face_with_ligatures_is_counted_too() {
+fn a_long_code_file_in_a_face_with_ligatures_stands_where_the_shaped_one_does() {
     let mut fonts = fonts();
     let lilex = {
         let db = fonts.font_system.db();

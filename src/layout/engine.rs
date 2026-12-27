@@ -9421,6 +9421,42 @@ mod tests {
         (lay, pass, pool)
     }
 
+    /// A long block in a code face with programming ligatures turns the
+    /// count on, as one in the code face does.
+    #[test]
+    fn a_long_block_in_a_face_with_ligatures_is_counted() {
+        use crate::layout::rows::{has_lilex, LILEX};
+        let mut fonts = FontStore::new();
+        if !has_lilex(&fonts) {
+            return;
+        }
+        let doc = lines_file("joined.rs", 6000, 0);
+        let (theme, cfg) = (
+            Theme::default_dark(),
+            ViewConfig {
+                code_family: LILEX.to_string(),
+                ..ViewConfig::default()
+            },
+        );
+        let mut media = MediaCache::offline(PathBuf::from("."));
+        let (mut lay, mut pass) = layout_begin(&doc, &cfg, 800.0);
+        pass.retain_around(0.0, 600.0);
+        while pass.counting.is_none() {
+            let deadline = Instant::now() + Duration::from_millis(2);
+            let done = layout_more(
+                &doc,
+                &theme,
+                &mut fonts,
+                &mut media,
+                &cfg,
+                &mut lay,
+                &mut pass,
+                Some(deadline),
+            );
+            assert!(!done, "the pass ended before the count was on");
+        }
+    }
+
     /// A pass with no count seeds a window of jobs ahead of the
     /// assembler, four per worker, and no more. A job a worker has in
     /// hand is in neither of the pool's lists, so the seed can be one
