@@ -9,6 +9,8 @@ mod token;
 
 pub(crate) use pie::{PieDiagram, PieEntry};
 
+use std::borrow::Cow;
+
 use crate::error::{Error, Limit};
 use crate::limits::Limits;
 use crate::Kind;
@@ -42,12 +44,34 @@ pub fn parse(source: &str, limits: &Limits) -> Result<Parsed, Error> {
     // An editor on Windows can open a file with a byte order mark, which
     // `trim` leaves: it would be read as part of the first word.
     let source = source.strip_prefix('\u{feff}').unwrap_or(source);
-    let (meta, cleaned) = preamble::strip(source);
+    let source = line_feeds(source);
+    let (meta, cleaned) = preamble::strip(&source);
     let mut diagram = dispatch(&cleaned, limits)?;
     match &mut diagram {
         Diagram::Pie(pie) => pie.configure(&meta),
     }
     Ok(Parsed { diagram })
+}
+
+/// The source with each lone carriage return as a line feed. Markdown
+/// ends a line at a line feed, at a carriage return or at the two
+/// together, and the scanners go by `str::lines`, which does not end a
+/// line at a carriage return alone. A source with none is not copied,
+/// and no line changes its number.
+fn line_feeds(source: &str) -> Cow<'_, str> {
+    if !source.contains('\r') {
+        return Cow::Borrowed(source);
+    }
+    let mut out = String::with_capacity(source.len());
+    let mut chars = source.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\r' && chars.peek() != Some(&'\n') {
+            out.push('\n');
+        } else {
+            out.push(c);
+        }
+    }
+    Cow::Owned(out)
 }
 
 fn dispatch(input: &str, limits: &Limits) -> Result<Diagram, Error> {
@@ -136,6 +160,29 @@ mod tests {
     #[test]
     fn leading_bom_is_stripped() {
         assert_eq!(parse("\u{feff}pie\n\"A\" : 1\n").unwrap().kind(), Kind::Pie);
+    }
+
+    #[test]
+    fn a_lone_carriage_return_ends_a_line() {
+        // The three line ends of markdown: a title and two entries each
+        // time, not one long title.
+        let unix = pie("pie title T\n\"A\" : 1\n\"B\" : 2\n");
+        assert_eq!(unix.title.as_deref(), Some("T"));
+        assert_eq!(unix.entries.len(), 2);
+        assert_eq!(pie("pie title T\r\"A\" : 1\r\"B\" : 2\r"), unix);
+        assert_eq!(pie("pie title T\r\n\"A\" : 1\r\n\"B\" : 2\r\n"), unix);
+        assert_eq!(pie("pie title T\r\"A\" : 1\n\"B\" : 2\r\n"), unix);
+        // A fault names its line as a reader counts the lines.
+        for source in [
+            "pie\r\"A\" : 1\r\"B\" : -2\r",
+            "pie\r\n\"A\" : 1\r\n\"B\" : -2\r\n",
+            "pie\n\"A\" : 1\n\"B\" : -2\n",
+        ] {
+            assert!(
+                matches!(parse(source), Err(Error::Syntax { line: 3, .. })),
+                "{source:?}"
+            );
+        }
     }
 
     #[test]
