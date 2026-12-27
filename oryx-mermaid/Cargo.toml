@@ -1,0 +1,9 @@
+[package]
+name = "oryx-mermaid"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.80"
+description = "Mermaid diagrams as shapes: a parser and layouts that leave the fonts and the colors to the host"
+
+[dependencies]

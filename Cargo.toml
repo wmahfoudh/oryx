@@ -1,5 +1,5 @@
 [workspace]
-members = ["noad", "palmbook", "rarball"]
+members = ["noad", "oryx-mermaid", "palmbook", "rarball"]
 # Someone else's crates, copied: built as dependencies, not checked as
 # Oryx's own code.
 exclude = ["vendor/syntect", "vendor/pulldown-cmark"]
