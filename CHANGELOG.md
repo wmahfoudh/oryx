@@ -4,6 +4,7 @@
 
 ### Fixes
 
+- A big file now loads faster when the code font has programming ligatures: with Lilex, a playlist of 194 MB loads in 9 s. Before, it took 47 s.
 - A line with several prices in bold is now shown as written: in `**$300.50** vs **$245.00**` the two amounts are in bold. Before, the asterisks were shown and the bold was on the wrong words. The links, the italics and the code between two prices were shown as typed too.
 - The word count now counts a price such as `$5-$10` as one word. Before, it counted two.
 - `Ctrl+U` no longer changes the case of a code span or a link address between two prices when the second price is in bold.
