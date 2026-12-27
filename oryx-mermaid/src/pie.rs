@@ -64,6 +64,11 @@ const SIDE_GAP: f64 = 8.0;
 const LEGEND_GAP: f64 = 12.0;
 /// A slice under this share of the whole is not drawn, as in Mermaid.
 const MIN_SLICE: f64 = 0.01;
+/// How far a percentage goes along its radius when it would touch
+/// another, as a share of the radius.
+const LABEL_STEP: f64 = 0.15;
+/// The least room between two percentages.
+const LABEL_GAP: f64 = 3.0;
 /// Past this share a slice is the whole pie.
 const WHOLE: f64 = 0.9999;
 
@@ -276,12 +281,43 @@ pub(crate) fn draw(
         canvas.figure(circle(cx, cy, hole), None, Some((SLICE_LINE, LINE_WIDTH)));
     }
 
-    // The percentage of a slice, on the middle of its angle.
+    // The percentage of a slice, on the middle of its angle. One that
+    // would touch another goes further out, then further in, so that
+    // thin slices side by side have theirs at different distances from
+    // the center. One with no place is left out.
     let reach = RADIUS * text_pos;
+    let step = RADIUS * LABEL_STEP;
+    let mut placed: Vec<(f64, f64, f64)> = Vec::new();
     for (middle, text) in &labels {
+        let half = canvas.text_size(text, TEXT_SIZE, false).width / 2.0;
+        let (sin, cos) = middle.sin_cos();
+        // Further out, the text stays in the pie. Further in, it stays
+        // out of the hole.
+        let out = reach + step;
+        let in_the_pie =
+            ((out * cos).abs() + half).hypot((out * sin).abs() + TEXT_SIZE / 2.0) <= RADIUS;
+        let past_the_hole = reach - step >= hole + TEXT_SIZE;
+        let free = [
+            (reach, true),
+            (out, in_the_pie),
+            (reach - step, past_the_hole),
+        ]
+        .into_iter()
+        .filter(|(_, allowed)| *allowed)
+        .map(|(at, _)| (cx + at * cos, cy + at * sin))
+        .find(|&(x, y)| {
+            placed.iter().all(|&(other_x, other_y, other_half)| {
+                (x - other_x).abs() >= half + other_half + LABEL_GAP
+                    || (y - other_y).abs() >= TEXT_SIZE + LABEL_GAP
+            })
+        });
+        let Some((x, y)) = free else {
+            continue;
+        };
+        placed.push((x, y, half));
         let drop = canvas.drop_of(text, TEXT_SIZE, false);
         canvas.text(
-            (cx + reach * middle.cos(), cy + reach * middle.sin() + drop),
+            (x, y + drop),
             Anchor::Middle,
             TEXT_SIZE,
             false,
@@ -333,6 +369,7 @@ fn number(value: f64) -> String {
 mod tests {
     use super::*;
     use crate::error::Limit;
+    use crate::measure::Extent;
     use crate::print::{print, ByCount};
     use crate::shape::{Outline, Seg, Shape};
 
@@ -560,6 +597,78 @@ mod tests {
         // A position outside the pie is taken as its edge.
         assert_eq!(label_y(7.0), label_y(1.0));
         assert_eq!(label_y(-3.0), label_y(0.0));
+    }
+
+    /// The percentages of a drawing, each as the box of its text: left,
+    /// top, right, bottom. The two measurers of these tests give a text
+    /// 0.8 of its size above its baseline and 0.2 under it.
+    fn percentages(d: &Drawing) -> Vec<[f32; 4]> {
+        d.shapes
+            .iter()
+            .filter_map(|s| match s {
+                Shape::Label(l) if l.ink.part == SLICE_TEXT => {
+                    Some([l.x, l.y - 0.8 * l.size, l.x + l.width, l.y + 0.2 * l.size])
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn assert_apart(boxes: &[[f32; 4]]) {
+        for (first, a) in boxes.iter().enumerate() {
+            for b in &boxes[first + 1..] {
+                let overlap = a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+                assert!(!overlap, "{a:?} and {b:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_percentages_of_thin_slices_side_by_side_do_not_touch() {
+        // Thin slices at the end of the pie, at its start, on its side
+        // and under it.
+        for values in [
+            vec![98.0, 1.0, 1.0],
+            vec![1.0, 1.0, 98.0],
+            vec![24.0, 1.0, 1.0, 1.0, 73.0],
+            vec![48.0, 2.0, 1.0, 1.0, 48.0],
+        ] {
+            let d = drawing(&pie(values.iter().map(|value| ("A", *value)).collect()));
+            let boxes = percentages(&d);
+            assert_eq!(boxes.len(), values.len(), "{values:?}");
+            assert_apart(&boxes);
+            assert_inside(&d);
+        }
+    }
+
+    /// A measurer whose characters are three times their size wide.
+    struct Wide;
+
+    impl Measure for Wide {
+        fn text(&self, text: &str, size: f32, _: bool, _: bool) -> Extent {
+            Extent {
+                width: text.chars().count() as f32 * size * 3.0,
+                ascent: size * 0.8,
+                descent: size * 0.2,
+            }
+        }
+    }
+
+    #[test]
+    fn a_percentage_with_no_place_is_left_out() {
+        // A percentage has three places along its radius. The fourth
+        // thin slice in a row finds each of them taken.
+        let p = pie(vec![
+            ("A", 96.0),
+            ("B", 1.0),
+            ("C", 1.0),
+            ("D", 1.0),
+            ("E", 1.0),
+        ]);
+        let d = draw(&p, &Wide, &Limits::default()).unwrap();
+        let boxes = percentages(&d);
+        assert_eq!(boxes.len(), 4);
+        assert_apart(&boxes);
     }
 
     #[test]
