@@ -9,26 +9,29 @@
 #
 # diagram part      light themes                                      dark themes
 
-# A pie has six colors, the five alerts and a gray. Each color is strong
-# in one slice and pale in another, and a strong slice is beside a pale
-# one. In light themes the slices are tints, and a percentage is in the
-# color of the text. In dark themes a strong slice is the color as the
-# theme gives it, and a percentage is in the color of the page.
+# A pie has six colors, the five alerts and a gray, at full strength or
+# close to it. The first five slices are the alerts: note, warning,
+# important, tip, caution. The sixth is the gray. Slices 7 to 12 are the
+# same colors again, deeper in light themes and paler in dark ones. A
+# percentage and the lines between the slices are in the color of the
+# page. In light themes the second slice is half warning and half
+# caution: a yellow is too light for a percentage in the color of the
+# page.
 
 pie title           surface.foreground:100 surface.background:0  100  surface.foreground:100 surface.background:0  100
-pie slice-1         alerts.note:55         surface.background:45 100  alerts.note:100        surface.background:0  100
-pie slice-2         alerts.caution:30      surface.background:70 100  alerts.caution:50      surface.foreground:50 100
-pie slice-3         alerts.tip:55          surface.background:45 100  alerts.tip:100         surface.background:0  100
-pie slice-4         alerts.important:30    surface.background:70 100  alerts.important:50    surface.foreground:50 100
-pie slice-5         alerts.caution:55      surface.background:45 100  alerts.caution:100     surface.background:0  100
-pie slice-6         alerts.warning:30      surface.background:70 100  alerts.warning:50      surface.foreground:50 100
-pie slice-7         alerts.important:55    surface.background:45 100  alerts.important:100   surface.background:0  100
-pie slice-8         alerts.tip:30          surface.background:70 100  alerts.tip:50          surface.foreground:50 100
-pie slice-9         surface.foreground:38  surface.background:62 100  surface.foreground:60  surface.background:40 100
-pie slice-10        surface.foreground:16  surface.background:84 100  surface.foreground:88  surface.background:12 100
-pie slice-11        alerts.warning:55      surface.background:45 100  alerts.warning:100     surface.background:0  100
-pie slice-12        alerts.note:30         surface.background:70 100  alerts.note:50         surface.foreground:50 100
-pie slice-line      surface.foreground:60  surface.background:40 100  surface.background:100 surface.foreground:0  100
-pie slice-text      surface.foreground:100 surface.background:0  100  surface.background:100 surface.foreground:0  100
+pie slice-1         alerts.note:100        surface.background:0  100  alerts.note:100        surface.background:0  100
+pie slice-2         alerts.warning:50      alerts.caution:50     100  alerts.warning:85      alerts.caution:15     100
+pie slice-3         alerts.important:90    surface.background:10 100  alerts.important:80    alerts.caution:20     100
+pie slice-4         alerts.tip:95          surface.background:5  100  alerts.tip:100         surface.background:0  100
+pie slice-5         alerts.caution:70      surface.foreground:30 100  alerts.caution:100     surface.background:0  100
+pie slice-6         surface.foreground:65  surface.background:35 100  surface.foreground:100 surface.background:0  100
+pie slice-7         alerts.caution:90      alerts.warning:10     100  alerts.caution:60      alerts.warning:40     100
+pie slice-8         alerts.note:50         surface.foreground:50 100  alerts.note:55         text.bold:45          100
+pie slice-9         alerts.warning:70      text.bold:30          100  surface.foreground:60  surface.background:40 100
+pie slice-10        surface.foreground:95  surface.background:5  100  alerts.tip:50          text.bold:50          100
+pie slice-11        alerts.important:90    text.bold:10          100  alerts.important:70    text.bold:30          100
+pie slice-12        alerts.tip:50          surface.foreground:50 100  alerts.warning:85      surface.background:15 100
+pie slice-line      surface.background:100 surface.foreground:0  100  surface.background:100 surface.foreground:0  100
+pie slice-text      surface.background:100 surface.foreground:0  100  surface.background:100 surface.foreground:0  100
 pie legend-text     surface.foreground:100 surface.background:0  100  surface.foreground:100 surface.background:0  100
 pie outline         surface.foreground:60  surface.background:40 100  surface.foreground:60  surface.background:40 100
