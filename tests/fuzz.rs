@@ -1880,3 +1880,498 @@ fn fuzz_cells() {
         }
     });
 }
+
+/// The lines the mermaid fuzzers draw from: the statements of a pie
+/// and of its preamble, right and wrong, and the first lines of other
+/// types. The first five open a pie.
+const MERMAID_LINES: &[&str] = &[
+    "pie",
+    "pie showData",
+    "pie title Time of a key press",
+    "pie showData title <b>Bold</b> and plain",
+    "  pie title Indented",
+    "PIE",
+    "pie:",
+    "pie title",
+    "title A second title",
+    "title A title that is longer than the pie and its legend are wide, so that the drawing grows around it to hold it whole",
+    "title Two lines<br>of a title<br/>and a third",
+    "title",
+    "showData",
+    "\"Layout\" : 42",
+    "\"Paint\" : 28.5",
+    "\"A\":1",
+    "'B' : 2",
+    "C : 3",
+    "\"\" : 4",
+    "\"zero\" : 0",
+    "\"zero\" : 0.0",
+    "\"small\" : 0.004",
+    "\"below\" : -1",
+    "\"large\" : 1e308",
+    "\"past\" : 1e309",
+    "\"nan\" : NaN",
+    "\"inf\" : inf",
+    "\"tiny\" : 1e-320",
+    "\"hex\" : 0x10",
+    "\"grouped\" : 1_000",
+    "\"signed\" : +3",
+    "\"dot\" : .5",
+    "\"dots\" : 1.2.3",
+    "\"no value\" :",
+    ": 5",
+    "\"two\" : 1 : 2",
+    "\"open : 3",
+    "\"<b>Bold</b> and <i>slanted</i>\" : 6",
+    "\"line<br/>two<br>three\" : 7",
+    "\"A label of the legend that is wider than the pie itself, with <b>bold words</b> and <i>slanted ones</i> in it\" : 12",
+    "\"1<br>2<br>3<br>4<br>5<br>6<br>7<br>8<br>9<br>10<br>11<br>12<br>13<br>14<br>15<br>16<br>17<br>18<br>19<br>20<br>21<br>22<br>23<br>24\" : 3",
+    "\"a\\nb\" : 8",
+    "\"#quot;q#quot; #9829; #amp; #x41; #nope;\" : 9",
+    "\"<span style='color:#f00'>red</span> <span style=\\\"color: rgb(0, 0, 255)\\\">blue</span>\" : 3",
+    "\"<u>under</u> <a href='x'>link</a> <b>open\" : 2",
+    "\"`**strong** *slanted* text`\" : 2",
+    "\"$$x^2$$\" : 1",
+    "\"\u{645}\u{631}\u{62d}\u{628}\u{627} \u{628}\u{627}\u{644}\u{639}\u{627}\u{644}\u{645}\" : 5",
+    "\"\u{5e9}\u{5dc}\u{5d5}\u{5dd} <b>\u{5e2}\u{5d5}\u{5dc}\u{5dd}</b>\" : 5",
+    "\"\u{65e5}\u{672c}\u{8a9e}\u{306e}\u{30e9}\u{30d9}\u{30eb}\" : 5",
+    "\"e\u{301} \u{1f44d}\u{1f3fd} a\u{200d}b\" : 4",
+    "%% a comment",
+    "\"100%% sure\" : 1 %% after",
+    "%%{init: {'theme': 'dark', 'themeVariables': {'pie1': '#ff0000'}}}%%",
+    "%%{init: {'pie': {'textPosition': 0.5}}}%%",
+    "%%{init: {\"pie\": {\"donutHole\": 0.4, \"legendPosition\": \"bottom\"}}}%%",
+    "%%{init: {'pie': {'textPosition': -3, 'donutHole': 9}}}%%",
+    "%%{init: {'pie': {'textPosition': NaN, 'donutHole': inf}}}%%",
+    "%%{init: {'pie': {'legendPosition': 'left'}}}%%",
+    "%%{init: {'pie': {'legendPosition': 'top'",
+    "%%{init: {{{{{{{{{{{{{{{{{{{{'a': 1}}}}}}}}}}}}}}}}}}}}%%",
+    "%%{",
+    "}%%",
+    "---",
+    "config:",
+    "  pie:",
+    "    textPosition: 0.2",
+    "    donutHole: 0.5",
+    "    legendPosition: top",
+    "title: From the front matter",
+    "accTitle: A title for readers",
+    "accDescr: A description",
+    "accDescr {",
+    "}",
+    "",
+    "flowchart TD",
+    "sequenceDiagram",
+    "A --> B",
+    "\u{feff}pie",
+];
+
+/// The characters a mutated line of a mermaid source takes: the marks
+/// of the grammar and of a label's markup.
+const MERMAID_MARKS: &[char] = &[
+    '"', '\'', ':', '%', '{', '}', '<', '>', '/', '#', ';', '&', '`', '*', '$', '\\', '-', '.',
+    ' ', '\t', '\r', '0', '9', 'e', 'b', 'r', 'n',
+];
+
+/// One line of a mermaid source: a line of `MERMAID_LINES` as it is,
+/// with marks added at a random place, or cut at one, and lines of
+/// marks alone. With `wide`, any character can be added too.
+fn mermaid_line(wide: bool) -> impl Strategy<Value = String> {
+    let marks = prop::collection::vec(prop::sample::select(MERMAID_MARKS), 0..4)
+        .prop_map(|marks| marks.into_iter().collect::<String>());
+    let more = if wide {
+        prop_oneof![
+            marks,
+            prop::collection::vec(any::<char>(), 0..3)
+                .prop_map(|chars| chars.into_iter().collect::<String>()),
+        ]
+        .boxed()
+    } else {
+        marks.boxed()
+    };
+    let place = |line: &str, at: u16| {
+        let mut at = usize::from(at) % (line.len() + 1);
+        while !line.is_char_boundary(at) {
+            at -= 1;
+        }
+        at
+    };
+    prop_oneof![
+        6 => prop::sample::select(MERMAID_LINES).prop_map(str::to_string),
+        3 => (prop::sample::select(MERMAID_LINES), any::<u16>(), more).prop_map(
+            move |(line, at, more)| {
+                let at = place(line, at);
+                format!("{}{more}{}", &line[..at], &line[at..])
+            }
+        ),
+        1 => (prop::sample::select(MERMAID_LINES), any::<u16>())
+            .prop_map(move |(line, at)| line[..place(line, at)].to_string()),
+        1 => prop::collection::vec(prop::sample::select(MERMAID_MARKS), 0..24)
+            .prop_map(|marks| marks.into_iter().collect::<String>()),
+    ]
+}
+
+/// The lines of `MERMAID_LINES` that a pie reads with no fault, asked
+/// of the crate: a source made of them gives a drawing.
+fn sound_lines() -> Vec<&'static str> {
+    let measure = CountMeasure {
+        wild: None,
+        calls: std::cell::Cell::new(0),
+    };
+    MERMAID_LINES
+        .iter()
+        .copied()
+        .filter(|line| {
+            let source = format!("pie\n{line}\n\"k\" : 1\n");
+            oryx_mermaid::draw(&source, &measure, &oryx_mermaid::Limits::default()).is_ok()
+        })
+        .collect()
+}
+
+/// A mermaid source. Half are pies that read, with one line of any
+/// kind in one of three: a wrong line refuses a whole pie, and a
+/// source of lines of any kind seldom has a slice. The lines end as a
+/// file of Linux, of Windows or of an old Mac ends them.
+fn mermaid_source(wide: bool) -> impl Strategy<Value = String> {
+    let read = (
+        prop::collection::vec(prop::sample::select(sound_lines()), 0..14),
+        prop::option::weighted(0.33, (mermaid_line(wide), any::<u16>())),
+    )
+        .prop_map(|(lines, odd)| {
+            let mut lines: Vec<String> = lines.into_iter().map(str::to_string).collect();
+            if let Some((line, at)) = odd {
+                lines.insert(usize::from(at) % (lines.len() + 1), line);
+            }
+            lines
+        });
+    let lines = prop_oneof![read, prop::collection::vec(mermaid_line(wide), 0..14)];
+    (0..6usize, lines, 0..4u8).prop_map(|(head, mut lines, ends)| {
+        if head < 5 {
+            lines.insert(0, MERMAID_LINES[head].to_string());
+        }
+        let end = match ends {
+            0 | 1 => "\n",
+            2 => "\r\n",
+            _ => "\r",
+        };
+        lines.join(end) + end
+    })
+}
+
+/// A measurer by the count of characters, which counts its calls. With
+/// a seed it answers what no font does for some texts: a width that is
+/// not a number, is not finite, is negative or is very large.
+struct CountMeasure {
+    wild: Option<u64>,
+    calls: std::cell::Cell<usize>,
+}
+
+impl oryx_mermaid::Measure for CountMeasure {
+    fn text(&self, text: &str, size: f32, bold: bool, _italic: bool) -> oryx_mermaid::Extent {
+        self.calls.set(self.calls.get() + 1);
+        let width = text.chars().count() as f32 * size * if bold { 0.55 } else { 0.5 };
+        let plain = oryx_mermaid::Extent {
+            width,
+            ascent: size * 0.8,
+            descent: size * 0.2,
+        };
+        let Some(seed) = self.wild else {
+            return plain;
+        };
+        match (text.len() as u64).wrapping_add(seed) % 8 {
+            0 => oryx_mermaid::Extent {
+                width: f32::NAN,
+                ..plain
+            },
+            1 => oryx_mermaid::Extent {
+                width: f32::INFINITY,
+                ascent: f32::NEG_INFINITY,
+                descent: f32::NAN,
+            },
+            2 => oryx_mermaid::Extent {
+                width: -width,
+                ascent: -size,
+                descent: -size,
+            },
+            3 => oryx_mermaid::Extent {
+                width: 1.0e30,
+                ascent: 1.0e30,
+                descent: 1.0e30,
+            },
+            4 => oryx_mermaid::Extent {
+                width: 99_000.0,
+                ..plain
+            },
+            _ => plain,
+        }
+    }
+}
+
+/// The properties of `oryx-mermaid` on one source.
+fn check_mermaid(
+    source: &str,
+    limits: &oryx_mermaid::Limits,
+    wild: Option<u64>,
+) -> Result<(), TestCaseError> {
+    use oryx_mermaid::{Error, Limit, Outline, Seg, Shape};
+    let measure = CountMeasure {
+        wild,
+        calls: std::cell::Cell::new(0),
+    };
+    let first = oryx_mermaid::draw(source, &measure, limits);
+    let calls = measure.calls.get();
+    // A text is measured a few times, and a source has no more texts
+    // than characters.
+    prop_assert!(
+        calls <= 64 * (source.len() + 16),
+        "{calls} measures for {source:?}"
+    );
+    let again =
+        oryx_mermaid::parse(source, limits).and_then(|parsed| parsed.draw(&measure, limits));
+    prop_assert_eq!(&first, &again, "two answers for {:?}", source);
+
+    let drawing = match first {
+        Ok(drawing) => drawing,
+        Err(Error::Syntax { line, .. }) => {
+            prop_assert!(
+                line >= 1 && line <= source.split(['\n', '\r']).count(),
+                "line {line} of {source:?}"
+            );
+            return Ok(());
+        }
+        Err(Error::Limit(Limit::Source)) => {
+            prop_assert!(source.len() > limits.source, "{source:?}");
+            return Ok(());
+        }
+        Err(Error::UnknownType(word)) => {
+            prop_assert!(word.chars().count() <= 40, "{word:?}");
+            return Ok(());
+        }
+        Err(_) => return Ok(()),
+    };
+
+    prop_assert!(source.len() <= limits.source, "{source:?}");
+    prop_assert!(drawing.shapes.len() <= limits.shapes, "{source:?}");
+    for side in [drawing.width, drawing.height] {
+        prop_assert!(
+            side.is_finite() && side > 0.0 && side <= 100_000.0,
+            "a side of {side} for {source:?}"
+        );
+    }
+    let parts = drawing.kind.parts().len();
+    let real = |v: f32| v.is_finite() && v.abs() <= 1_000_000.0;
+    // With a measurer that answers as a font does, each shape is inside
+    // the drawing: a figure by the points of its outline, a label by
+    // its width and by its size above and under its baseline.
+    let inside = |x: f32, y: f32| {
+        wild.is_some()
+            || ((-0.01..=drawing.width + 0.01).contains(&x)
+                && (-0.01..=drawing.height + 0.01).contains(&y))
+    };
+    for shape in &drawing.shapes {
+        match shape {
+            Shape::Label(label) => {
+                prop_assert!(usize::from(label.ink.part) < parts);
+                prop_assert!(
+                    !label.text.is_empty() && !label.text.contains(['\n', '\r']),
+                    "the label {:?} of {source:?}",
+                    label.text
+                );
+                prop_assert!(
+                    [label.x, label.y, label.width, label.size]
+                        .into_iter()
+                        .all(real)
+                        && label.size > 0.0
+                        && label.width >= 0.0,
+                    "{label:?} of {source:?}"
+                );
+                prop_assert!(
+                    inside(label.x, label.y - label.size)
+                        && inside(label.x + label.width, label.y + label.size / 2.0),
+                    "{label:?} is outside {} by {} for {source:?}",
+                    drawing.width,
+                    drawing.height
+                );
+            }
+            Shape::Figure(figure) => {
+                let inks = figure
+                    .fill
+                    .into_iter()
+                    .chain(figure.line.map(|line| line.ink));
+                for ink in inks {
+                    prop_assert!(usize::from(ink.part) < parts);
+                }
+                if let Some(line) = figure.line {
+                    prop_assert!(real(line.width) && line.width >= 0.0, "{line:?}");
+                }
+                let points: Vec<(f32, f32)> = match &figure.outline {
+                    &Outline::Rect {
+                        x,
+                        y,
+                        width,
+                        height,
+                        radius,
+                    } => {
+                        prop_assert!(real(radius) && width >= 0.0 && height >= 0.0);
+                        vec![(x, y), (x + width, y + height)]
+                    }
+                    &Outline::Ellipse { cx, cy, rx, ry } => {
+                        prop_assert!(rx >= 0.0 && ry >= 0.0);
+                        vec![(cx - rx, cy - ry), (cx + rx, cy + ry)]
+                    }
+                    Outline::Path(segs) => {
+                        prop_assert!(
+                            matches!(segs.first(), Some(Seg::Move { .. })),
+                            "a path with no first move for {source:?}"
+                        );
+                        segs.iter()
+                            .flat_map(|seg| match *seg {
+                                Seg::Move { x, y } | Seg::Line { x, y } => vec![(x, y)],
+                                Seg::Cubic {
+                                    x1,
+                                    y1,
+                                    x2,
+                                    y2,
+                                    x,
+                                    y,
+                                } => {
+                                    // The control points are numbers a
+                                    // host can place, and the end is in
+                                    // the drawing.
+                                    if [x1, y1, x2, y2].into_iter().all(real) {
+                                        vec![(x, y)]
+                                    } else {
+                                        vec![(f32::NAN, f32::NAN)]
+                                    }
+                                }
+                                Seg::Close => Vec::new(),
+                            })
+                            .collect()
+                    }
+                };
+                for (x, y) in points {
+                    prop_assert!(
+                        real(x) && real(y) && inside(x, y),
+                        "a point at {x}, {y} is outside {} by {} for {source:?}",
+                        drawing.width,
+                        drawing.height
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The fuzzer of `oryx-mermaid` (Task 593): sources made of the lines
+/// of a pie, whole, cut and mixed with any character, under limits and
+/// measurers drawn at random. No source stops the crate. A drawing has
+/// sides and numbers a host can place, inks that name a part, no more
+/// shapes than its limit and, with a measurer that answers as a font
+/// does, each shape inside it. A fault names a line of the source, a
+/// source has one answer, and the measurer is asked a bounded number
+/// of times.
+#[test]
+#[ignore]
+fn fuzz_mermaid() {
+    let config = ProptestConfig {
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    };
+    // The macro takes its count of cases from `PROPTEST_CASES` over a
+    // count written here, so the count is multiplied by rounds: the
+    // crate answers in microseconds.
+    for _ in 0..200 {
+        proptest!(config, |(
+            source in mermaid_source(true),
+            bound in 0..8u8,
+            wild in prop::option::weighted(0.3, any::<u64>()),
+        )| {
+            let limits = match bound {
+                0 => oryx_mermaid::Limits { source: 64, ..Default::default() },
+                1 => oryx_mermaid::Limits { nodes: 3, ..Default::default() },
+                2 => oryx_mermaid::Limits { shapes: 12, ..Default::default() },
+                3 => oryx_mermaid::Limits { source: 0, nodes: 0, shapes: 0 },
+                _ => oryx_mermaid::Limits::default(),
+            };
+            check_mermaid(&source, &limits, wild)?;
+        });
+    }
+}
+
+/// The fuzzer of a diagram in Oryx (Task 593): the sources of
+/// `fuzz_mermaid`, without the characters drawn at random, through the
+/// layout with Oryx's fonts, the painter and, for one case in eight,
+/// the sample PDF. No source makes `oryx-mermaid` or the shaper stop
+/// under the layout, a diagram fits its column with labels a page can
+/// place, and the painter and the PDF writer take each drawing.
+#[test]
+#[ignore]
+fn fuzz_diagram() {
+    use oryx::export::pdf::diagram::sample;
+    use oryx::export::ExportSettings;
+    use oryx::layout::diagram::{layout, Refused};
+    use oryx::layout::ViewConfig;
+    use oryx::paint::diagram::figures;
+    use oryx::style::diagram::Table;
+    use oryx::style::fonts::FontStore;
+    use oryx::style::theme::Theme;
+
+    let fonts = std::cell::RefCell::new(FontStore::new());
+    let cfg = ViewConfig::default();
+    let theme = Theme::default_dark();
+    let themes = [("dark".to_string(), theme.clone())];
+    let settings = ExportSettings::default();
+    let config = ProptestConfig {
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    };
+    // Eight rounds of the run's count of cases, as in `fuzz_mermaid`:
+    // a source takes a few milliseconds.
+    for _ in 0..8 {
+        proptest!(config, |(
+            source in mermaid_source(false),
+            avail in prop::sample::select(&[4_000.0f32, 300.0, 0.0][..]),
+            pdf in 0..8u8,
+        )| {
+            let mut fonts = fonts.borrow_mut();
+            let diagram = match layout(&mut fonts, &cfg, &source, avail) {
+                Ok(diagram) => diagram,
+                Err(Refused::Fault) => {
+                    prop_assert!(false, "a fault under the layout of {:?}", source);
+                    unreachable!()
+                }
+                Err(Refused::Source(_)) => return Ok(()),
+            };
+            prop_assert!(diagram.scale.is_finite() && diagram.scale > 0.0, "{:?}", source);
+            prop_assert!(
+                diagram.width > 0.0 && diagram.height > 0.0 && diagram.width <= avail.max(1.0) + 0.01
+                    || avail >= 4_000.0,
+                "{} wide in {avail} for {:?}", diagram.width, source
+            );
+            for label in &diagram.labels {
+                prop_assert!(
+                    [label.x, label.baseline, label.width, label.size, label.ascent, label.descent]
+                        .into_iter()
+                        .all(f32::is_finite)
+                        && label.size > 0.0,
+                    "{label:?} of {:?}", source
+                );
+            }
+            let palette = Table::shipped().palette(diagram.kind, &theme);
+            let mut pixmap = tiny_skia::Pixmap::new(64, 64).expect("a small pixmap");
+            figures(&mut pixmap, &diagram, &palette, 0.0, 0.0);
+            figures(&mut pixmap, &diagram, &palette, 32.0 - diagram.width, 32.0 - diagram.height);
+            if pdf == 0 {
+                let sources = [("fuzz".to_string(), source.clone())];
+                match sample(&sources, Table::shipped(), &themes, &settings, &mut fonts) {
+                    Ok(bytes) => prop_assert!(bytes.starts_with(b"%PDF-"), "{:?}", source),
+                    Err(refused) => prop_assert!(
+                        !refused.contains("could not be drawn"),
+                        "{refused} for {:?}", source
+                    ),
+                }
+            }
+        });
+    }
+}
