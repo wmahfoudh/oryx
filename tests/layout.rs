@@ -9321,6 +9321,94 @@ fn a_long_code_file_counted_stands_where_the_shaped_one_does() {
     }
 }
 
+/// The same in a code font with programming ligatures, where this
+/// machine has the static file of Lilex. The lines have the pairs of
+/// marks the font joins, in rows narrow enough to wrap at them.
+#[test]
+fn a_long_code_file_in_a_face_with_ligatures_is_counted_too() {
+    let mut fonts = fonts();
+    let lilex = {
+        let db = fonts.font_system.db();
+        db.faces()
+            .find(|face| {
+                face.families.iter().any(|(name, _)| name == "Lilex")
+                    && face.weight == cosmic_text::Weight::NORMAL
+                    && face.style == cosmic_text::Style::Normal
+            })
+            .is_some_and(|face| {
+                db.with_face_data(face.id, |data, index| {
+                    ttf_parser::Face::parse(data, index).is_ok_and(|face| !face.is_variable())
+                })
+                .unwrap_or(false)
+            })
+    };
+    if !lilex {
+        eprintln!("no static Lilex on this machine: the count of its lines is not tested");
+        return;
+    }
+    let mut text = String::new();
+    for i in 0..2600 {
+        match i % 9 {
+            0 => text.push_str(&format!(
+                "if a{i} != b && c >= d || e <= f {{ g -> h; i => j; k ..= l; m :: n }}\n"
+            )),
+            1 => text.push_str(&format!(
+                "#EXTINF:-1 tvg-id=\"\" tvg-name=\"FR - A long name ({i})\" tvg-logo=\"https://example.org/t/p/w600/{}.jpg\" group-title=\"SRS | FRENCH\",FR - A long name S01 E{i}\n",
+                "abcdefghij".repeat(i % 5)
+            )),
+            2 => text.push_str(&format!(
+                "http://example.org:80/series/F745914C9554/{i}/888852.mkv\n"
+            )),
+            3 => text.push('\n'),
+            4 => text.push_str(&format!("{}\n", "!=|>->==::<>".repeat(i % 7 + 1))),
+            5 => text.push_str(&format!("x{}   \n", " ->".repeat(i % 20))),
+            6 => text.push_str(&format!("// caf\u{e9} {i} <!-- www 0xFF 10:30 -->\n")),
+            _ => text.push_str(&format!("fn f{i}() {{ call({i}, {}); }}\n", i * 7)),
+        }
+    }
+    let dir = std::env::temp_dir().join("oryx-counted-file");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("joined.rs");
+    std::fs::write(&path, &text).unwrap();
+    let doc = load::open(&path, None).unwrap().document;
+    let cfg = ViewConfig {
+        code_family: "Lilex".to_string(),
+        ..ViewConfig::default()
+    };
+    let mut media = MediaCache::offline(PathBuf::from("."));
+    let lines = text.lines().count();
+    for width in [520.0, 300.0] {
+        let full = layout(&doc, &theme(), &mut fonts, &mut media, &cfg, width);
+        let far = full.approx_top(0, lines - 40).unwrap();
+        for scroll in [0.0, far] {
+            let (mut counted, mut pass) = layout_begin(&doc, &cfg, width);
+            pass.retain_around(scroll, 600.0);
+            layout_more(
+                &doc,
+                &theme(),
+                &mut fonts,
+                &mut media,
+                &cfg,
+                &mut counted,
+                &mut pass,
+                None,
+            );
+            assert_eq!(
+                counted.height.to_bits(),
+                full.height.to_bits(),
+                "width {width}"
+            );
+            for line in 0..=lines {
+                assert_eq!(
+                    counted.approx_top(0, line).map(DocY::to_bits),
+                    full.approx_top(0, line).map(DocY::to_bits),
+                    "width {width} scroll {scroll} line {line}"
+                );
+            }
+        }
+    }
+}
+
 /// In a code file the lit occurrences are searched in the lines the
 /// layout holds, the only ones a rectangle is built for: at any scroll
 /// the rectangles are those the matches of the whole file give.

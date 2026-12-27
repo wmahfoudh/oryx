@@ -8716,21 +8716,26 @@ fn shape_code_chunk(
     height
 }
 
-/// The height the shaper gives a code line drawn in one plain range,
-/// for the tests of the count.
+/// The height the shaper gives a code line drawn in one plain range of
+/// `face`, for the tests of the count.
 #[cfg(test)]
 pub(crate) fn shaped_code_line_height(
     fonts: &mut FontStore,
+    face: &str,
     line: &str,
     size: f32,
     line_height: f32,
     wrap_width: f32,
 ) -> f32 {
     let mut scratch = LayoutDoc::default();
+    let cfg = ViewConfig {
+        code_family: face.to_string(),
+        ..ViewConfig::default()
+    };
     shape_code_line_step(
         fonts,
         &Theme::default_dark(),
-        &ViewConfig::default(),
+        &cfg,
         line,
         &[],
         0,

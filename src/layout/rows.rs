@@ -2,19 +2,29 @@
 //!
 //! The measure of a big code block shapes each line to learn its height
 //! and drops the result for all but the lines near the view. For a line
-//! of plain ASCII in a face that neither kerns nor joins its characters,
-//! the height follows from the widths of the characters and the wrap
-//! width, by the rule the shaper applies (cosmic-text's
-//! `ShapeLine::layout_to_buffer` with `Wrap::WordOrGlyph`): words end at
-//! the break opportunities of UAX 14, each trailing space is a word of
-//! its own that the end of a row may swallow, and a word wider than the
-//! row is cut character by character. The sums are added in the shaper's
-//! order, so the height is the shaper's to the bit.
+//! of plain ASCII in a face that gives each character one glyph of its
+//! own advance, whatever its neighbours, the height follows from the
+//! widths of the characters and the wrap width, by the rule the shaper
+//! applies (cosmic-text's `ShapeLine::layout_to_buffer` with
+//! `Wrap::WordOrGlyph`): words end at the break opportunities of UAX 14,
+//! each trailing space is a word of its own that the end of a row may
+//! swallow, and a word wider than the row is cut character by character.
+//! The sums are added in the shaper's order, so the height is the
+//! shaper's to the bit.
+//!
+//! A face with programming ligatures replaces the glyphs of `->` and
+//! keeps their advances. The shaper allows no break inside such a pair
+//! of punctuation marks, so the count reads the pairs of the face
+//! (`face_joins`) and passes these breaks too.
 
 use crate::style::fonts::FontStore;
 use cosmic_text::{Attrs, Buffer, Family, Metrics, Shaping};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Mutex, OnceLock};
+use ttf_parser::gpos::PositioningSubtable;
+use ttf_parser::gsub::{SingleSubstitution, SubstitutionSubtable};
+use ttf_parser::opentype_layout::{ChainedContextLookup, ContextLookup, LayoutTable};
+use ttf_parser::{GlyphId, Tag};
 
 /// The first and the last byte a counted line may hold: printable
 /// ASCII. A tab moves to a stop and a control byte is replaced before
@@ -29,16 +39,21 @@ pub(crate) struct Widths {
     advance: [f32; 128],
     /// The widest of the advances.
     widest: f32,
+    /// The pairs of marks the face joins.
+    joins: Joins,
 }
+
+/// The pairs of punctuation marks between which the shaper allows no
+/// break: bit `second` of the entry `first`.
+type Joins = [u128; 128];
 
 impl Widths {
     /// The table for `face` at `size`, or None when the face cannot be
-    /// counted: a pair of characters that is not laid out as its two
-    /// characters alone (kerning, a ligature) would make the sums wrong.
+    /// counted: a pair of characters that does not keep the advances of
+    /// its two characters alone (kerning, a ligature of one glyph) would
+    /// make the sums wrong.
     pub(crate) fn of(fonts: &mut FontStore, face: &str, size: f32) -> Option<Widths> {
-        if !face_counts(fonts, face) {
-            return None;
-        }
+        let joins = face_joins(fonts, face)?;
         let mut advance = [0.0_f32; 128];
         let mut text = [0u8; 1];
         for byte in FIRST..=LAST {
@@ -53,6 +68,7 @@ impl Widths {
             size_bits: size.to_bits(),
             advance,
             widest: advance.iter().copied().fold(0.0, f32::max),
+            joins,
         })
     }
 
@@ -136,6 +152,14 @@ impl Widths {
         };
         let mut word = 0usize;
         for (end, _) in unicode_linebreak::linebreaks(line) {
+            // The shaper drops a break inside a pair of marks the face
+            // joins: the word goes on to the next break.
+            if end > 0
+                && end < bytes.len()
+                && (self.joins[bytes[end - 1] as usize] >> bytes[end]) & 1 == 1
+            {
+                continue;
+            }
             let mut spaces = end;
             while spaces > word && bytes[spaces - 1] == b' ' {
                 spaces -= 1;
@@ -197,53 +221,57 @@ fn shaped_glyphs(fonts: &mut FontStore, face: &str, size: f32, text: &str) -> Ve
     glyphs
 }
 
-/// Whether each pair of printable ASCII characters of `face` is laid
-/// out as the two characters alone: the same advances, and the glyphs
-/// the font's character map gives. The shaper allows no line break
-/// inside a pair of punctuation marks whose glyphs the font replaces
-/// (`->` in a font with programming ligatures), so the breaks of such a
-/// face are not those of UAX 14. Read once per face: an advance scales
-/// with the size, so the answer holds at each size.
-fn face_counts(fonts: &mut FontStore, face: &str) -> bool {
-    static FACES: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
+/// The pairs of marks `face` joins, or None for a face that cannot be
+/// counted. Read once per face: an advance scales with the size, so the
+/// answer holds at each size.
+fn face_joins(fonts: &mut FontStore, face: &str) -> Option<Joins> {
+    static FACES: OnceLock<Mutex<HashMap<String, Option<Joins>>>> = OnceLock::new();
     let faces = FACES.get_or_init(Default::default);
-    if let Some(&known) = faces
-        .lock()
-        .ok()
-        .and_then(|f| f.get(face).copied())
-        .as_ref()
-    {
+    if let Some(known) = faces.lock().ok().and_then(|f| f.get(face).copied()) {
         return known;
     }
+    let joins = read_joins(fonts, face);
+    if let Ok(mut faces) = faces.lock() {
+        faces.insert(face.to_string(), joins);
+    }
+    joins
+}
+
+/// A face is counted when each printable ASCII character alone has the
+/// glyph of the font's character map, and each pair has two glyphs of
+/// the font with the advances of the two alone.
+///
+/// Where each pair also has the glyphs of the two alone, nothing is
+/// joined. Where a pair has other glyphs (`->` in a face with
+/// programming ligatures), the font's tables must show that no text of
+/// printable ASCII changes the count of glyphs or an advance
+/// (`keeps_the_cell`): a ligature of three characters can be made of
+/// pairs that change nothing. The shaper then allows no break inside a
+/// pair of punctuation marks whose glyphs are not the two alone
+/// (cosmic-text 0.17.2, `ShapeSpan::build`), so the breaks of such a
+/// face are not all those of UAX 14.
+fn read_joins(fonts: &mut FontStore, face: &str) -> Option<Joins> {
     const SIZE: f32 = 20.0;
     let mut alone: [Option<Glyph>; 128] = [None; 128];
     let mut text = [0u8; 2];
-    let mut counts = true;
     for byte in FIRST..=LAST {
         text[0] = byte;
-        let glyphs = shaped_glyphs(
-            fonts,
-            face,
-            SIZE,
-            std::str::from_utf8(&text[..1]).unwrap_or(""),
-        );
-        let mapped = match glyphs[..] {
-            [glyph] => fonts
-                .font_system
-                .get_font(glyph.font, glyph.weight)
-                .is_some_and(|font| font.as_swash().charmap().map(char::from(byte)) == glyph.id)
-                .then_some(glyph),
-            _ => None,
+        let glyphs = shaped_glyphs(fonts, face, SIZE, std::str::from_utf8(&text[..1]).ok()?);
+        let [glyph] = glyphs[..] else {
+            return None;
         };
-        match mapped {
-            Some(glyph) => alone[byte as usize] = Some(glyph),
-            None => counts = false,
+        let mapped = fonts
+            .font_system
+            .get_font(glyph.font, glyph.weight)
+            .is_some_and(|font| font.as_swash().charmap().map(char::from(byte)) == glyph.id);
+        if !mapped {
+            return None;
         }
+        alone[byte as usize] = Some(glyph);
     }
-    'pairs: for first in FIRST..=LAST {
-        if !counts {
-            break;
-        }
+    let mut joins: Joins = [0; 128];
+    let mut replaced = false;
+    for first in FIRST..=LAST {
         for second in FIRST..=LAST {
             // A space is a word of its own for the shaper: it meets no
             // neighbour.
@@ -251,24 +279,275 @@ fn face_counts(fonts: &mut FontStore, face: &str) -> bool {
                 continue;
             }
             text = [first, second];
-            let glyphs = shaped_glyphs(fonts, face, SIZE, std::str::from_utf8(&text).unwrap_or(""));
-            let same = |glyph: Glyph, byte: u8| {
-                alone[byte as usize].is_some_and(|a| {
-                    a.width.to_bits() == glyph.width.to_bits()
-                        && a.id == glyph.id
-                        && a.font == glyph.font
-                })
+            let glyphs = shaped_glyphs(fonts, face, SIZE, std::str::from_utf8(&text).ok()?);
+            let [a, b] = glyphs[..] else {
+                return None;
             };
-            if !matches!(glyphs[..], [a, b] if same(a, first) && same(b, second)) {
-                counts = false;
-                break 'pairs;
+            let (one, two) = (alone[first as usize]?, alone[second as usize]?);
+            let cell = |glyph: Glyph, alone: Glyph| {
+                glyph.width.to_bits() == alone.width.to_bits() && glyph.font == alone.font
+            };
+            if !cell(a, one) || !cell(b, two) {
+                return None;
+            }
+            if a.id != one.id || b.id != two.id {
+                replaced = true;
+                if first.is_ascii_punctuation() && second.is_ascii_punctuation() {
+                    joins[first as usize] |= 1 << second;
+                }
             }
         }
     }
-    if let Ok(mut faces) = faces.lock() {
-        faces.insert(face.to_string(), counts);
+    if replaced && !tables_keep_the_cell(fonts, &alone) {
+        return None;
     }
-    counts
+    Some(joins)
+}
+
+/// Whether the tables of the font of the glyphs `alone` keep the cell.
+/// One font must give the 95 glyphs.
+fn tables_keep_the_cell(fonts: &mut FontStore, alone: &[Option<Glyph>; 128]) -> bool {
+    let start: Vec<Glyph> = alone.iter().flatten().copied().collect();
+    let Some(first) = start.first() else {
+        return false;
+    };
+    if start.iter().any(|glyph| glyph.font != first.font) {
+        return false;
+    }
+    let glyphs: Vec<u16> = start.iter().map(|glyph| glyph.id).collect();
+    fonts
+        .font_system
+        .db()
+        .with_face_data(first.font, |data, index| {
+            ttf_parser::Face::parse(data, index).is_ok_and(|face| keeps_the_cell(&face, &glyphs))
+        })
+        .unwrap_or(false)
+}
+
+/// Whether a text made of the glyphs `start` keeps one glyph per
+/// character and one advance for all, whatever the shaper applies:
+///
+/// - The face is static: the advances of a variable face follow the
+///   weight asked.
+/// - It has none of the tables that replace or move glyphs outside
+///   GSUB and GPOS.
+/// - The glyphs a substitution can put in place of the first ones
+///   (`reachable`) replace them one for one, have the advance of the
+///   first ones and are not marks, whose advance the shaper sets to
+///   zero.
+/// - No positioning lookup that can change an advance covers one.
+fn keeps_the_cell(face: &ttf_parser::Face, start: &[u16]) -> bool {
+    if face.is_variable() {
+        return false;
+    }
+    let other_tables: [&[u8; 4]; 5] = [b"morx", b"mort", b"kerx", b"kern", b"trak"];
+    if other_tables
+        .iter()
+        .any(|tag| face.raw_face().table(Tag::from_bytes(tag)).is_some())
+    {
+        return false;
+    }
+    let Some(reach) = reachable(face, start) else {
+        return false;
+    };
+    let Some(advance) = start
+        .first()
+        .and_then(|&g| face.glyph_hor_advance(GlyphId(g)))
+    else {
+        return false;
+    };
+    if reach
+        .iter()
+        .any(|&g| face.glyph_hor_advance(GlyphId(g)) != Some(advance))
+    {
+        return false;
+    }
+    if let Some(gdef) = face.tables().gdef {
+        let mark = Some(ttf_parser::gdef::GlyphClass::Mark);
+        if reach.iter().any(|&g| gdef.glyph_class(GlyphId(g)) == mark) {
+            return false;
+        }
+    }
+    if let Some(gpos) = face.tables().gpos {
+        for index in 0..gpos.lookups.len() {
+            let Some(lookup) = gpos.lookups.get(index) else {
+                continue;
+            };
+            for i in 0..lookup.subtables.len() {
+                let Some(sub) = lookup.subtables.get::<PositioningSubtable>(i) else {
+                    return false;
+                };
+                let moves = matches!(
+                    sub,
+                    PositioningSubtable::Single(_)
+                        | PositioningSubtable::Pair(_)
+                        | PositioningSubtable::Cursive(_)
+                );
+                if moves && reach.iter().any(|&g| sub.coverage().contains(GlyphId(g))) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+/// The features the shaper applies to printable ASCII set from left to
+/// right (harfrust 0.5.2, `ot_shape.rs`). It also adds `frac`, `numr`
+/// and `dnom`, around U+2044 only.
+const APPLIED: [&[u8; 4]; 22] = [
+    b"rvrn", b"ltra", b"ltrm", b"rand", b"Harf", b"HARF", b"Buzz", b"BUZZ", b"abvm", b"blwm",
+    b"ccmp", b"locl", b"mark", b"mkmk", b"rlig", b"calt", b"clig", b"curs", b"dist", b"kern",
+    b"liga", b"rclt",
+];
+
+/// The glyphs that the substitutions of `face` can put in place of the
+/// glyphs `start`, these included. None when one of the substitutions
+/// is not one glyph for one, or cannot be read.
+fn reachable(face: &ttf_parser::Face, start: &[u16]) -> Option<BTreeSet<u16>> {
+    let mut reach: BTreeSet<u16> = start.iter().copied().collect();
+    let Some(gsub) = face.tables().gsub else {
+        return Some(reach);
+    };
+    let lookups = applied_lookups(&gsub);
+    loop {
+        let before = reach.len();
+        for &index in &lookups {
+            let Some(lookup) = gsub.lookups.get(index) else {
+                continue;
+            };
+            for i in 0..lookup.subtables.len() {
+                let sub = lookup.subtables.get::<SubstitutionSubtable>(i)?;
+                let glyphs: Vec<u16> = reach.iter().copied().collect();
+                for glyph in glyphs {
+                    let Some(at) = sub.coverage().get(GlyphId(glyph)) else {
+                        continue;
+                    };
+                    match sub {
+                        SubstitutionSubtable::Single(SingleSubstitution::Format1 {
+                            delta, ..
+                        }) => {
+                            reach.insert(glyph.wrapping_add(delta as u16));
+                        }
+                        SubstitutionSubtable::Single(SingleSubstitution::Format2 {
+                            substitutes,
+                            ..
+                        }) => {
+                            reach.insert(substitutes.get(at)?.0);
+                        }
+                        SubstitutionSubtable::Multiple(multiple) => {
+                            let sequence = multiple.sequences.get(at)?;
+                            if sequence.substitutes.len() != 1 {
+                                return None;
+                            }
+                            reach.insert(sequence.substitutes.get(0)?.0);
+                        }
+                        SubstitutionSubtable::Alternate(alternate) => {
+                            let set = alternate.alternate_sets.get(at)?;
+                            reach.extend(set.alternates.into_iter().map(|g| g.0));
+                        }
+                        SubstitutionSubtable::Ligature(ligature) => {
+                            let set = ligature.ligature_sets.get(at)?;
+                            for k in 0..set.len() {
+                                let made = set.get(k)?;
+                                if made.components.is_empty() {
+                                    reach.insert(made.glyph.0);
+                                } else if made
+                                    .components
+                                    .into_iter()
+                                    .all(|part| reach.contains(&part.0))
+                                {
+                                    return None;
+                                }
+                            }
+                        }
+                        SubstitutionSubtable::ReverseChainSingle(reverse) => {
+                            reach.insert(reverse.substitutes.get(at)?.0);
+                        }
+                        // The lookups a context calls are among `lookups`.
+                        SubstitutionSubtable::Context(_)
+                        | SubstitutionSubtable::ChainContext(_) => {}
+                    }
+                }
+            }
+        }
+        // A ligature is read against the whole set: the last round adds
+        // nothing and reads each of them again.
+        if reach.len() == before {
+            return Some(reach);
+        }
+    }
+}
+
+/// The substitution lookups the shaper can apply: those of the features
+/// of `APPLIED` and of the required features, in each script and
+/// language, and the lookups their contexts call.
+fn applied_lookups(gsub: &LayoutTable) -> BTreeSet<u16> {
+    let mut lookups = BTreeSet::new();
+    for feature in gsub.features {
+        if APPLIED
+            .iter()
+            .any(|tag| Tag::from_bytes(tag) == feature.tag)
+        {
+            lookups.extend(feature.lookup_indices);
+        }
+    }
+    for script in gsub.scripts {
+        for system in script.default_language.into_iter().chain(script.languages) {
+            let required = system.required_feature.and_then(|i| gsub.features.get(i));
+            if let Some(feature) = required {
+                lookups.extend(feature.lookup_indices);
+            }
+        }
+    }
+    let mut todo: Vec<u16> = lookups.iter().copied().collect();
+    while let Some(index) = todo.pop() {
+        let Some(lookup) = gsub.lookups.get(index) else {
+            continue;
+        };
+        for i in 0..lookup.subtables.len() {
+            let Some(sub) = lookup.subtables.get::<SubstitutionSubtable>(i) else {
+                continue;
+            };
+            for called in called_lookups(&sub) {
+                if lookups.insert(called) {
+                    todo.push(called);
+                }
+            }
+        }
+    }
+    lookups
+}
+
+/// The lookups the rules of a context subtable call.
+fn called_lookups(sub: &SubstitutionSubtable) -> Vec<u16> {
+    let mut called = Vec::new();
+    match sub {
+        SubstitutionSubtable::Context(
+            ContextLookup::Format1 { sets, .. } | ContextLookup::Format2 { sets, .. },
+        ) => {
+            for set in (0..sets.len()).filter_map(|i| sets.get(i)) {
+                for rule in (0..set.len()).filter_map(|k| set.get(k)) {
+                    called.extend(rule.lookups.into_iter().map(|r| r.lookup_list_index));
+                }
+            }
+        }
+        SubstitutionSubtable::ChainContext(
+            ChainedContextLookup::Format1 { sets, .. } | ChainedContextLookup::Format2 { sets, .. },
+        ) => {
+            for set in (0..sets.len()).filter_map(|i| sets.get(i)) {
+                for rule in (0..set.len()).filter_map(|k| set.get(k)) {
+                    called.extend(rule.lookups.into_iter().map(|r| r.lookup_list_index));
+                }
+            }
+        }
+        SubstitutionSubtable::Context(ContextLookup::Format3 { lookups, .. })
+        | SubstitutionSubtable::ChainContext(ChainedContextLookup::Format3 { lookups, .. }) => {
+            called.extend(lookups.into_iter().map(|r| r.lookup_list_index));
+        }
+        _ => {}
+    }
+    called
 }
 
 /// The text a character's width is averaged over: plain English, with
@@ -345,15 +624,103 @@ mod tests {
         }
     }
 
-    fn check(fonts: &mut FontStore, widths: &Widths, line: &str, size: f32, wrap: f32) {
+    fn check(fonts: &mut FontStore, widths: &Widths, face: &str, line: &str, size: f32, wrap: f32) {
         let line_height = crate::layout::metrics::LINE_HEIGHT * size;
-        let shaped = shaped_code_line_height(fonts, line, size, line_height, wrap);
+        let shaped = shaped_code_line_height(fonts, face, line, size, line_height, wrap);
         let counted = widths.height(line, wrap, line_height);
         assert_eq!(
             counted.to_bits(),
             shaped.to_bits(),
-            "size {size} wrap {wrap}: counted {counted}, shaped {shaped}, line {line:?}"
+            "{face} size {size} wrap {wrap}: counted {counted}, shaped {shaped}, line {line:?}"
         );
+    }
+
+    /// The code font with programming ligatures the tests of the joined
+    /// pairs run in.
+    const LILEX: &str = "Lilex";
+
+    /// Whether this machine has the static Regular file of Lilex. The
+    /// tests of the joined pairs say so and stop where it has not.
+    fn has_lilex(fonts: &FontStore) -> bool {
+        let db = fonts.font_system.db();
+        let regular = db.faces().find(|face| {
+            face.families.iter().any(|(name, _)| name == LILEX)
+                && face.weight == cosmic_text::Weight::NORMAL
+                && face.style == cosmic_text::Style::Normal
+        });
+        let found = regular.is_some_and(|face| {
+            db.with_face_data(face.id, |data, index| {
+                ttf_parser::Face::parse(data, index).is_ok_and(|face| !face.is_variable())
+            })
+            .unwrap_or(false)
+        });
+        if !found {
+            eprintln!("no static Lilex on this machine: the joined pairs are not tested");
+        }
+        found
+    }
+
+    /// The tables alone: the code face keeps the cell, and the body
+    /// face, whose `fi` is one glyph, does not.
+    #[test]
+    fn the_tables_say_which_face_keeps_the_cell() {
+        fn reads(fonts: &mut FontStore, face: &str) -> bool {
+            let mut alone: [Option<Glyph>; 128] = [None; 128];
+            for byte in FIRST..=LAST {
+                let text = char::from(byte).to_string();
+                alone[byte as usize] = shaped_glyphs(fonts, face, 20.0, &text).first().copied();
+            }
+            tables_keep_the_cell(fonts, &alone)
+        }
+        let mut fonts = FontStore::new();
+        assert!(reads(&mut fonts, CODE_FAMILY));
+        assert!(!reads(&mut fonts, BODY_FAMILY));
+        if has_lilex(&fonts) {
+            assert!(reads(&mut fonts, LILEX));
+        }
+    }
+
+    #[test]
+    fn a_face_that_joins_marks_is_counted() {
+        let mut fonts = FontStore::new();
+        assert_eq!(
+            Widths::of(&mut fonts, CODE_FAMILY, 20.0).unwrap().joins,
+            [0; 128],
+            "the code face joins nothing"
+        );
+        if !has_lilex(&fonts) {
+            return;
+        }
+        let joins = Widths::of(&mut fonts, LILEX, 20.0)
+            .expect("Lilex is counted")
+            .joins;
+        let joined = |pair: &[u8; 2]| (joins[pair[0] as usize] >> pair[1]) & 1 == 1;
+        assert!(joined(b"->") && joined(b"!=") && joined(b"//"));
+        assert!(!joined(b"-a") && !joined(b"ab") && !joined(b"-)"));
+        let lines = [
+            "x".to_string(),
+            "a -> b".to_string(),
+            "!=|>->==::<>".repeat(60),
+            "a->b a=>b a!=b a<=b a>=b a===b ://x <!-- www 0xFF 10:30 --> ".repeat(9),
+            "if a != b && c >= d || e <= f { g -> h; i => j; k ..= l; m :: n }".repeat(6),
+            "#EXTINF:-1 tvg-id=\"\" tvg-name=\"FR - A long name (2020)\" tvg-logo=\"https://example.org/t/p/w600_and_h900_bestv2/abcdefghijklmnopqrstuvwxyz.jpg\" group-title=\"SRS | FRENCH\",FR - A long name S01 E06".to_string(),
+            "http://example.org:80/series/F745914C9554/F9A32618522D/888852.mkv".to_string(),
+            "-".repeat(300),
+            "=>".repeat(150),
+            format!("{}->{}", "y".repeat(68), "z".repeat(3)),
+        ];
+        for (size, wraps) in [
+            (20.0_f32, [829.0_f32, 333.5, 61.3]),
+            (14.4, [700.0, 250.0, 40.0]),
+        ] {
+            let widths = Widths::of(&mut fonts, LILEX, size).expect("Lilex is counted");
+            for wrap in wraps {
+                for line in &lines {
+                    assert!(countable(line), "{line:?}");
+                    check(&mut fonts, &widths, LILEX, line, size, wrap);
+                }
+            }
+        }
     }
 
     #[test]
@@ -395,7 +762,7 @@ mod tests {
             for wrap in wraps {
                 for line in lines.iter().filter(|l| !l.is_empty()) {
                     assert!(countable(line), "{line:?}");
-                    check(&mut fonts, &widths, line, size, wrap);
+                    check(&mut fonts, &widths, CODE_FAMILY, line, size, wrap);
                 }
             }
         }
@@ -408,7 +775,7 @@ mod tests {
         for (size, wrap) in [(96.0_f32, 50.0_f32), (69.0, 40.0), (120.0, 58.0)] {
             let widths = Widths::of(&mut fonts, CODE_FAMILY, size).unwrap();
             for line in ["a", "ab", "abc def", "x y", "fn main() {}", "   ", "a  b"] {
-                check(&mut fonts, &widths, line, size, wrap);
+                check(&mut fonts, &widths, CODE_FAMILY, line, size, wrap);
             }
         }
         // One space, then a word that fills the row: the shaper drops the
@@ -424,7 +791,7 @@ mod tests {
             format!("{} {}", "b".repeat(fill), "a".repeat(fill)),
             format!("{}   {}", "b".repeat(fill - 1), "a".repeat(fill)),
         ] {
-            check(&mut fonts, &widths, &line, size, wrap);
+            check(&mut fonts, &widths, CODE_FAMILY, &line, size, wrap);
         }
         for (size, wrap, line) in [
             (32.5_f32, 50.0_f32, " r;"),
@@ -432,25 +799,34 @@ mod tests {
             (14.4, 50.0, "i<&X y  |#   iMf'y"),
         ] {
             let widths = Widths::of(&mut fonts, CODE_FAMILY, size).unwrap();
-            check(&mut fonts, &widths, line, size, wrap);
+            check(&mut fonts, &widths, CODE_FAMILY, line, size, wrap);
         }
     }
 
     /// The count against the shaper: random lines of printable ASCII,
     /// one character in three a space, at sizes up to a character wider
-    /// than the row.
+    /// than the row. In the code face, then in Lilex, where one
+    /// character in two is a mark the font may join to the next.
     #[test]
     #[ignore]
     fn fuzz_rows() {
+        let fonts = std::cell::RefCell::new(FontStore::new());
+        fuzz_face(&fonts, CODE_FAMILY, 0);
+        if has_lilex(&fonts.borrow()) {
+            fuzz_face(&fonts, LILEX, 3);
+        }
+    }
+
+    fn fuzz_face(fonts: &std::cell::RefCell<FontStore>, face: &'static str, marks: u32) {
         use proptest::prelude::*;
         let config = ProptestConfig {
             failure_persistence: None,
             ..ProptestConfig::default()
         };
-        let fonts = std::cell::RefCell::new(FontStore::new());
         let character = prop_oneof![
             1 => Just(' '),
             2 => (0x21u8..=0x7e).prop_map(char::from),
+            marks => prop::sample::select(b"-=<>!|:/.+*&#_~?;".to_vec()).prop_map(char::from),
         ];
         proptest!(config, |(
             line in prop::collection::vec(character, 1..120),
@@ -459,15 +835,15 @@ mod tests {
         )| {
             let line: String = line.into_iter().collect();
             let fonts = &mut *fonts.borrow_mut();
-            let widths = Widths::of(fonts, CODE_FAMILY, size).unwrap();
+            let widths = Widths::of(fonts, face, size).unwrap();
             let line_height = crate::layout::metrics::LINE_HEIGHT * size;
-            let shaped = shaped_code_line_height(fonts, &line, size, line_height, wrap);
+            let shaped = shaped_code_line_height(fonts, face, &line, size, line_height, wrap);
             let counted = widths.height(&line, wrap, line_height);
             prop_assert_eq!(
                 counted.to_bits(),
                 shaped.to_bits(),
-                "size {} wrap {}: counted {}, shaped {}, line {:?}",
-                size, wrap, counted, shaped, line
+                "{} size {} wrap {}: counted {}, shaped {}, line {:?}",
+                face, size, wrap, counted, shaped, line
             );
         });
     }
