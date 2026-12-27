@@ -271,7 +271,7 @@ fn rect_path(rect: &crate::layout::DecoRect, y_top: DocY, band_h: DocY) -> Optio
 /// Re-shapes one run single-line and blends its glyphs onto the pixmap.
 /// Shaping inputs match the layout pass exactly, so positions agree.
 /// `line_height` is the row of the run's size in its layout.
-fn draw_run(
+pub(super) fn draw_run(
     pixmap: &mut Pixmap,
     fonts: &mut FontStore,
     run: &TextRun,

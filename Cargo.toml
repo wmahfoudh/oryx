@@ -30,6 +30,7 @@ log = "0.4"
 miniz_oxide = "0.8"
 noad = { path = "noad" }
 open = "5"
+oryx-mermaid = { path = "oryx-mermaid" }
 palmbook = { path = "palmbook" }
 rarball = { path = "rarball" }
 pdf-writer = "0.15"

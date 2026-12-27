@@ -54,6 +54,10 @@ pub use measure::{Extent, Measure};
 pub use parse::{parse, Parsed};
 pub use shape::{Color, Drawing, Figure, Ink, Label, Line, Outline, Seg, Shape};
 
+/// The size of a diagram's text in the units of a drawing. A host draws
+/// a diagram at the scale of its own text size over this one.
+pub const TEXT_SIZE: f32 = label::BASE_SIZE as f32;
+
 /// A type of diagram the crate draws.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {

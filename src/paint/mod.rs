@@ -1,4 +1,5 @@
 mod band;
+pub mod diagram;
 pub mod gutter;
 pub mod painter;
 pub mod preview;

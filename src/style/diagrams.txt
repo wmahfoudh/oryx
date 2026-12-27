@@ -1,0 +1,28 @@
+# The colors of the diagrams.
+#
+# A row is a part of a diagram: the diagram, the part, then three values
+# for light themes and three values for dark themes. The three values
+# are a first role of the theme with its share, a second role with its
+# share, and the opacity. A role is written as in a theme file
+# (headings.h1). The two shares add to 100, and the opacity goes from 0
+# to 100.
+#
+# diagram part      light themes                                      dark themes
+
+pie title           surface.foreground:100 surface.background:0  100  surface.foreground:100 surface.background:0  100
+pie slice-1         alerts.note:60         surface.background:40 100  alerts.note:60         surface.background:40 100
+pie slice-2         alerts.tip:40          surface.background:60 100  alerts.tip:40          surface.background:60 100
+pie slice-3         alerts.warning:60      surface.background:40 100  alerts.warning:60      surface.background:40 100
+pie slice-4         alerts.caution:40      surface.background:60 100  alerts.caution:40      surface.background:60 100
+pie slice-5         alerts.important:60    surface.background:40 100  alerts.important:60    surface.background:40 100
+pie slice-6         syntax.string:40       surface.background:60 100  syntax.string:40       surface.background:60 100
+pie slice-7         syntax.keyword:60      surface.background:40 100  syntax.keyword:60      surface.background:40 100
+pie slice-8         syntax.function:40     surface.background:60 100  syntax.function:40     surface.background:60 100
+pie slice-9         syntax.number:60       surface.background:40 100  syntax.number:60       surface.background:40 100
+pie slice-10        syntax.type:40         surface.background:60 100  syntax.type:40         surface.background:60 100
+pie slice-11        text.link:60           surface.background:40 100  text.link:60           surface.background:40 100
+pie slice-12        headings.h1:40         surface.background:60 100  headings.h1:40         surface.background:60 100
+pie slice-line      surface.foreground:60  surface.background:40 100  surface.foreground:60  surface.background:40 100
+pie slice-text      surface.foreground:100 surface.background:0  100  surface.foreground:100 surface.background:0  100
+pie legend-text     surface.foreground:100 surface.background:0  100  surface.foreground:100 surface.background:0  100
+pie outline         surface.foreground:60  surface.background:40 100  surface.foreground:60  surface.background:40 100

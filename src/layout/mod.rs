@@ -1,3 +1,4 @@
+pub mod diagram;
 mod engine;
 pub mod metrics;
 pub mod pool;

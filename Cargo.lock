@@ -2245,6 +2245,7 @@ dependencies = [
  "miniz_oxide",
  "noad",
  "open",
+ "oryx-mermaid",
  "palmbook",
  "pdf-writer",
  "proptest",
