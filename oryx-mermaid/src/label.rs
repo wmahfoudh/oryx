@@ -11,9 +11,13 @@
 //! - `<span style="color:…">`: the color the author wrote
 //! - `<a href="…">`: its text, with no link
 //!
-//! Any other tag is taken out and its text kept, so that a label never
-//! shows tags. The tags are read before the codes are decoded: a `<`
-//! written as `#lt;` is text.
+//! Any other tag of HTML is taken out and its text kept. A `<` that
+//! opens no tag of HTML is text, so `Vec<String>` is shown whole. The
+//! tags are read before the codes are decoded: a `<` written as `#lt;`
+//! is text.
+//!
+//! A label is read in one pass, whatever it holds: a label is a part of
+//! a file the host shows, and its reading time follows its length.
 
 use crate::color;
 use crate::shape::Color;
@@ -170,13 +174,22 @@ fn decode_entities(s: &str) -> String {
     out
 }
 
+/// The longest name or number of a `#…;` code, in bytes.
+const CODE_MOST: usize = 10;
+
 /// The character of the `#…;` code at the start of `s`, with the bytes
 /// the code takes.
 fn decode_entity(s: &str) -> Option<(char, usize)> {
     let body = s.strip_prefix('#')?;
-    let end = body.find(';')?;
+    // A code is ten bytes at most: its `;` is looked for no further,
+    // or a label of `#` would be read once per `#`.
+    let end = body
+        .as_bytes()
+        .iter()
+        .take(CODE_MOST + 1)
+        .position(|c| *c == b';')?;
     let token = &body[..end];
-    if token.is_empty() || token.len() > 10 {
+    if token.is_empty() {
         return None;
     }
     let len = 1 + end + 1;
@@ -206,16 +219,16 @@ fn decode_entity(s: &str) -> Option<(char, usize)> {
 /// lines.
 fn parse_lines(lines: &[&str]) -> Vec<Vec<Span>> {
     let mut cur = Style::default();
-    let mut stack: Vec<(String, Style)> = Vec::new();
+    let mut open = Open::default();
     lines
         .iter()
-        .map(|line| parse_line(line, &mut cur, &mut stack))
+        .map(|line| parse_line(line, &mut cur, &mut open))
         .collect()
 }
 
 /// Reads one line with the style and the open tags the lines before
 /// left.
-fn parse_line(line: &str, cur: &mut Style, stack: &mut Vec<(String, Style)>) -> Vec<Span> {
+fn parse_line(line: &str, cur: &mut Style, open: &mut Open) -> Vec<Span> {
     // A line that is a markdown string of its own reads its marks and
     // leaves the open tags as they are.
     if let Some(inner) = fenced_markdown(line) {
@@ -223,18 +236,19 @@ fn parse_line(line: &str, cur: &mut Style, stack: &mut Vec<(String, Style)>) -> 
     }
     let mut spans: Vec<Span> = Vec::new();
     let mut buf = String::new();
-    let mut rest = line;
-    while let Some(ch) = rest.chars().next() {
+    let mut ends = Ends::default();
+    let mut at = 0;
+    while let Some(ch) = line[at..].chars().next() {
         if ch == '<' {
-            if let Some((tag, len)) = parse_tag(rest) {
+            if let Some((tag, len)) = parse_tag(line, at, &mut ends) {
                 flush(&mut spans, &mut buf, cur);
-                apply_tag(&tag, cur, stack);
-                rest = &rest[len..];
+                apply_tag(&tag, cur, open);
+                at += len;
                 continue;
             }
         }
         buf.push(ch);
-        rest = &rest[ch.len_utf8()..];
+        at += ch.len_utf8();
     }
     flush(&mut spans, &mut buf, cur);
     if spans.is_empty() {
@@ -314,61 +328,240 @@ fn flush(spans: &mut Vec<Span>, buf: &mut String, cur: &Style) {
     });
 }
 
-struct Tag {
-    close: bool,
-    self_closing: bool,
-    name: String,
-    attrs: String,
-}
+/// The names of HTML that a label can hold as tags, in lower case. A
+/// name outside the list opens no tag: its `<` is text.
+const HTML_NAMES: &[&str] = &[
+    "a",
+    "abbr",
+    "address",
+    "area",
+    "article",
+    "aside",
+    "audio",
+    "b",
+    "base",
+    "bdi",
+    "bdo",
+    "big",
+    "blockquote",
+    "body",
+    "br",
+    "button",
+    "canvas",
+    "caption",
+    "center",
+    "cite",
+    "code",
+    "col",
+    "colgroup",
+    "data",
+    "datalist",
+    "dd",
+    "del",
+    "details",
+    "dfn",
+    "dialog",
+    "div",
+    "dl",
+    "dt",
+    "em",
+    "embed",
+    "fieldset",
+    "figcaption",
+    "figure",
+    "font",
+    "footer",
+    "form",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "head",
+    "header",
+    "hgroup",
+    "hr",
+    "html",
+    "i",
+    "iframe",
+    "img",
+    "input",
+    "ins",
+    "kbd",
+    "label",
+    "legend",
+    "li",
+    "link",
+    "main",
+    "map",
+    "mark",
+    "menu",
+    "meta",
+    "meter",
+    "nav",
+    "noscript",
+    "object",
+    "ol",
+    "optgroup",
+    "option",
+    "output",
+    "p",
+    "picture",
+    "pre",
+    "progress",
+    "q",
+    "rp",
+    "rt",
+    "ruby",
+    "s",
+    "samp",
+    "script",
+    "search",
+    "section",
+    "select",
+    "slot",
+    "small",
+    "source",
+    "span",
+    "strike",
+    "strong",
+    "style",
+    "sub",
+    "summary",
+    "sup",
+    "table",
+    "tbody",
+    "td",
+    "template",
+    "textarea",
+    "tfoot",
+    "th",
+    "thead",
+    "time",
+    "title",
+    "tr",
+    "track",
+    "tt",
+    "u",
+    "ul",
+    "var",
+    "video",
+    "wbr",
+];
 
-/// Reads one HTML tag at the start of `s`, with the bytes it takes.
-/// None when the `<` opens no tag, and it is then text. A tag is `<`, an
-/// optional `/`, a name that starts with a letter, attributes, an
-/// optional `/`, and `>`.
-fn parse_tag(s: &str) -> Option<(Tag, usize)> {
-    let b = s.as_bytes();
-    if b.is_empty() || b[0] != b'<' {
+/// The longest name of HTML, in bytes.
+const HTML_NAME_MOST: usize = 10;
+
+/// The tags that change the text after them. A closing tag closes the
+/// tag of its own name.
+const STYLED: [&str; 7] = ["b", "strong", "i", "em", "u", "span", "a"];
+
+/// The name of HTML that `name` writes. A tag is written in lower case
+/// or in capitals: `Option` and `Map` are the types of a program.
+fn html_name(name: &str) -> Option<&'static str> {
+    let b = name.as_bytes();
+    if b.len() > HTML_NAME_MOST {
         return None;
     }
-    let mut j = 1;
-    let close = j < b.len() && b[j] == b'/';
+    let lower = !b.iter().any(u8::is_ascii_uppercase);
+    let upper = !b.iter().any(u8::is_ascii_lowercase);
+    if !lower && !upper {
+        return None;
+    }
+    HTML_NAMES
+        .iter()
+        .copied()
+        .find(|html| html.eq_ignore_ascii_case(name))
+}
+
+/// A search for the end of a tag is outside quotes, inside `"…"` or
+/// inside `'…'`.
+const OUTSIDE: usize = 0;
+const DOUBLE: usize = 1;
+const SINGLE: usize = 2;
+
+/// What the reader of a line knows of the ends of its tags. A search
+/// for the `>` of a tag goes to the end of the line when there is none,
+/// so a line of `<a ` would be read once per tag. `none[state]` says
+/// that a search in that state at the byte `at` finds no `>`. The marks
+/// follow the reading: a quote moves a search from one state to
+/// another.
+#[derive(Default)]
+struct Ends {
+    at: usize,
+    none: [bool; 3],
+}
+
+impl Ends {
+    /// The index of the `>` that ends a tag whose attributes start at
+    /// `from`: the first one outside quotes, so a `>` in a value
+    /// (`title="a>b"`) does not end the tag. A line asks its ends from
+    /// left to right.
+    fn find(&mut self, b: &[u8], from: usize) -> Option<usize> {
+        debug_assert!(from >= self.at, "a line asks its ends from left to right");
+        if self.none.contains(&true) {
+            for &c in b.get(self.at..from).unwrap_or_default() {
+                match c {
+                    b'"' => self.none.swap(OUTSIDE, DOUBLE),
+                    b'\'' => self.none.swap(OUTSIDE, SINGLE),
+                    _ => {}
+                }
+            }
+        }
+        self.at = self.at.max(from);
+        if self.none[OUTSIDE] {
+            return None;
+        }
+        let mut state = OUTSIDE;
+        for (index, &c) in b.iter().enumerate().skip(from) {
+            match (state, c) {
+                (OUTSIDE, b'>') => return Some(index),
+                (OUTSIDE, b'"') => state = DOUBLE,
+                (OUTSIDE, b'\'') => state = SINGLE,
+                (DOUBLE, b'"') | (SINGLE, b'\'') => state = OUTSIDE,
+                _ => {}
+            }
+        }
+        self.none[OUTSIDE] = true;
+        None
+    }
+}
+
+struct Tag<'a> {
+    close: bool,
+    self_closing: bool,
+    /// The name, as HTML writes it.
+    name: &'static str,
+    attrs: &'a str,
+}
+
+/// Reads the tag of HTML that starts at the byte `start` of `line`, a
+/// `<`, with the bytes it takes. None when the `<` opens no tag, and it
+/// is then text. A tag is `<`, an optional `/`, a name of HTML,
+/// attributes, an optional `/`, and `>`.
+fn parse_tag<'a>(line: &'a str, start: usize, ends: &mut Ends) -> Option<(Tag<'a>, usize)> {
+    let b = line.as_bytes();
+    let mut j = start + 1;
+    let close = b.get(j) == Some(&b'/');
     if close {
         j += 1;
     }
     let name_start = j;
-    if j >= b.len() || !b[j].is_ascii_alphabetic() {
-        return None;
-    }
     while j < b.len() && b[j].is_ascii_alphanumeric() {
         j += 1;
     }
-    let name = s[name_start..j].to_string();
-    // The attributes end at the first `>` outside quotes: a `>` in a
-    // value (`title="a>b"`) does not close the tag.
-    let attr_start = j;
-    let mut quote: Option<u8> = None;
-    while j < b.len() {
-        let c = b[j];
-        match quote {
-            Some(q) => {
-                if c == q {
-                    quote = None;
-                }
-            }
-            None => {
-                if c == b'"' || c == b'\'' {
-                    quote = Some(c);
-                } else if c == b'>' {
-                    break;
-                }
-            }
-        }
-        j += 1;
-    }
-    if j >= b.len() {
+    // A name ends at a blank, at `/` or at the end of the tag: `<b,>`
+    // and `<a<` open no tag.
+    let ended = b
+        .get(j)
+        .is_some_and(|c| c.is_ascii_whitespace() || matches!(c, b'/' | b'>'));
+    if !ended {
         return None;
     }
-    let mut attrs = s[attr_start..j].trim();
+    let name = html_name(&line[name_start..j])?;
+    let end = ends.find(b, j)?;
+    let mut attrs = line[j..end].trim();
     let self_closing = attrs.ends_with('/');
     if self_closing {
         attrs = attrs[..attrs.len() - 1].trim_end();
@@ -378,52 +571,60 @@ fn parse_tag(s: &str) -> Option<(Tag, usize)> {
             close,
             self_closing,
             name,
-            attrs: attrs.to_string(),
+            attrs,
         },
-        j + 1,
+        end + 1 - start,
     ))
 }
 
-fn apply_tag(tag: &Tag, cur: &mut Style, stack: &mut Vec<(String, Style)>) {
-    let name = tag.name.to_ascii_lowercase();
+/// The tags that are open, the innermost last, each with the style
+/// before it, and their count by name: a closing tag with no tag of its
+/// name open searches nothing.
+#[derive(Default)]
+struct Open {
+    stack: Vec<(usize, Style)>,
+    count: [usize; STYLED.len()],
+}
+
+fn apply_tag(tag: &Tag, cur: &mut Style, open: &mut Open) {
+    // A tag that styles nothing is never open, so its closing tag
+    // changes nothing.
+    let Some(kind) = STYLED.iter().position(|name| *name == tag.name) else {
+        return;
+    };
     if tag.close {
-        if let Some(pos) = stack.iter().rposition(|(n, _)| *n == name) {
-            *cur = stack[pos].1.clone();
-            stack.truncate(pos);
+        if open.count[kind] == 0 {
+            return;
+        }
+        // The innermost tag of the name, with what is open inside it.
+        while let Some((inner, before)) = open.stack.pop() {
+            open.count[inner] -= 1;
+            if inner == kind {
+                *cur = before;
+                break;
+            }
         }
         return;
     }
-    let saved = cur.clone();
-    let recognized = match name.as_str() {
-        "b" | "strong" => {
-            cur.bold = true;
-            true
-        }
-        "i" | "em" => {
-            cur.italic = true;
-            true
-        }
-        "u" => {
-            cur.underline = true;
-            true
-        }
+    // A tag that closes itself (`<b/>`) styles nothing.
+    if tag.self_closing {
+        return;
+    }
+    let before = cur.clone();
+    match tag.name {
+        "b" | "strong" => cur.bold = true,
+        "i" | "em" => cur.italic = true,
+        "u" => cur.underline = true,
         "span" => {
-            if let Some(color) = style_color(&tag.attrs) {
+            if let Some(color) = style_color(tag.attrs) {
                 cur.color = Some(color);
             }
-            true
         }
         // A link: its text is kept, and a diagram follows no link.
-        "a" => true,
-        _ => false,
-    };
-    // A tag that closes itself (`<b/>`) styles nothing. A tag that is
-    // not read is never open, so its closing tag changes nothing.
-    if recognized && !tag.self_closing {
-        stack.push((name, saved));
-    } else if tag.self_closing {
-        *cur = saved;
+        _ => {}
     }
+    open.stack.push((kind, before));
+    open.count[kind] += 1;
 }
 
 /// The color of a `style="…"` attribute, when it has one the crate
@@ -582,6 +783,83 @@ mod tests {
     fn unknown_tags_are_stripped_not_escaped() {
         assert_eq!(parse_spans("a<div>b</div>c"), vec![plain("abc")]);
         assert_eq!(parse_spans("<script>x</script>y"), vec![plain("xy")]);
+    }
+
+    #[test]
+    fn a_text_between_angle_brackets_that_is_no_tag_stays() {
+        for label in [
+            "Vec<String>",
+            "HashMap<K, V>",
+            "Vec<Option<T>>",
+            "Result<Map, Error>",
+            "a <Object> b",
+        ] {
+            assert_eq!(parse_spans(label), vec![plain(label)], "{label}");
+        }
+        // A name of HTML in capitals is a tag, as in lower case.
+        assert_eq!(parse_spans("a<DIV>b</DIV>c"), vec![plain("abc")]);
+        assert!(parse_spans("<B>x</B>")[0].bold);
+    }
+
+    #[test]
+    fn a_tag_name_ends_at_a_blank_a_slash_or_the_end_of_the_tag() {
+        assert_eq!(parse_spans("<b,>x"), vec![plain("<b,>x")]);
+        assert_eq!(parse_spans("<a<a>x"), vec![plain("<ax")]);
+        assert_eq!(parse_spans("<b/>x"), vec![plain("x")]);
+        assert_eq!(parse_spans("<b\t>x")[0].text, "x");
+    }
+
+    #[test]
+    fn a_long_label_gives_the_pieces_of_a_short_one() {
+        // Each of these took a time with the square of its length.
+        let tags = "<a".repeat(50_000);
+        assert_eq!(parse_spans(&tags), vec![plain(&tags)]);
+        let blanks = "<a ".repeat(40_000);
+        assert_eq!(parse_spans(&blanks), vec![plain(blanks.trim())]);
+        let quoted = format!("{blanks}\">");
+        assert_eq!(parse_spans(&quoted), vec![plain(&quoted)]);
+        let codes = "#".repeat(100_000);
+        assert_eq!(parse_spans(&codes), vec![plain(&codes)]);
+        let open = format!("{}{}x", "<b>".repeat(30_000), "</i>".repeat(30_000));
+        let spans = parse_spans(&open);
+        assert_eq!(spans.len(), 1);
+        assert!(spans[0].bold && spans[0].text == "x");
+    }
+
+    /// The end of a tag by a search from one start: the model of `Ends`.
+    fn end_from(b: &[u8], from: usize) -> Option<usize> {
+        let mut quote: Option<u8> = None;
+        for (index, &c) in b.iter().enumerate().skip(from) {
+            match quote {
+                Some(q) if c == q => quote = None,
+                Some(_) => {}
+                None if c == b'"' || c == b'\'' => quote = Some(c),
+                None if c == b'>' => return Some(index),
+                None => {}
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn the_ends_of_a_line_are_those_of_a_search_from_each_start() {
+        // Each line of eight bytes over the marks of a tag, asked from
+        // left to right at each start, at each second and each third.
+        let marks = *b"\"'>a";
+        for code in 0..4usize.pow(8) {
+            let line: Vec<u8> = (0..8).map(|place| marks[code >> (2 * place) & 3]).collect();
+            for step in 1..=3 {
+                let mut ends = Ends::default();
+                for from in (0..=line.len()).step_by(step) {
+                    assert_eq!(
+                        ends.find(&line, from),
+                        end_from(&line, from),
+                        "{:?} from {from}",
+                        String::from_utf8_lossy(&line)
+                    );
+                }
+            }
+        }
     }
 
     #[test]
