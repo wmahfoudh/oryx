@@ -50,7 +50,7 @@ mod shape;
 
 pub use error::{Error, Limit, SyntaxKind};
 pub use limits::Limits;
-pub use measure::{Extent, Measure};
+pub use measure::{left_to_right, Extent, Measure, Part, Piece, Row};
 pub use parse::{parse, Parsed};
 pub use shape::{Color, Drawing, Figure, Ink, Label, Line, Outline, Seg, Shape, MITER};
 

@@ -14,10 +14,11 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use cosmic_text::{Attrs, Buffer, Family, Metrics, Shaping, Style, Weight};
 use oryx_mermaid::{
-    Color, Drawing, Error, Extent, Figure, Ink, Kind, Limits, Line, Measure, Outline, Seg, Shape,
-    TEXT_SIZE,
+    left_to_right, Color, Drawing, Error, Extent, Figure, Ink, Kind, Limits, Line, Measure,
+    Outline, Part, Piece as LinePiece, Row, Seg, Shape, TEXT_SIZE,
 };
 
+use super::engine::glyph_groups;
 use super::{DocY, LayoutDoc, TextRun, ViewConfig};
 use crate::style::diagram::Palette;
 use crate::style::fonts::{line_width, script_family, shapable, FontStore};
@@ -356,6 +357,104 @@ impl Fonts<'_> {
     }
 }
 
+impl Fonts<'_> {
+    /// A line of several pieces at `size` units, as the shaper orders
+    /// it. The line is shaped whole for the order of its parts, the
+    /// runs the page cuts a line into (`glyph_groups`): a part ends
+    /// where the style changes and where the direction does. Each part
+    /// is then as wide as it is shaped alone, which is how the painter
+    /// draws it, and the parts follow each other from the left. None
+    /// when the shaper gives no line.
+    fn shaped_line(&self, pieces: &[LinePiece<'_>], size: f32) -> Option<Row> {
+        let mut order = self.line_order(pieces, size * self.unit)?;
+        order.sort_by(|a, b| a.2.total_cmp(&b.2));
+        let mut row = Row::default();
+        for (piece, bytes, _) in order {
+            let of = pieces.get(piece)?;
+            let shaped = self.shaped(of.text.get(bytes.clone())?, size, of.bold, of.italic);
+            let width = shaped.width / self.unit;
+            row.parts.push(Part {
+                piece,
+                bytes,
+                x: row.extent.width,
+                width,
+            });
+            row.extent.width += width;
+            row.extent.ascent = row.extent.ascent.max(shaped.ascent / self.unit);
+            row.extent.descent = row.extent.descent.max(shaped.descent / self.unit);
+        }
+        Some(row)
+    }
+
+    /// The parts of a line shaped whole at `px`: for each, its piece,
+    /// its bytes in the piece's text, and its left edge on the line.
+    fn line_order(
+        &self,
+        pieces: &[LinePiece<'_>],
+        px: f32,
+    ) -> Option<Vec<(usize, std::ops::Range<usize>, f32)>> {
+        let mut fonts = self.fonts.borrow_mut();
+        // The shapable text has the bytes of the piece's: a place in
+        // the line is a place in a piece.
+        let texts: Vec<_> = pieces.iter().map(|piece| shapable(piece.text)).collect();
+        let mut starts = Vec::with_capacity(pieces.len());
+        let mut joined = String::new();
+        for text in &texts {
+            starts.push(joined.len());
+            joined.push_str(text);
+        }
+        let faces: Vec<(&str, Weight)> = pieces
+            .iter()
+            .map(|piece| {
+                let family = script_family(piece.text).unwrap_or(&self.cfg.body_family);
+                let asked = if piece.bold {
+                    Weight::BOLD
+                } else {
+                    Weight::NORMAL
+                };
+                (family, fonts.weight_for(family, asked))
+            })
+            .collect();
+        let rich: Vec<(&str, Attrs)> = pieces
+            .iter()
+            .enumerate()
+            .filter(|(_, piece)| !piece.text.is_empty())
+            .map(|(index, piece)| {
+                let (family, weight) = faces[index];
+                let mut attrs = Attrs::new()
+                    .family(Family::Name(family))
+                    .weight(weight)
+                    .metadata(index);
+                if piece.italic {
+                    attrs = attrs.style(Style::Italic);
+                }
+                (&*texts[index], attrs)
+            })
+            .collect();
+        let mut buffer = Buffer::new(&mut fonts.font_system, Metrics::new(px, px));
+        buffer.set_size(&mut fonts.font_system, None, None);
+        let plain = Attrs::new().family(Family::Name(&self.cfg.body_family));
+        buffer.set_rich_text(
+            &mut fonts.font_system,
+            rich,
+            &plain,
+            Shaping::Advanced,
+            None,
+        );
+        let line = buffer.line_layout(&mut fonts.font_system, 0)?.first()?;
+        let mut order = Vec::new();
+        for group in glyph_groups(&line.glyphs, &joined, false, &[]) {
+            let start = *starts.get(group.meta)?;
+            order.push((
+                group.meta,
+                group.bytes.start.checked_sub(start)?..group.bytes.end.checked_sub(start)?,
+                group.x,
+            ));
+        }
+        Some(order)
+    }
+}
+
 impl Measure for Fonts<'_> {
     fn text(&self, text: &str, size: f32, bold: bool, italic: bool) -> Extent {
         let shaped = self.shaped(text, size, bold, italic);
@@ -364,6 +463,21 @@ impl Measure for Fonts<'_> {
             ascent: shaped.ascent / self.unit,
             descent: shaped.descent / self.unit,
         }
+    }
+
+    /// The order of a line is the shaper's. A line of several pieces
+    /// has its parts in the order of the line shaped whole, so that a
+    /// right-to-left line has its first piece at its right end, as on
+    /// the page. A line of one piece is one label, which the painter
+    /// shapes whole.
+    fn line(&self, pieces: &[LinePiece<'_>], size: f32) -> Row {
+        let px = size * self.unit;
+        let shaped = if pieces.len() > 1 && px.is_finite() && px > 0.0 {
+            self.shaped_line(pieces, size)
+        } else {
+            None
+        };
+        shaped.unwrap_or_else(|| left_to_right(self, pieces, size))
     }
 }
 
@@ -647,6 +761,98 @@ mod tests {
             .unwrap();
         assert_eq!(arabic.family, Some(crate::style::fonts::ARABIC_FAMILY));
         assert!(arabic.width > 0.0);
+    }
+
+    #[test]
+    fn a_right_to_left_line_of_two_styles_reads_from_the_right() {
+        let mut fonts = FontStore::new();
+        let cfg = ViewConfig::default();
+        for (bold, rest) in [
+            (
+                "\u{5e9}\u{5dc}\u{5d5}\u{5dd}",
+                "\u{5e2}\u{5d5}\u{5dc}\u{5dd}",
+            ),
+            (
+                "\u{645}\u{631}\u{62d}\u{628}\u{627}",
+                "\u{628}\u{627}\u{644}\u{639}\u{627}\u{644}\u{645}",
+            ),
+        ] {
+            let source = format!("pie title <b>{bold}</b> {rest}\n\"A\" : 1\n");
+            let diagram = layout(&mut fonts, &cfg, &source, 4_000.0).unwrap();
+            let first = diagram.labels().find(|l| l.text.contains(bold)).unwrap();
+            let second = diagram.labels().find(|l| l.text.contains(rest)).unwrap();
+            assert_eq!(first.weight, 700);
+            // The first word of a right-to-left line is at its right
+            // end, and the second ends where the first starts.
+            assert!(
+                first.x >= second.x + second.width - 0.5,
+                "{bold} at {}, {rest} from {} to {}",
+                first.x,
+                second.x,
+                second.x + second.width
+            );
+        }
+    }
+
+    #[test]
+    fn a_line_of_both_directions_has_the_order_of_its_shaper() {
+        let mut fonts = FontStore::new();
+        let cfg = ViewConfig::default();
+        // A bold word, then a right-to-left stretch with a comma and a
+        // number, then a word: the stretch reads from its right.
+        let (shalom, olam) = (
+            "\u{5e9}\u{5dc}\u{5d5}\u{5dd}",
+            "\u{5e2}\u{5d5}\u{5dc}\u{5dd}",
+        );
+        let source = format!("pie title <b>abc</b> {shalom}, 12 {olam} def\n\"A\" : 1\n");
+        let diagram = layout(&mut fonts, &cfg, &source, 4_000.0).unwrap();
+        let title = diagram
+            .labels()
+            .find(|l| l.text.contains("abc"))
+            .unwrap()
+            .baseline;
+        let mut line: Vec<&Text> = diagram.labels().filter(|l| l.baseline == title).collect();
+        line.sort_by(|a, b| a.x.total_cmp(&b.x));
+        let place = |word: &str| line.iter().position(|l| l.text.contains(word)).unwrap();
+        assert!(place("abc") < place(olam), "{line:#?}");
+        assert!(place(olam) < place("12"), "{line:#?}");
+        assert!(place("12") < place(shalom), "{line:#?}");
+        assert!(place(shalom) < place("def"), "{line:#?}");
+        // No part is over another.
+        for pair in line.windows(2) {
+            assert!(
+                pair[1].x >= pair[0].x + pair[0].width - 0.5,
+                "{:?} then {:?}",
+                pair[0].text,
+                pair[1].text
+            );
+        }
+        // Each part is as wide as the painter draws it, alone and in
+        // its own face: the number and the last word in the body's.
+        for label in &line {
+            let drawn = shape(
+                &mut fonts,
+                label.family,
+                label.family.unwrap_or(&cfg.body_family),
+                &label.text,
+                label.size,
+                label.weight == 700,
+                label.italic,
+            );
+            assert!(
+                (drawn.width - label.width).abs() <= 0.01,
+                "{:?}: {} for {}",
+                label.text,
+                label.width,
+                drawn.width
+            );
+        }
+        // An emoji with a skin tone stays in one part.
+        let source = "pie title <b>a</b> \u{1f44d}\u{1f3fd} b\n\"A\" : 1\n";
+        let diagram = layout(&mut fonts, &cfg, source, 4_000.0).unwrap();
+        assert!(diagram
+            .labels()
+            .any(|l| l.text.contains("\u{1f44d}\u{1f3fd}")));
     }
 
     #[test]

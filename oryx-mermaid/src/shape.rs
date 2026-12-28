@@ -10,7 +10,7 @@ use std::f64::consts::{FRAC_PI_2, TAU};
 use crate::error::{Error, Limit};
 use crate::label::{self, Span};
 use crate::limits::Limits;
-use crate::measure::Measure;
+use crate::measure::{left_to_right, Measure, Piece};
 use crate::Kind;
 
 /// A color the author of a diagram wrote: red, green, blue, opacity.
@@ -129,8 +129,8 @@ impl Line {
 
 /// One piece of text in one style, on one line. `x` is its left edge,
 /// `y` its baseline, and `width` what the host's measurer answered for
-/// it: a line with two styles is two labels, the second placed where
-/// the first ends.
+/// it. A line with two styles is two labels or more: its parts, each
+/// where the host's measurer set it (`Measure::line`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Label {
     pub x: f32,
@@ -239,9 +239,20 @@ impl Block {
     }
 }
 
+/// A line of a block: its parts where the host's measurer set them,
+/// and its width.
 #[derive(Debug, Clone, PartialEq)]
 struct BlockLine {
-    pieces: Vec<(Span, f64)>,
+    parts: Vec<BlockPart>,
+    width: f64,
+}
+
+/// A part of a line: its text in the style of its piece, its left edge
+/// from the left end of the line, and its width.
+#[derive(Debug, Clone, PartialEq)]
+struct BlockPart {
+    span: Span,
+    x: f64,
     width: f64,
 }
 
@@ -402,32 +413,49 @@ impl<'a> Canvas<'a> {
     /// read here, once, and each piece is measured once.
     pub(crate) fn block(&self, content: &str, style: &TextStyle) -> Block {
         let (mut ascent, mut descent, mut width) = (0.0f64, 0.0f64, 0.0f64);
+        let size = style.size as f32;
         let lines: Vec<BlockLine> = label::lines(content)
             .into_iter()
             .map(|spans| {
-                let mut line_width = 0.0;
-                let pieces = spans
-                    .into_iter()
-                    .map(|span| {
-                        let extent = self
-                            .measure
-                            .text(
-                                &span.text,
-                                style.size as f32,
-                                style.bold || span.bold,
-                                style.italic || span.italic,
-                            )
-                            .clean();
-                        ascent = ascent.max(f64::from(extent.ascent));
-                        descent = descent.max(f64::from(extent.descent));
-                        line_width += f64::from(extent.width);
-                        (span, f64::from(extent.width))
+                let pieces: Vec<Piece<'_>> = spans
+                    .iter()
+                    .map(|span| Piece {
+                        text: &span.text,
+                        bold: style.bold || span.bold,
+                        italic: style.italic || span.italic,
                     })
                     .collect();
-                width = width.max(line_width);
+                // The order of a line is the host's. An answer that
+                // cannot be placed is taken as none.
+                let row = self
+                    .measure
+                    .line(&pieces, size)
+                    .placed(&pieces)
+                    .unwrap_or_else(|| left_to_right(self.measure, &pieces, size));
+                ascent = ascent.max(f64::from(row.extent.ascent));
+                descent = descent.max(f64::from(row.extent.descent));
+                width = width.max(f64::from(row.extent.width));
+                let parts = row
+                    .parts
+                    .iter()
+                    .map(|part| {
+                        let span = &spans[part.piece];
+                        BlockPart {
+                            span: Span {
+                                text: span.text[part.bytes.clone()].to_string(),
+                                bold: span.bold,
+                                italic: span.italic,
+                                underline: span.underline,
+                                color: span.color,
+                            },
+                            x: f64::from(part.x),
+                            width: f64::from(part.width),
+                        }
+                    })
+                    .collect();
                 BlockLine {
-                    pieces,
-                    width: line_width,
+                    parts,
+                    width: f64::from(row.extent.width),
                 }
             })
             .collect();
@@ -480,58 +508,56 @@ impl<'a> Canvas<'a> {
         let turned = |dx: f64, dy: f64| (x + dx * cos - dy * sin, y + dx * sin + dy * cos);
         for (index, line) in block.lines.iter().enumerate() {
             let baseline = first + index as f64 * block.pitch;
-            let mut left = match across {
+            let start = match across {
                 Across::Start => 0.0,
                 Across::Middle => -line.width / 2.0,
                 Across::End => -line.width,
             };
-            for (span, width) in &line.pieces {
-                let right = left + width;
-                if !span.text.is_empty() {
-                    let (label_x, label_y) = turned(left, baseline);
-                    let corners = [
-                        turned(left, baseline - block.ascent),
-                        turned(right, baseline - block.ascent),
-                        turned(right, baseline + block.descent),
-                        turned(left, baseline + block.descent),
-                    ];
-                    let covers = corners.iter().fold(
+            for part in &line.parts {
+                let span = &part.span;
+                let (left, right) = (start + part.x, start + part.x + part.width);
+                let (label_x, label_y) = turned(left, baseline);
+                let corners = [
+                    turned(left, baseline - block.ascent),
+                    turned(right, baseline - block.ascent),
+                    turned(right, baseline + block.descent),
+                    turned(left, baseline + block.descent),
+                ];
+                let covers = corners.iter().fold(
+                    [
+                        f64::INFINITY,
+                        f64::INFINITY,
+                        f64::NEG_INFINITY,
+                        f64::NEG_INFINITY,
+                    ],
+                    |covers, &(cx, cy)| {
                         [
-                            f64::INFINITY,
-                            f64::INFINITY,
-                            f64::NEG_INFINITY,
-                            f64::NEG_INFINITY,
-                        ],
-                        |covers, &(cx, cy)| {
-                            [
-                                covers[0].min(cx),
-                                covers[1].min(cy),
-                                covers[2].max(cx),
-                                covers[3].max(cy),
-                            ]
+                            covers[0].min(cx),
+                            covers[1].min(cy),
+                            covers[2].max(cx),
+                            covers[3].max(cy),
+                        ]
+                    },
+                );
+                self.push(
+                    Shape::Label(Label {
+                        x: label_x as f32,
+                        y: label_y as f32,
+                        width: part.width as f32,
+                        size: style.size as f32,
+                        bold: style.bold || span.bold,
+                        italic: style.italic || span.italic,
+                        underline: style.underline || span.underline,
+                        turn: degrees as f32,
+                        text: span.text.clone(),
+                        ink: Ink {
+                            author: span.color.or(style.ink.author),
+                            ..style.ink
                         },
-                    );
-                    self.push(
-                        Shape::Label(Label {
-                            x: label_x as f32,
-                            y: label_y as f32,
-                            width: *width as f32,
-                            size: style.size as f32,
-                            bold: style.bold || span.bold,
-                            italic: style.italic || span.italic,
-                            underline: style.underline || span.underline,
-                            turn: degrees as f32,
-                            text: span.text.clone(),
-                            ink: Ink {
-                                author: span.color.or(style.ink.author),
-                                ..style.ink
-                            },
-                            over: style.over,
-                        }),
-                        Some(covers),
-                    )?;
-                }
-                left = right;
+                        over: style.over,
+                    }),
+                    Some(covers),
+                )?;
             }
         }
         Ok(())
@@ -877,7 +903,7 @@ fn sound(shape: &Shape) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::measure::Extent;
+    use crate::measure::{Extent, Part, Row};
     use crate::print::{print, ByCount};
     use std::cell::Cell;
 
@@ -1058,6 +1084,132 @@ mod tests {
         assert!(out.contains(
             "<text x=\"31\" y=\"20\" width=\"10\" size=\"10\" underline fill=\"title\">gh</text>"
         ));
+    }
+
+    /// A measurer that answers a line with what a function gives.
+    struct Answers<F: Fn(&[Piece<'_>]) -> Row>(F);
+
+    impl<F: Fn(&[Piece<'_>]) -> Row> Measure for Answers<F> {
+        fn text(&self, text: &str, size: f32, bold: bool, italic: bool) -> Extent {
+            ByCount.text(text, size, bold, italic)
+        }
+
+        fn line(&self, pieces: &[Piece<'_>], _: f32) -> Row {
+            (self.0)(pieces)
+        }
+    }
+
+    /// The labels of a text of size 10 placed by its start at (0, 20).
+    fn set(text: &str, measure: &dyn Measure) -> Vec<Label> {
+        let mut canvas = framed(measure);
+        let block = canvas.block(text, &style(10.0));
+        canvas
+            .place(&block, (0.0, 20.0), Across::Start, Down::Baseline)
+            .unwrap();
+        let drawing = canvas.finish(Kind::Pie, 0.0).unwrap();
+        labels(&drawing).into_iter().cloned().collect()
+    }
+
+    #[test]
+    fn the_parts_of_a_line_are_where_the_measurer_sets_them() {
+        // A host that reads from right to left: the last piece first,
+        // and each piece in two parts, its end before its start.
+        let reversed = Answers(|pieces: &[Piece<'_>]| {
+            let mut row = Row::default();
+            for (index, piece) in pieces.iter().enumerate().rev() {
+                for bytes in [1..2, 0..1] {
+                    let width = ByCount
+                        .text(&piece.text[bytes.clone()], 10.0, piece.bold, false)
+                        .width;
+                    row.parts.push(Part {
+                        piece: index,
+                        bytes,
+                        x: row.extent.width,
+                        width,
+                    });
+                    row.extent.width += width;
+                }
+            }
+            row.extent.ascent = 8.0;
+            row.extent.descent = 2.0;
+            row
+        });
+        let found: Vec<(String, f32, f32, bool)> = set("ab<b>cd</b>", &reversed)
+            .into_iter()
+            .map(|label| (label.text, label.x, label.width, label.bold))
+            .collect();
+        let wanted = [
+            ("d", 0.0, 5.5, true),
+            ("c", 5.5, 5.5, true),
+            ("b", 11.0, 5.0, false),
+            ("a", 16.0, 5.0, false),
+        ]
+        .map(|(text, x, width, bold)| (text.to_string(), x, width, bold));
+        assert_eq!(found, wanted);
+        // A shaper can set a part a hair left of the start of its line.
+        let hair = Answers(|pieces: &[Piece<'_>]| {
+            let mut row = left_to_right(&ByCount, pieces, 10.0);
+            row.parts.reverse();
+            row.parts[0].x = -1.0e-6;
+            row.parts[1].x = 11.0;
+            row
+        });
+        let found = set("ab<b>cd</b>", &hair);
+        assert_eq!(found[0].text, "cd");
+        assert_eq!(found[1].text, "ab");
+        assert!(close(found[1].x - found[0].x, 11.0));
+    }
+
+    #[test]
+    fn an_answer_that_cannot_be_placed_is_set_from_left_to_right() {
+        let text = "\u{e9}<b>cd</b>";
+        let wanted = set(text, &ByCount);
+        assert_eq!(wanted.len(), 2);
+        let spoils: [fn(&mut Row); 8] = [
+            // A piece the line does not have.
+            |row| row.parts[0].piece = 2,
+            // Bytes past the end of the text.
+            |row| row.parts[1].bytes = 0..3,
+            // A character cut in two.
+            |row| {
+                row.parts[0].bytes = 0..1;
+                row.parts.push(Part {
+                    piece: 0,
+                    bytes: 1..2,
+                    x: 0.0,
+                    width: 1.0,
+                });
+            },
+            // A piece left out.
+            |row| {
+                row.parts.pop();
+            },
+            // A piece twice.
+            |row| {
+                let again = row.parts[0].clone();
+                row.parts.push(again);
+            },
+            // A place and a width that are no sizes.
+            |row| row.parts[0].x = f32::NAN,
+            |row| row.parts[1].width = -1.0,
+            // A part with no byte.
+            |row| {
+                row.parts.push(Part {
+                    piece: 1,
+                    bytes: 1..1,
+                    x: 0.0,
+                    width: 0.0,
+                });
+            },
+        ];
+        for (index, spoil) in spoils.iter().enumerate() {
+            let measure = Answers(|pieces: &[Piece<'_>]| {
+                let mut row = left_to_right(&ByCount, pieces, 10.0);
+                spoil(&mut row);
+                row
+            });
+            assert_eq!(set(text, &measure), wanted, "answer {index}");
+        }
     }
 
     #[test]

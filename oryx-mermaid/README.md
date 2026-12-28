@@ -50,17 +50,39 @@ for shape in &drawing.shapes {
 
 ## The measurer
 
-The crate asks the host one question: how large a text is.
+The crate asks the host two things: how large a text is, and how the pieces of a line are set.
 
 ```rust
 pub trait Measure {
     fn text(&self, text: &str, size: f32, bold: bool, italic: bool) -> Extent;
+
+    fn line(&self, pieces: &[Piece<'_>], size: f32) -> Row {
+        left_to_right(self, pieces, size)
+    }
 }
 
 pub struct Extent {
     pub width: f32,
     pub ascent: f32,
     pub descent: f32,
+}
+
+pub struct Piece<'a> {
+    pub text: &'a str,
+    pub bold: bool,
+    pub italic: bool,
+}
+
+pub struct Row {
+    pub extent: Extent,
+    pub parts: Vec<Part>,
+}
+
+pub struct Part {
+    pub piece: usize,
+    pub bytes: Range<usize>,
+    pub x: f32,
+    pub width: f32,
 }
 ```
 
@@ -69,6 +91,13 @@ pub struct Extent {
 - `ascent` and `descent` are how far the text goes above and below its baseline. The lines of a label and the box of a drawing are counted from them.
 - Each piece of text is asked once.
 - A number that is not finite, or is negative, counts as zero.
+
+A line with several styles is several pieces, and `line` sets them:
+
+- A host whose texts all read from left to right does not write `line`. The pieces follow each other, each as `text` measures it.
+- A host that shapes right-to-left text answers with the order of its shaper. In `<b>שלום</b> עולם` the bold word is at the right end of the line.
+- A `Part` is a piece, or a part of one when the piece holds both directions: the bytes of the piece's text, its left edge from the start of the line, and its width.
+- Each byte of each piece is in one part, and a part starts and ends between two characters. The crate takes any other answer as none, and sets the line from left to right.
 
 ## The shapes
 
@@ -83,7 +112,9 @@ A `Drawing` has its `kind`, its `width`, its `height` and its `shapes`, in paint
 | `Line` | An ink, a width, and a dash of two lengths. A width of zero is no line |
 | `Label` | One piece of text in one style, on one line |
 
-A `Label` has the left end of its baseline (`x`, `y`), its `width` as the measurer answered it, its `size`, and its style: `bold`, `italic`, `underline`. A line with two styles is two labels. `turn` is the angle of the baseline in degrees, clockwise: zero is a text from left to right, and -90 a text that reads upward. `over` is the fill the author wrote under the label, when there is one.
+A `Label` has the left end of its baseline (`x`, `y`), its `width` as the measurer answered it, its `size`, and its style: `bold`, `italic`, `underline`. A line with two styles is two labels or more: one for each part that the measurer answers. `turn` is the angle of the baseline in degrees, clockwise: zero is a text from left to right, and -90 a text that reads upward. `over` is the fill the author wrote under the label, when there is one.
+
+A host joins the sides of a path with a miter, cut flat past `MITER` widths of the line, as in SVG. The size of a drawing counts the point of a sharp corner by that rule.
 
 ### The colors
 
@@ -125,7 +156,7 @@ A source goes through three steps.
 
 The canvas:
 
-- `block` reads a text and measures it: its line breaks, its `#quot;` codes, and its tags (`<b>`, `<i>`, `<u>`, `<span style="color:…">`) or its markdown. It answers the lines, the width and the height, so a layout sizes a box before it places the text.
+- `block` reads a text and measures it: its line breaks, its `#quot;` codes, and its tags (`<b>`, `<i>`, `<u>`, `<span style="color:…">`) or its markdown. It asks the measurer for the parts of each line, and answers the lines, the width and the height, so a layout sizes a box before it places the text.
 - `place` draws a block by an anchor, across and down, at an angle.
 - `figure` draws an outline with its inks.
 - `finish` gives the drawing its size. The canvas keeps the box of what is drawn, and moves the shapes so that the box starts at the margin. A layout does not count its own width.

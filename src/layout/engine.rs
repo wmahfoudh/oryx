@@ -8798,11 +8798,11 @@ pub(crate) fn role_color(theme: &Theme, role: SyntaxRole) -> Rgba {
 /// One run of consecutive glyphs sharing a metadata index on a shaped
 /// line: the segment they answer to, their byte span inside the line,
 /// and their x extent.
-struct GlyphGroup {
-    meta: usize,
-    bytes: std::ops::Range<usize>,
-    x: f32,
-    width: f32,
+pub(super) struct GlyphGroup {
+    pub(super) meta: usize,
+    pub(super) bytes: std::ops::Range<usize>,
+    pub(super) x: f32,
+    pub(super) width: f32,
 }
 
 /// Walks a shaped line grouping consecutive glyphs by metadata, the
@@ -8822,7 +8822,7 @@ struct GlyphGroup {
 /// contiguous. A word that paint would draw away from its x with its
 /// space in its group is given without it, the space as a group of its
 /// own (`word_and_space`).
-fn glyph_groups<'a>(
+pub(super) fn glyph_groups<'a>(
     glyphs: &'a [cosmic_text::LayoutGlyph],
     line_text: &'a str,
     cut_spaces: bool,

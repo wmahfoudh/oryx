@@ -1883,13 +1883,15 @@ fn fuzz_cells() {
 
 /// The lines the mermaid fuzzers draw from: the statements of a pie
 /// and of its preamble, right and wrong, and the first lines of other
-/// types. The first five open a pie.
+/// types. The first six open a pie.
 const MERMAID_LINES: &[&str] = &[
     "pie",
     "pie showData",
     "pie title Time of a key press",
     "pie showData title <b>Bold</b> and plain",
     "  pie title Indented",
+    "pie title <b>\u{5e9}\u{5dc}\u{5d5}\u{5dd}</b> \u{5e2}\u{5d5}\u{5dc}\u{5dd}, 12 <i>abc</i>",
+    "title <u>\u{645}\u{631}\u{62d}\u{628}\u{627}</u> \u{628}\u{627}\u{644}\u{639}\u{627}\u{644}\u{645} $$a \\neq b$$ #10;",
     "PIE",
     "pie:",
     "pie title",
@@ -2046,8 +2048,8 @@ fn mermaid_source(wide: bool) -> impl Strategy<Value = String> {
             lines
         });
     let lines = prop_oneof![read, prop::collection::vec(mermaid_line(wide), 0..14)];
-    (0..6usize, lines, 0..4u8).prop_map(|(head, mut lines, ends)| {
-        if head < 5 {
+    (0..7usize, lines, 0..4u8).prop_map(|(head, mut lines, ends)| {
+        if head < 6 {
             lines.insert(0, MERMAID_LINES[head].to_string());
         }
         let end = match ends {
@@ -2354,6 +2356,8 @@ const MERMAID_LABEL: &[&str] = &[
     "<b>",
     "</i>",
     "<b>a</b>b",
+    "<b>\u{5e9}</b>\u{5e2} ",
+    "#10;",
     "<span style='",
     "#",
     "#quot;",
