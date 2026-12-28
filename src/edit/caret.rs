@@ -849,7 +849,9 @@ fn run_at(line: &Line, offset: usize) -> Option<&MappedRun> {
 /// Advance x of an offset inside a run, shaped as paint shapes: the
 /// boundary of the byte among the glyphs, which for a run reading right
 /// to left puts the first byte at the right edge and the end at the
-/// left. In the trailing whitespace the layout trimmed, the caret
+/// left. The glyphs are where paint draws them in the run's box
+/// (`Shaped::anchor`): the box of a justified group holds a stretched
+/// space. In the trailing whitespace the layout trimmed, the caret
 /// stands past the run's end in its reading direction, by the width of
 /// the spaces: right of a run reading left to right, left of the other.
 fn x_of(
@@ -879,7 +881,8 @@ fn x_of(
     if byte == text.len() {
         return if line.rtl { 0.0 } else { text_run.width };
     }
-    selection::boundary_x(&line.glyphs, text, byte).unwrap_or(text_run.width)
+    selection::boundary_x(&line.glyphs, text, byte)
+        .map_or(text_run.width, |x| line.anchor(text_run.width) + x)
 }
 
 /// The character boundary nearest an absolute x on a line. Beside the
@@ -901,7 +904,7 @@ fn offset_at_x(
     if line.runs.is_empty() {
         return line.start;
     }
-    let rtl = line_reads_rtl(fonts, lay, doc, line);
+    let rtl = line_reads_rtl(lay, line);
     let Some(run) = line.runs.iter().find(|r| x < r.x + r.width) else {
         return if rtl { line.start } else { line.end };
     };
@@ -933,28 +936,26 @@ fn run_end(line: &Line, run: &MappedRun) -> usize {
     }
 }
 
-/// Whether a run's text reads right to left, from its shaping.
+/// Whether a run's text reads right to left: the direction its line
+/// gave it, or its shaping for a run read alone.
 fn run_reads_rtl(fonts: &mut FontStore, lay: &LayoutDoc, doc: &Document, run: &MappedRun) -> bool {
     let text_run = &lay.runs[run.index];
-    let text = lay.run_text(doc, text_run);
-    let family = lay.run_family(text_run);
-    selection::shape_run(fonts, text_run, text, family).rtl
+    text_run.reading.rtl().unwrap_or_else(|| {
+        let text = lay.run_text(doc, text_run);
+        let family = lay.run_family(text_run);
+        selection::shape_run(fonts, text_run, text, family).rtl
+    })
 }
 
-/// Whether a line reads right to left. With one run, the run's own
-/// reading. With several, the place of the run that holds the line's
-/// first byte: the bidi order puts it at the right end of a line
-/// reading right to left and at the left end of the other, whatever
-/// that run's own reading. The runs stand in screen order.
-fn line_reads_rtl(fonts: &mut FontStore, lay: &LayoutDoc, doc: &Document, line: &Line) -> bool {
-    match line.runs.as_slice() {
-        [] => false,
-        [run] => run_reads_rtl(fonts, lay, doc, run),
-        runs => {
-            let first = runs.iter().map(|r| r.start).min().unwrap_or(line.start);
-            first != runs[0].start
-        }
-    }
+/// Whether a line reads right to left: the direction of its paragraph,
+/// which the run that holds the line's first byte recorded, whatever
+/// that run's own reading. A line that ends an Arabic paragraph with a
+/// Latin word alone reads right to left.
+fn line_reads_rtl(lay: &LayoutDoc, line: &Line) -> bool {
+    line.runs
+        .iter()
+        .min_by_key(|run| run.start)
+        .is_some_and(|run| lay.runs[run.index].line_rtl)
 }
 
 impl Caret {
@@ -3643,6 +3644,106 @@ mod tests {
             line_of(&doc, got),
             line_of(&doc, at(&doc, "| n |")),
             "no row is whole in the view, so the table answers"
+        );
+    }
+
+    /// A document laid out at a width, justified or not.
+    fn lay_at(doc: &Document, width: f32, justify: bool) -> (LayoutDoc, FontStore) {
+        let mut fonts = FontStore::new();
+        let mut media = MediaCache::offline(PathBuf::from("."));
+        let cfg = ViewConfig {
+            justify,
+            ..ViewConfig::default()
+        };
+        let l = layout(
+            doc,
+            &Theme::default_dark(),
+            &mut fonts,
+            &mut media,
+            &cfg,
+            width,
+        );
+        (l, fonts)
+    }
+
+    /// A dash between two spaces of a right-to-left line has no letter.
+    /// The caret before it is at its right, as before a letter of the
+    /// line, in a justified line too, whose spaces are stretched.
+    #[test]
+    fn the_caret_before_a_dash_alone_in_a_right_to_left_line_is_at_its_right() {
+        let sentence = "هذا نص عربي — طويل يستخدم لاختبار محاذاة الفقرات في الكتاب عند ضبط السطور ";
+        let doc = md_doc(&format!("{}\n", sentence.repeat(3)));
+        let (l, mut fonts) = lay_at(&doc, 700.0, true);
+        let dash = doc.source.find('—').expect("a dash");
+        let run = l
+            .runs
+            .iter()
+            .find(|r| l.run_text(&doc, r).starts_with('—'))
+            .expect("the run of the dash");
+        // The dash is at the right end of its run, alone or with the
+        // space after it.
+        let right = run.x + run.width;
+        let caret = Caret::at(dash)
+            .geometry(&l, &doc, &mut fonts)
+            .expect("a box")
+            .x;
+        assert!(
+            (caret - right).abs() < 0.5,
+            "the caret at {caret}, the right of the dash at {right}"
+        );
+    }
+
+    /// A word of a justified right-to-left line is at the right of its
+    /// run, the stretched space at its left. The caret before the word
+    /// is at the run's right edge.
+    #[test]
+    fn the_caret_before_a_word_of_a_justified_right_to_left_line_is_at_its_right() {
+        let sentence = "هذا نص عربي طويل يستخدم لاختبار محاذاة الفقرات في الكتاب عند ضبط السطور ";
+        let doc = md_doc(&format!("{}\n", sentence.repeat(3)));
+        let (l, mut fonts) = lay_at(&doc, 700.0, true);
+        let word = doc.source.find("عربي").expect("the word");
+        let run = l
+            .runs
+            .iter()
+            .find(|r| l.run_text(&doc, r).starts_with("عربي"))
+            .expect("the run of the word");
+        let right = run.x + run.width;
+        let caret = Caret::at(word)
+            .geometry(&l, &doc, &mut fonts)
+            .expect("a box")
+            .x;
+        assert!(
+            (caret - right).abs() < 0.5,
+            "the caret at {caret}, the right of the word at {right}"
+        );
+    }
+
+    /// Beside a line of one run, the click lands at the line's ends by
+    /// the direction of the paragraph, as beside a line of several
+    /// runs: a Latin word alone on the last row of an Arabic paragraph.
+    /// The word is the second of two: the shaper keeps the first word
+    /// of another direction on the row of the words before it.
+    #[test]
+    fn a_click_beside_a_line_of_one_run_lands_by_the_paragraph_s_direction() {
+        let source =
+            "هذا نص عربي طويل يستخدم لاختبار محاذاة الفقرات في الكتاب abc wonderfully\nnext\n";
+        let doc = text_doc(source);
+        let word = source.find("wonderfully").expect("the word");
+        let end = source.find('\n').expect("the line's end");
+        // A width that leaves the word alone on the last row.
+        let found = (300..900).step_by(10).find_map(|width| {
+            let (l, fonts) = lay_at(&doc, width as f32, false);
+            let lines = lines_of(&l, &doc);
+            let row = lines.iter().find(|line| line.start == word)?;
+            (row.runs.len() == 1 && row.end == end).then_some((row.y + 1.0, l, fonts))
+        });
+        let (y, l, mut fonts) = found.expect("a width with the word alone on its row");
+        let left = place(&l, &doc, &mut fonts, -10.0, y).unwrap().offset;
+        let right = place(&l, &doc, &mut fonts, 10_000.0, y).unwrap().offset;
+        assert_eq!(
+            (left, right),
+            (end, word),
+            "left the end of the line, right its start"
         );
     }
 }

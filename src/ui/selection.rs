@@ -1618,7 +1618,8 @@ fn prefix_width(
     }
 }
 
-/// Whether a run's shaped line reads right to left, from the cache.
+/// Whether a run reads right to left: the direction its line gave it,
+/// or its shaped line's, from the cache, for a run read alone.
 fn run_rtl(
     cache: &mut ShapeCache,
     fonts: &mut FontStore,
@@ -1627,11 +1628,13 @@ fn run_rtl(
     text: &str,
     family: &str,
 ) -> bool {
-    cache
-        .shaped
-        .entry(index)
-        .or_insert_with(|| shape_run(fonts, run, text, family))
-        .rtl
+    run.reading.rtl().unwrap_or_else(|| {
+        cache
+            .shaped
+            .entry(index)
+            .or_insert_with(|| shape_run(fonts, run, text, family))
+            .rtl
+    })
 }
 
 /// X offset of a byte boundary among shaped glyphs. An LTR glyph's

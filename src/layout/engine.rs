@@ -231,8 +231,12 @@ pub struct TextRun {
     /// marker sentinel for bullets and checkmarks).
     pub block: usize,
     pub span: usize,
-    /// How a reader shapes the run's text.
+    /// How a reader shapes the run's text: by the direction its line
+    /// gave it, or alone.
     pub reading: Reading,
+    /// The run's paragraph reads right to left. False for a text that
+    /// is no part of a paragraph: a marker, a label, a caption.
+    pub line_rtl: bool,
 }
 
 // A layout holds a run for each word of a justified page.
@@ -5448,7 +5452,8 @@ fn shape_segment_chunk(
                 color: st.color,
                 block: base.block_index,
                 span: origins[span_index],
-                reading: Reading::Alone,
+                reading: group.reading,
+                line_rtl: run.rtl,
             });
             if st.strike {
                 out.rects.push(DecoRect::fill(
@@ -8029,6 +8034,7 @@ fn side_text_runs(
             block: 0,
             span: usize::MAX,
             reading: Reading::Alone,
+            line_rtl: false,
         });
     }
     (runs, widest(lines))
@@ -8718,7 +8724,8 @@ fn shape_code_chunk(
                 },
                 block: block_index,
                 span: line_index,
-                reading: Reading::Alone,
+                reading: group.reading,
+                line_rtl: run.rtl,
             });
         }
     }
@@ -8806,20 +8813,25 @@ pub(crate) fn role_color(theme: &Theme, role: SyntaxRole) -> Rgba {
 
 /// One run of consecutive glyphs sharing a metadata index on a shaped
 /// line: the segment they answer to, their byte span inside the line,
-/// and their x extent.
+/// their x extent, and how a reader shapes their text.
 pub(super) struct GlyphGroup {
     pub(super) meta: usize,
     pub(super) bytes: std::ops::Range<usize>,
     pub(super) x: f32,
     pub(super) width: f32,
+    pub(super) reading: Reading,
 }
 
 /// Walks a shaped line grouping consecutive glyphs by metadata, the
 /// one walk both the prose and the code paths consume. A group also
 /// ends where the next glyph's bytes do not touch the previous one's
 /// (`glyphs_touch`), so that its byte span, the smallest and the largest
-/// byte of its glyphs, holds its glyphs and nothing else. A span marked
-/// in `as_written` (inline code that stays one group) keeps such a gap,
+/// byte of its glyphs, holds its glyphs and nothing else. It ends where
+/// the level of the glyphs changes too: a group has the one direction
+/// its line gave it, and a reader shapes its text in that direction,
+/// which a text with no letter cannot say alone. A span marked
+/// in `as_written` (inline code that stays one group) keeps a gap and a
+/// change of level, and is read alone,
 /// so that paint draws its text as written, left to right, whatever the
 /// line's direction; the caller leaves the mark off a span that the
 /// space cut below splits, since a kept gap in one of its words would
@@ -8852,7 +8864,9 @@ pub(super) fn glyph_groups<'a>(
         let mut end = g + 1;
         while end < glyphs.len()
             && glyphs[end].metadata == meta
-            && (keep_gaps || glyphs_touch(&glyphs[end - 1], &glyphs[end]))
+            && (keep_gaps
+                || (glyphs_touch(&glyphs[end - 1], &glyphs[end])
+                    && glyphs[end].level == glyphs[end - 1].level))
             && !(cut_spaces
                 && glyph_is_space(line_text, &glyphs[end - 1])
                 && !glyph_is_space(line_text, &glyphs[end]))
@@ -8861,7 +8875,12 @@ pub(super) fn glyph_groups<'a>(
         }
         let all = &glyphs[g..end];
         g = end;
-        let whole = group_of(meta, all);
+        let reading = if keep_gaps {
+            Reading::Alone
+        } else {
+            Reading::of_line(all[0].level.is_rtl())
+        };
+        let whole = group_of(meta, reading, all);
         if cut_spaces {
             if let Some((first, second)) = word_and_space(all, line_text, &whole) {
                 held = Some(second);
@@ -8872,11 +8891,11 @@ pub(super) fn glyph_groups<'a>(
     })
 }
 
-/// The group of some glyphs of one segment: their byte span and their
-/// x extent. Glyphs arrive in logical order; on an RTL line their x
-/// runs right to left, so the extent comes from min and max, never from
-/// the first and last of the walk.
-fn group_of(meta: usize, glyphs: &[cosmic_text::LayoutGlyph]) -> GlyphGroup {
+/// The group of some glyphs of one segment: their byte span, their x
+/// extent and their reading. Glyphs arrive in logical order; on an RTL
+/// line their x runs right to left, so the extent comes from min and
+/// max, never from the first and last of the walk.
+fn group_of(meta: usize, reading: Reading, glyphs: &[cosmic_text::LayoutGlyph]) -> GlyphGroup {
     let start = glyphs.iter().map(|gl| gl.start).min().expect("a glyph");
     let stop = glyphs.iter().map(|gl| gl.end).max().expect("a glyph");
     let left = glyphs.iter().map(|gl| gl.x).fold(f32::MAX, f32::min);
@@ -8885,6 +8904,7 @@ fn group_of(meta: usize, glyphs: &[cosmic_text::LayoutGlyph]) -> GlyphGroup {
         bytes: start..stop,
         x: left,
         width: right_edge(glyphs) - left,
+        reading,
     }
 }
 
@@ -8893,32 +8913,18 @@ fn right_edge(glyphs: &[cosmic_text::LayoutGlyph]) -> f32 {
     glyphs.iter().map(|gl| gl.x + gl.w).fold(f32::MIN, f32::max)
 }
 
-/// Whether a text shaped alone reads right to left: its first letter
-/// decides, as the shaper decides it for the readers of a run (the
-/// base direction of the bidi rules, left to right with no letter).
-fn reads_right_to_left(text: &str) -> bool {
-    unicode_bidi::get_base_direction(text) == unicode_bidi::Direction::Rtl
-}
-
 /// A justified group of a word and its space as two groups, in the
 /// order of the text, when a reader of the runs would draw the word
 /// away from where the line put it. None for a group to keep whole.
 ///
 /// A reader (paint, the selection, the caret, the export) shapes a
-/// run's text alone and places it in the run's box by the direction the
-/// text reads in: from the box's left edge, or up to its right edge.
+/// run's text by the run's reading and places it in the run's box by
+/// that direction: from the box's left edge, or up to its right edge.
 /// That is the line's own place when the space is written after the
-/// word and the word is at that edge. It is not for a group with no
-/// letter in a right-to-left line, a dash and its space: alone it reads
-/// left to right, and the line put the dash at the right of the box.
-/// Nor is it for a word whose space is written before it, a Latin word
-/// inside a right-to-left line, which a reader draws after a space of
-/// the natural width. Cut in two, each group has its exact box.
-///
-/// The direction a group reads in is asked of the bidi library as the
-/// shaper asks it (`reads_right_to_left`): a digit or a mark of an
-/// Arabic block is not a letter, and alone with its space it reads left
-/// to right.
+/// word and the word is at that edge. It is not for a word whose space
+/// is written before it, a Latin word inside a right-to-left line,
+/// which a reader draws after a space of the natural width. Cut in
+/// two, each group has its exact box.
 fn word_and_space(
     glyphs: &[cosmic_text::LayoutGlyph],
     line_text: &str,
@@ -8932,20 +8938,21 @@ fn word_and_space(
     if ink == 0 || ink == glyphs.len() {
         return None;
     }
-    let word = group_of(whole.meta, &glyphs[..ink]);
+    let word = group_of(whole.meta, whole.reading, &glyphs[..ink]);
     let space_first = glyphs[ink].start < word.bytes.start;
     // Each edge is one glyph's own figure on both sides, so the two
     // compare exactly. An edge rebuilt from an extent's start and its
     // width can differ from it in its last place.
-    let in_place = if reads_right_to_left(&line_text[whole.bytes.clone()]) {
-        right_edge(&glyphs[..ink]) == right_edge(glyphs)
-    } else {
-        word.x == whole.x
+    let in_place = match whole.reading {
+        Reading::RightToLeft => right_edge(&glyphs[..ink]) == right_edge(glyphs),
+        // A span read alone has no space in a justified line
+        // (`as_written`), so it does not come here with one.
+        Reading::LeftToRight | Reading::Alone => word.x == whole.x,
     };
     if in_place && !space_first {
         return None;
     }
-    let space = group_of(whole.meta, &glyphs[ink..]);
+    let space = group_of(whole.meta, whole.reading, &glyphs[ink..]);
     Some(if space_first {
         (space, word)
     } else {
@@ -10694,41 +10701,58 @@ mod tests {
     }
 
     /// The runs of a justified paragraph of one piece that a reader of
-    /// the runs draws away from where the line put them, each with its
-    /// distance. A reader shapes a run's text again, alone, and places
-    /// it in the run's box: from the left edge when the text reads left
-    /// to right, up to the right edge otherwise (`draw_run` in paint,
-    /// `boundary` in the selection, `x_of` for the caret, the pool for
-    /// the export).
-    fn runs_drawn_off(fonts: &mut FontStore, text: &str, width: f32) -> Vec<(String, f32)> {
+    /// the runs draws otherwise than the line: away from where the line
+    /// put them, each with its distance, or in other glyphs. A reader
+    /// shapes a run's text again by the run's reading and places it in
+    /// the run's box: from the left edge when it reads left to right,
+    /// up to the right edge otherwise (`draw_run` in paint, `boundary`
+    /// in the selection, `x_of` for the caret, the pool for the export).
+    fn runs_drawn_off(fonts: &mut FontStore, text: &str, width: f32) -> Vec<String> {
         let size = JUSTIFIED_SIZE;
         let lines = justified_lines(fonts, text, width, size);
         let mut off = Vec::new();
         for (line_text, glyphs) in &lines {
             let glyphs = trim_trailing_spaces(glyphs, line_text);
             for group in glyph_groups(glyphs, line_text, true, &[]) {
-                let own = glyphs
-                    .iter()
-                    .filter(|gl| gl.start >= group.bytes.start && gl.end <= group.bytes.end);
-                let Some(placed) = ink_extent(own, line_text) else {
+                let own = || {
+                    glyphs
+                        .iter()
+                        .filter(|gl| gl.start >= group.bytes.start && gl.end <= group.bytes.end)
+                };
+                let Some(placed) = ink_extent(own(), line_text) else {
                     continue;
                 };
                 let group_text = &line_text[group.bytes.clone()];
-                let alone = crate::ui::selection::shape_text(
+                let read = crate::style::fonts::shape(
                     fonts,
+                    group_text,
+                    BODY_FAMILY,
                     size,
                     Weight::NORMAL.0,
                     false,
-                    group_text,
-                    BODY_FAMILY,
+                    group.reading,
                 );
-                let anchor = alone.anchor(group.width);
-                let drawn = ink_extent(alone.glyphs.iter(), group_text).expect("the same ink");
+                let anchor = read.anchor(group.width);
+                let drawn = ink_extent(read.glyphs.iter(), group_text).expect("the same ink");
                 let distance = (group.x + anchor + drawn.0 - placed.0)
                     .abs()
                     .max((group.x + anchor + drawn.1 - placed.1).abs());
                 if distance > 0.5 {
-                    off.push((group_text.to_string(), distance));
+                    off.push(format!("{group_text:?} is {distance} px off"));
+                }
+                // The glyph of each byte, in the order of the text.
+                let mut of_line: Vec<(usize, u16)> = own()
+                    .map(|gl| (gl.start - group.bytes.start, gl.glyph_id))
+                    .collect();
+                let mut of_reader: Vec<(usize, u16)> = read
+                    .glyphs
+                    .iter()
+                    .map(|gl| (gl.start, gl.glyph_id))
+                    .collect();
+                of_line.sort_unstable();
+                of_reader.sort_unstable();
+                if of_line != of_reader {
+                    off.push(format!("{group_text:?} is drawn in other glyphs"));
                 }
             }
         }
@@ -10737,10 +10761,11 @@ mod tests {
 
     #[test]
     fn a_justified_run_is_drawn_where_the_line_put_it() {
-        // A dash between two spaces of a right-to-left line was drawn
-        // against the next word, the whole gap on its other side: its
-        // run, the dash and its space, has no letter to read a direction
-        // from, so a reader drew it from the box's left edge.
+        // A dash and its space in a right-to-left line have no letter
+        // to read a direction from: a reader takes the direction the
+        // line gave the run. Read alone, the dash is drawn from the
+        // box's left edge, against the next word, and a bracket is not
+        // mirrored.
         let mut fonts = FontStore::new();
         for (name, text) in JUSTIFIED_LINES {
             for width in [560.0, 640.0, 700.0] {

@@ -298,6 +298,7 @@ impl Diagram {
                 block,
                 span: usize::MAX,
                 reading: Reading::Alone,
+                line_rtl: false,
             });
         }
     }

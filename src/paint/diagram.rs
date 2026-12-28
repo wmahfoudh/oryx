@@ -340,6 +340,7 @@ pub fn picture(
             block: 0,
             span: usize::MAX,
             reading: Reading::Alone,
+            line_rtl: false,
         };
         super::band::draw_run(
             &mut pixmap,

@@ -9842,24 +9842,159 @@ fn the_occurrences_of_a_long_line_in_chunks_are_those_of_its_held_start() {
 }
 
 #[test]
-fn a_dash_between_two_spaces_of_a_justified_right_to_left_line_is_a_run_alone() {
-    // With its space in its run, the dash was drawn at the wrong end of
-    // the run's box: against the next word, the whole gap on its other
-    // side. The same with a thin space, which a justified line widens
+fn a_dash_between_two_spaces_of_a_justified_right_to_left_line_is_drawn_in_place() {
+    // The dash and the space after it are one run, read right to left
+    // as its line reads it: the dash at the right end of the run's box,
+    // the stretched space at its left. Read alone, the run has no
+    // letter and the dash is drawn at the left end, against the next
+    // word. The same with a thin space, which a justified line widens
     // too.
+    let mut fonts = fonts();
     for space in [" ", "\u{2009}"] {
         let sentence = format!(
             "هذا نص عربي{space}—{space}طويل يستخدم لاختبار محاذاة الفقرات في الكتاب عند ضبط السطور "
         );
         let src = format!("{}\n", sentence.repeat(3));
         let (doc, l) = lay_justified(&src, 700.0);
-        let dashes: Vec<&str> = l
+        let dashes: Vec<&TextRun> = l
             .runs
             .iter()
-            .map(|r| l.run_text(&doc, r))
-            .filter(|t| t.contains('—'))
+            .filter(|r| l.run_text(&doc, r).contains('—'))
             .collect();
-        assert_eq!(dashes, ["—", "—", "—"], "with the space {space:?}");
+        assert_eq!(dashes.len(), 3, "with the space {space:?}");
+        for run in dashes {
+            let text = l.run_text(&doc, run);
+            assert_eq!(text, format!("—{space}"), "the dash with its space");
+            let read = read_run(&l, &doc, &mut fonts, run);
+            let dash = read
+                .glyphs
+                .iter()
+                .find(|g| g.start == 0)
+                .expect("the glyph of the dash");
+            let right = read.anchor(run.width) + dash.x + dash.w;
+            assert!(
+                (right - run.width).abs() < 0.01,
+                "with the space {space:?}: the dash ends at {right} in a box of {}",
+                run.width
+            );
+        }
+    }
+}
+
+#[test]
+fn a_run_has_the_direction_its_line_gave_it() {
+    // A digit alone among Arabic words is a run read left to right, in
+    // a paragraph read right to left. A code span is drawn as written
+    // and read alone.
+    use oryx::style::fonts::Reading;
+    let (doc, l) = lay2("هذا 5 نص `a(b)` هنا\n\nplain words\n", 700.0);
+    let reading = |part: &str| {
+        let run = find_containing(&l, &doc, part);
+        (run.reading, run.line_rtl)
+    };
+    assert_eq!(reading("هذا"), (Reading::RightToLeft, true));
+    assert_eq!(reading("5"), (Reading::LeftToRight, true));
+    assert_eq!(reading("نص"), (Reading::RightToLeft, true));
+    assert_eq!(reading("a(b)"), (Reading::Alone, true));
+    assert_eq!(reading("plain"), (Reading::LeftToRight, false));
+}
+
+/// A run as a reader shapes it: its text in its face, by its reading.
+fn read_run(
+    l: &LayoutDoc,
+    doc: &Document,
+    fonts: &mut FontStore,
+    run: &TextRun,
+) -> oryx::style::fonts::Shaped {
+    oryx::style::fonts::shape(
+        fonts,
+        l.run_text(doc, run),
+        l.run_family(run),
+        run.size,
+        run.weight,
+        run.italic,
+        run.reading,
+    )
+}
+
+/// A justified paragraph of three sentences, each with `mark` between
+/// two spaces among its Arabic words, and the runs that hold the mark.
+fn runs_of_a_mark(mark: &str) -> (Document, LayoutDoc, Vec<usize>) {
+    let sentence =
+        format!("هذا نص عربي {mark} طويل يستخدم لاختبار محاذاة الفقرات في الكتاب عند ضبط السطور ");
+    let (doc, l) = lay_justified(&format!("{}\n", sentence.repeat(3)), 700.0);
+    let held: Vec<usize> = (0..l.runs.len())
+        .filter(|&i| l.run_text(&doc, &l.runs[i]).contains(mark))
+        .collect();
+    assert_eq!(held.len(), 3, "a run for each {mark:?}");
+    (doc, l, held)
+}
+
+#[test]
+fn a_bracket_alone_in_a_right_to_left_line_is_the_glyph_of_its_line() {
+    // A bracket or a guillemet between two spaces has no letter. Its
+    // line reads it right to left and mirrors it, and a reader of its
+    // run draws the same glyph.
+    let mut fonts = fonts();
+    for mark in ["(", ")", "«", "»"] {
+        let (doc, l, held) = runs_of_a_mark(mark);
+        for index in held {
+            let run = &l.runs[index];
+            let text = l.run_text(&doc, run);
+            let glyph_of = |shaped: &oryx::style::fonts::Shaped, text: &str| {
+                let at = text.find(mark).expect("the mark");
+                shaped
+                    .glyphs
+                    .iter()
+                    .find(|g| g.start == at)
+                    .expect("the glyph of the mark")
+                    .glyph_id
+            };
+            let read = read_run(&l, &doc, &mut fonts, run);
+            // The line as its paragraph shapes it: the mark among the
+            // words, in the run's face.
+            let line = format!("نص {mark} طويل");
+            let in_line = oryx::style::fonts::shape(
+                &mut fonts,
+                &line,
+                l.run_family(run),
+                run.size,
+                run.weight,
+                run.italic,
+                oryx::style::fonts::Reading::Alone,
+            );
+            assert_eq!(
+                glyph_of(&read, text),
+                glyph_of(&in_line, &line),
+                "the glyph of {mark:?} in the run {text:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn two_marks_alone_in_a_right_to_left_line_are_in_the_order_of_the_line() {
+    // The first mark is at the right, as its line puts it.
+    let mut fonts = fonts();
+    let (doc, l, held) = runs_of_a_mark("?!");
+    for index in held {
+        let run = &l.runs[index];
+        let text = l.run_text(&doc, run);
+        let read = read_run(&l, &doc, &mut fonts, run);
+        let x_of = |mark: char| {
+            let at = text.find(mark).expect("the mark");
+            read.glyphs
+                .iter()
+                .find(|g| g.start == at)
+                .expect("the glyph of the mark")
+                .x
+        };
+        assert!(
+            x_of('?') > x_of('!'),
+            "the run {text:?}: ? at {}, ! at {}",
+            x_of('?'),
+            x_of('!')
+        );
     }
 }
 

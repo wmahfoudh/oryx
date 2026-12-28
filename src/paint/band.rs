@@ -1184,6 +1184,7 @@ mod tests {
                         block: 0,
                         span: usize::MAX,
                         reading,
+                        line_rtl: false,
                     };
                     let ground = tiny_skia::Color::from_rgba8(20, 30, 40, 255);
                     let mut new = Pixmap::new(420, 80).expect("a pixmap");

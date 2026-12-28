@@ -185,6 +185,28 @@ pub enum Reading {
     Alone,
 }
 
+impl Reading {
+    /// The reading of a part of a line, by the direction its line gave
+    /// it.
+    pub fn of_line(rtl: bool) -> Reading {
+        if rtl {
+            Reading::RightToLeft
+        } else {
+            Reading::LeftToRight
+        }
+    }
+
+    /// Whether the text reads right to left, for a part of a line.
+    /// None for a text read alone: its letters decide, once shaped.
+    pub fn rtl(self) -> Option<bool> {
+        match self {
+            Reading::LeftToRight => Some(false),
+            Reading::RightToLeft => Some(true),
+            Reading::Alone => None,
+        }
+    }
+}
+
 /// A text shaped as one line.
 #[derive(Debug, Clone)]
 pub struct Shaped {
