@@ -1,33 +1,7 @@
-//! An `%%{init: {…}}%%` line, and its object read into pairs of a
+//! The object of an `%%{init: {…}}%%` directive, read into pairs of a
 //! dotted key and a value.
 
-/// Collects the `%%{init: … }%%` that opens at line `i`, which can go
-/// on over several lines. Answers what is inside it and the index of
-/// the line after its closing `}%%`.
-pub(super) fn collect_init(lines: &[&str], i: usize) -> Option<(String, usize)> {
-    let mut joined = String::new();
-    let mut j = i;
-    while j < lines.len() {
-        if !joined.is_empty() {
-            joined.push('\n');
-        }
-        joined.push_str(lines[j]);
-        j += 1;
-        // The closing mark is on one line: the line just added is the
-        // one to look at, not the whole text again.
-        if lines[j - 1].contains("}%%") {
-            return Some((init_inner(joined.trim())?.to_string(), j));
-        }
-    }
-    None
-}
-
-fn init_inner(line: &str) -> Option<&str> {
-    let inner = line.strip_prefix("%%{")?;
-    let inner = inner.strip_suffix("%%").unwrap_or(inner);
-    let inner = inner.strip_suffix("}").unwrap_or(inner);
-    Some(inner)
-}
+use super::KEY_MOST;
 
 /// The deepest nesting of objects that is read: a deeper one is left
 /// out with what it holds.
@@ -37,6 +11,10 @@ const DEEPEST: usize = 16;
 /// and a value. The text is nearly JSON: single or double quotes, bare
 /// keys and values, and nested objects, whose keys are joined with a
 /// dot. The read starts at the first `{`, after the word `init:`.
+///
+/// A key is kept while its dotted form is at most `KEY_MOST` bytes:
+/// what is under a longer one is read and left out, so that a long key
+/// is not copied for each value under it.
 pub(super) fn parse_init_object(inner: &str) -> Vec<(String, String)> {
     let chars: Vec<char> = inner.chars().collect();
     let mut out = Vec::new();
@@ -44,16 +22,17 @@ pub(super) fn parse_init_object(inner: &str) -> Vec<(String, String)> {
     while pos < chars.len() && chars[pos] != '{' {
         pos += 1;
     }
-    parse_object(&chars, &mut pos, "", 0, &mut out);
+    parse_object(&chars, &mut pos, Some(""), 0, &mut out);
     out
 }
 
 /// Reads the object that opens at `chars[*pos]`, a `{`, and adds its
-/// values under `prefix`.
+/// values under `prefix`. With no prefix the object is under a key
+/// that is too long: it is read to its end and nothing is added.
 fn parse_object(
     chars: &[char],
     pos: &mut usize,
-    prefix: &str,
+    prefix: Option<&str>,
     depth: usize,
     out: &mut Vec<(String, String)>,
 ) {
@@ -80,10 +59,14 @@ fn parse_object(
             if depth >= DEEPEST {
                 return;
             }
-            let nested = format!("{prefix}{key}.");
-            parse_object(chars, pos, &nested, depth + 1, out);
+            let nested = prefix
+                .filter(|prefix| prefix.len() + key.len() < KEY_MOST)
+                .map(|prefix| format!("{prefix}{key}."));
+            parse_object(chars, pos, nested.as_deref(), depth + 1, out);
         } else if let Some(value) = parse_token(chars, pos, false) {
-            out.push((format!("{prefix}{key}"), value));
+            if let Some(prefix) = prefix.filter(|prefix| prefix.len() + key.len() <= KEY_MOST) {
+                out.push((format!("{prefix}{key}"), value));
+            }
         }
     }
 }

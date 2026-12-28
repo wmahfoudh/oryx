@@ -45,7 +45,7 @@ pub fn parse(source: &str, limits: &Limits) -> Result<Parsed, Error> {
     // `trim` leaves: it would be read as part of the first word.
     let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     let source = line_feeds(source);
-    let (meta, cleaned) = preamble::strip(&source);
+    let (meta, cleaned) = preamble::strip(&source)?;
     let mut diagram = dispatch(&cleaned, limits)?;
     match &mut diagram {
         Diagram::Pie(pie) => pie.configure(&meta),

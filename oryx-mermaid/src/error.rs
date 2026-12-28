@@ -14,7 +14,8 @@ pub enum Error {
     /// name is the type's, in plain words.
     NotDrawn(&'static str),
     /// A line of the source could not be read. `line` counts from 1 in
-    /// the source as it was given, its front matter included.
+    /// the source as it was given, its front matter included. The
+    /// message is one short line: it holds 120 characters at most.
     Syntax {
         kind: SyntaxKind,
         message: String,
@@ -55,6 +56,10 @@ pub enum Limit {
     Size,
 }
 
+/// The most characters of a message. A message can quote the source,
+/// and a host shows it on one line under the diagram's source.
+const MESSAGE_MOST: usize = 120;
+
 impl Error {
     pub(crate) fn header(line: usize, message: impl Into<String>) -> Error {
         Error::syntax(SyntaxKind::MissingHeader, line, message)
@@ -72,10 +77,21 @@ impl Error {
         Error::syntax(SyntaxKind::Malformed, line, message)
     }
 
+    pub(crate) fn unclosed(line: usize, message: impl Into<String>) -> Error {
+        Error::syntax(SyntaxKind::Unclosed, line, message)
+    }
+
     fn syntax(kind: SyntaxKind, line: usize, message: impl Into<String>) -> Error {
+        let mut message = message.into();
+        if let Some((cut, _)) = message.char_indices().nth(MESSAGE_MOST - 1) {
+            if cut + 1 < message.len() {
+                message.truncate(cut);
+                message.push('\u{2026}');
+            }
+        }
         Error::Syntax {
             kind,
-            message: message.into(),
+            message,
             line,
         }
     }
@@ -97,3 +113,25 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_message_is_one_short_line() {
+        let message = |text: String| match Error::malformed(1, text) {
+            Error::Syntax { message, .. } => message,
+            other => panic!("{other:?}"),
+        };
+        // A message that quotes 7,000 characters of the source is cut,
+        // on a character, and says so with an ellipsis.
+        let long = message(format!("expected a label: '{}'", "\u{6f22}".repeat(7_000)));
+        assert_eq!(long.chars().count(), MESSAGE_MOST);
+        assert!(long.starts_with("expected a label: '\u{6f22}") && long.ends_with('\u{2026}'));
+        // One of 120 characters, and a shorter one, are whole.
+        let whole = "a".repeat(MESSAGE_MOST);
+        assert_eq!(message(whole.clone()), whole);
+        assert_eq!(message("empty label".to_string()), "empty label");
+    }
+}
