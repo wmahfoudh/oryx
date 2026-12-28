@@ -74,18 +74,31 @@ pub(crate) fn lines(content: &str) -> Vec<Vec<Span>> {
 
 /// Splits a label at the breaks Mermaid reads: `<br>`, `<br/>` and
 /// `<br />` in any case, a line feed, and the two characters `\n` as a
-/// source writes them. Each line is trimmed.
+/// source writes them. Each line is trimmed. A written `\n` inside a
+/// formula, from a `$$` to the next one, belongs to the formula, as in
+/// Mermaid: `$$a \neq b$$` is one line.
 pub(crate) fn split_label_lines(s: &str) -> Vec<&str> {
     let b = s.as_bytes();
     let mut lines: Vec<&str> = Vec::new();
     let mut start = 0;
     let mut i = 0;
+    // Where the formula that holds `i` ends.
+    let mut formula_end = 0;
+    // A `$$` with no second one is no formula, and no `$$` after it has
+    // a second one either: the search is made once.
+    let mut formulas = true;
     while i < b.len() {
+        if formulas && i >= formula_end && b[i] == b'$' && b.get(i + 1) == Some(&b'$') {
+            match s[i + 2..].find("$$") {
+                Some(len) => formula_end = i + 2 + len + 2,
+                None => formulas = false,
+            }
+        }
         if b[i] == b'\n' {
             lines.push(s[start..i].trim());
             i += 1;
             start = i;
-        } else if b[i] == b'\\' && i + 1 < b.len() && b[i + 1] == b'n' {
+        } else if i >= formula_end && b[i] == b'\\' && i + 1 < b.len() && b[i + 1] == b'n' {
             lines.push(s[start..i].trim());
             i += 2;
             start = i;
@@ -163,15 +176,26 @@ fn decode_entities(s: &str) -> String {
     while let Some(ch) = rest.chars().next() {
         if ch == '#' {
             if let Some((decoded, len)) = decode_entity(rest) {
-                out.push(decoded);
+                out.push(on_one_line(decoded));
                 rest = &rest[len..];
                 continue;
             }
         }
-        out.push(ch);
+        out.push(on_one_line(ch));
         rest = &rest[ch.len_utf8()..];
     }
     out
+}
+
+/// A character as a text of one line has it: a line break is a space.
+/// A code can write one (`#10;`) and the source can hold a separator of
+/// Unicode, and a host's measurer is told that a text has no line
+/// break (`Measure::text`).
+fn on_one_line(ch: char) -> char {
+    match ch {
+        '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}' => ' ',
+        _ => ch,
+    }
 }
 
 /// The longest name or number of a `#…;` code, in bytes.
@@ -726,6 +750,38 @@ mod tests {
         // A lone `$$` stays, and so does a price.
         assert_eq!(decode_label("cost is $$"), "cost is $$");
         assert_eq!(decode_label("$5 and $10"), "$5 and $10");
+    }
+
+    #[test]
+    fn a_line_break_from_a_code_or_the_source_is_a_space() {
+        assert_eq!(decode_label("a#10;b"), "a b");
+        assert_eq!(decode_label("a#13;b"), "a b");
+        assert_eq!(decode_label("a#x2028;b#x2029;c"), "a b c");
+        assert_eq!(decode_label("a#11;b#12;c#x85;d"), "a b c d");
+        assert_eq!(decode_label("a\u{2028}b\u{85}c"), "a b c");
+        // A tab is no line break.
+        assert_eq!(decode_label("a#9;b"), "a\tb");
+        assert_eq!(parse_spans("pets#10;here"), vec![plain("pets here")]);
+    }
+
+    #[test]
+    fn a_written_break_inside_a_formula_stays() {
+        assert_eq!(split_label_lines("$$a \\neq b$$"), vec!["$$a \\neq b$$"]);
+        assert_eq!(parse_spans("$$a \\neq b$$"), vec![plain("a \\neq b")]);
+        // Outside a formula it cuts the line, before one and after one.
+        assert_eq!(
+            split_label_lines("x\\n$$\\nu$$\\ny $$\\nabla$$"),
+            vec!["x", "$$\\nu$$", "y $$\\nabla$$"]
+        );
+        // A `$$` with no second one is no formula.
+        assert_eq!(split_label_lines("cost $$ a\\nb"), vec!["cost $$ a", "b"]);
+        assert_eq!(
+            split_label_lines("$$a$$ b $$ c\\nd"),
+            vec!["$$a$$ b $$ c", "d"]
+        );
+        // A line feed and a `<br>` cut a formula, as they did.
+        assert_eq!(split_label_lines("$$a\nb$$"), vec!["$$a", "b$$"]);
+        assert_eq!(split_label_lines("$$a<br>b$$"), vec!["$$a", "b$$"]);
     }
 
     #[test]
