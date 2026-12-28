@@ -8864,7 +8864,11 @@ struct Cut {
 /// With `cut_spaces`, a run also ends after each space run, since a
 /// justified line must hold no stretched space inside a run's text: a
 /// reader shapes a run at its natural widths, the word at the start of
-/// the run's box and the stretched space after it.
+/// the run's box and the stretched space after it. A run ends after
+/// each tab for the same reason: a reader counts the tab stops from
+/// the start of the text it shapes, where the line counted them from
+/// the start of its paragraph, so a tab has its width in the run's box
+/// alone and no text follows it in its run.
 ///
 /// A span marked in `as_written` (inline code) stays one run across
 /// its changes of level and is read alone, so that a reader draws its
@@ -8929,6 +8933,7 @@ pub(super) fn line_runs<'w>(
             let (last, next) = (glyph(order, to - 1), glyph(order, to));
             if next.metadata != meta
                 || next.start > bytes.end
+                || line_text.as_bytes()[last.start] == b'\t'
                 || (!whole && next.level != last.level)
                 || (cut_spaces
                     && glyph_is_space(line_text, last)

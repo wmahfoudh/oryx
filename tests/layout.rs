@@ -10041,6 +10041,39 @@ fn inline_code_beside_a_latin_word_on_a_right_to_left_line_is_one_run() {
 }
 
 #[test]
+fn a_text_after_a_tab_is_drawn_where_its_line_put_it() {
+    // A reader shapes a run alone and counts the tab stops from the
+    // run's start, where the line counted them from its own. A run ends
+    // after each tab, so no text follows a tab in its run, and any
+    // other run is as wide alone as in its line.
+    let mut fonts = fonts();
+    let code = "```c\nstruct s {\n\tint\t\tbar;\n\tchar\t*name;\n};\n#define FOO\t1\nint x;\t/* note */\nx = 1; /* a\tb */\ns = \"a\tb\";\nint\tfoo(void);\n```\n";
+    let page = "one **two** three\tfour five\n\nsix seven\teight **nine**\n";
+    for src in [code, page] {
+        let mut doc = markdown::parse(src);
+        highlight_all(&mut doc);
+        let l = lay_doc(&doc, 800.0, &mut fonts);
+        let mut tabs = 0;
+        for run in &l.runs {
+            let text = l.run_text(&doc, run);
+            if let Some(at) = text.find('\t') {
+                tabs += 1;
+                assert_eq!(at + 1, text.len(), "a tab ends its run: {text:?}");
+                continue;
+            }
+            let read = read_run(&l, &doc, &mut fonts, run);
+            assert!(
+                (read.width - run.width).abs() < 0.01,
+                "{text:?} is {} wide alone and {} in its line",
+                read.width,
+                run.width
+            );
+        }
+        assert!(tabs > 0, "the text has tabs");
+    }
+}
+
+#[test]
 fn a_justified_line_of_one_direction_keeps_each_space_in_its_word_s_run() {
     // Where a word and its space are drawn in place as one run, they
     // stay one run: no run of spaces alone, none that opens with a space.
