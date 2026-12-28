@@ -2016,6 +2016,7 @@ fn mermaid_line(wide: bool) -> impl Strategy<Value = String> {
 fn sound_lines() -> Vec<&'static str> {
     let measure = CountMeasure {
         wild: None,
+        tall: false,
         calls: std::cell::Cell::new(0),
     };
     MERMAID_LINES
@@ -2060,9 +2061,12 @@ fn mermaid_source(wide: bool) -> impl Strategy<Value = String> {
 
 /// A measurer by the count of characters, which counts its calls. With
 /// a seed it answers what no font does for some texts: a width that is
-/// not a number, is not finite, is negative or is very large.
+/// not a number, is not finite, is negative or is very large. A tall
+/// one answers a text three times its size high, as the face of a
+/// script with tall marks does.
 struct CountMeasure {
     wild: Option<u64>,
+    tall: bool,
     calls: std::cell::Cell<usize>,
 }
 
@@ -2070,10 +2074,11 @@ impl oryx_mermaid::Measure for CountMeasure {
     fn text(&self, text: &str, size: f32, bold: bool, _italic: bool) -> oryx_mermaid::Extent {
         self.calls.set(self.calls.get() + 1);
         let width = text.chars().count() as f32 * size * if bold { 0.55 } else { 0.5 };
+        let (ascent, descent) = if self.tall { (2.0, 1.0) } else { (0.8, 0.2) };
         let plain = oryx_mermaid::Extent {
             width,
-            ascent: size * 0.8,
-            descent: size * 0.2,
+            ascent: size * ascent,
+            descent: size * descent,
         };
         let Some(seed) = self.wild else {
             return plain;
@@ -2112,10 +2117,12 @@ fn check_mermaid(
     source: &str,
     limits: &oryx_mermaid::Limits,
     wild: Option<u64>,
+    tall: bool,
 ) -> Result<(), TestCaseError> {
-    use oryx_mermaid::{Error, Limit, Outline, Seg, Shape};
+    use oryx_mermaid::{Error, Limit, Measure, Outline, Seg, Shape};
     let measure = CountMeasure {
         wild,
+        tall,
         calls: std::cell::Cell::new(0),
     };
     let first = oryx_mermaid::draw(source, &measure, limits);
@@ -2162,7 +2169,8 @@ fn check_mermaid(
     let real = |v: f32| v.is_finite() && v.abs() <= 1_000_000.0;
     // With a measurer that answers as a font does, each shape is inside
     // the drawing: a figure by the points of its outline, a label by
-    // its width and by its size above and under its baseline.
+    // the corners of its box, which its width, its ascent, its descent
+    // and its turn give.
     let inside = |x: f32, y: f32| {
         wild.is_some()
             || ((-0.01..=drawing.width + 0.01).contains(&x)
@@ -2178,20 +2186,31 @@ fn check_mermaid(
                     label.text
                 );
                 prop_assert!(
-                    [label.x, label.y, label.width, label.size]
+                    [label.x, label.y, label.width, label.size, label.turn]
                         .into_iter()
                         .all(real)
                         && label.size > 0.0
                         && label.width >= 0.0,
                     "{label:?} of {source:?}"
                 );
-                prop_assert!(
-                    inside(label.x, label.y - label.size)
-                        && inside(label.x + label.width, label.y + label.size / 2.0),
-                    "{label:?} is outside {} by {} for {source:?}",
-                    drawing.width,
-                    drawing.height
-                );
+                let extent = measure.text(&label.text, label.size, label.bold, label.italic);
+                let (sin, cos) = label.turn.to_radians().sin_cos();
+                for (across, down) in [
+                    (0.0, -extent.ascent),
+                    (label.width, -extent.ascent),
+                    (label.width, extent.descent),
+                    (0.0, extent.descent),
+                ] {
+                    prop_assert!(
+                        inside(
+                            label.x + across * cos - down * sin,
+                            label.y + across * sin + down * cos
+                        ),
+                        "{label:?} is outside {} by {} for {source:?}",
+                        drawing.width,
+                        drawing.height
+                    );
+                }
             }
             Shape::Figure(figure) => {
                 let inks = figure
@@ -2265,7 +2284,8 @@ fn check_mermaid(
 
 /// The fuzzer of `oryx-mermaid` (Task 593): sources made of the lines
 /// of a pie, whole, cut and mixed with any character, under limits and
-/// measurers drawn at random. No source stops the crate. A drawing has
+/// measurers drawn at random, one of tall text among them. No source
+/// stops the crate. A drawing has
 /// sides and numbers a host can place, inks that name a part, no more
 /// shapes than its limit and, with a measurer that answers as a font
 /// does, each shape inside it. A fault names a line of the source, a
@@ -2286,6 +2306,7 @@ fn fuzz_mermaid() {
             source in mermaid_source(true),
             bound in 0..8u8,
             wild in prop::option::weighted(0.3, any::<u64>()),
+            tall in any::<bool>(),
         )| {
             let limits = match bound {
                 0 => oryx_mermaid::Limits { source: 64, ..Default::default() },
@@ -2294,14 +2315,13 @@ fn fuzz_mermaid() {
                 3 => oryx_mermaid::Limits { source: 0, nodes: 0, shapes: 0 },
                 _ => oryx_mermaid::Limits::default(),
             };
-            check_mermaid(&source, &limits, wild)?;
+            check_mermaid(&source, &limits, wild, tall)?;
         });
     }
 }
 
 /// The pieces that a long mermaid source repeats: the marks of a
-/// preamble. None makes a long label or a long title, which the reader
-/// of a label takes one by one.
+/// preamble.
 const MERMAID_LONG: &[&str] = &[
     "%%{",
     "%%{init: {",
@@ -2324,6 +2344,28 @@ const MERMAID_LONG: &[&str] = &[
     "\n",
 ];
 
+/// The pieces that a long label or a long title repeats: the marks of
+/// a tag, of a code, of a line break and of a markdown text. None is a
+/// double quote, which ends a label.
+const MERMAID_LABEL: &[&str] = &[
+    "<a",
+    "<a ",
+    "<a '",
+    "<b>",
+    "</i>",
+    "<b>a</b>b",
+    "<span style='",
+    "#",
+    "#quot;",
+    "<br>",
+    "a\\n",
+    "$$",
+    "`",
+    "**a",
+    ">",
+    "a",
+];
+
 /// A frame of a long mermaid source: what it opens with, the pieces of
 /// its first run, what is between its two runs, the pieces of its
 /// second run, and what it ends with.
@@ -2337,7 +2379,7 @@ type MermaidFrame = (
 
 /// The frames of a long mermaid source: none, a pie, a directive and a
 /// front matter whose key is the first run over the values of the
-/// second, a config, and a description.
+/// second, a config, a description, a title and a label.
 const MERMAID_FRAMES: &[MermaidFrame] = &[
     ("", MERMAID_LONG, "", MERMAID_LONG, ""),
     ("pie\n", MERMAID_LONG, "\n", MERMAID_LONG, "\n\"a\" : 1\n"),
@@ -2369,6 +2411,20 @@ const MERMAID_FRAMES: &[MermaidFrame] = &[
         MERMAID_LONG,
         "}\n\"a\" : 1\n",
     ),
+    (
+        "pie title ",
+        MERMAID_LABEL,
+        "",
+        MERMAID_LABEL,
+        "\n\"a\" : 1\n",
+    ),
+    (
+        "pie showData\n\"",
+        MERMAID_LABEL,
+        "",
+        MERMAID_LABEL,
+        "\" : 1\n",
+    ),
 ];
 
 /// The longest time the crate may take for one source of
@@ -2399,7 +2455,7 @@ fn mermaid_long() -> impl Strategy<Value = String> {
 /// or two pieces repeated, and an answer in a time that does not grow
 /// with the square of the source. A directive whose long key was
 /// copied for each value under it took 1 GB and half a second for
-/// 131 KB.
+/// 131 KB, and a label of `<a` took 22 seconds.
 #[test]
 #[ignore]
 fn fuzz_mermaid_long() {
@@ -2410,9 +2466,10 @@ fn fuzz_mermaid_long() {
     proptest!(config, |(
         source in mermaid_long(),
         wild in prop::option::weighted(0.3, any::<u64>()),
+        tall in any::<bool>(),
     )| {
         let start = std::time::Instant::now();
-        check_mermaid(&source, &oryx_mermaid::Limits::default(), wild)?;
+        check_mermaid(&source, &oryx_mermaid::Limits::default(), wild, tall)?;
         let took = start.elapsed();
         prop_assert!(
             took < MERMAID_LONG_MOST,
@@ -2436,7 +2493,7 @@ fn fuzz_diagram() {
     use oryx::export::ExportSettings;
     use oryx::layout::diagram::{layout, Refused};
     use oryx::layout::ViewConfig;
-    use oryx::paint::diagram::figures;
+    use oryx::paint::diagram::paint;
     use oryx::style::diagram::Table;
     use oryx::style::fonts::FontStore;
     use oryx::style::theme::Theme;
@@ -2473,9 +2530,9 @@ fn fuzz_diagram() {
                     || avail >= 4_000.0,
                 "{} wide in {avail} for {:?}", diagram.width, source
             );
-            for label in &diagram.labels {
+            for label in diagram.labels() {
                 prop_assert!(
-                    [label.x, label.baseline, label.width, label.size, label.ascent, label.descent]
+                    [label.x, label.baseline, label.width, label.size, label.ascent, label.descent, label.turn]
                         .into_iter()
                         .all(f32::is_finite)
                         && label.size > 0.0,
@@ -2484,8 +2541,16 @@ fn fuzz_diagram() {
             }
             let palette = Table::shipped().palette(diagram.kind, &theme);
             let mut pixmap = tiny_skia::Pixmap::new(64, 64).expect("a small pixmap");
-            figures(&mut pixmap, &diagram, &palette, 0.0, 0.0);
-            figures(&mut pixmap, &diagram, &palette, 32.0 - diagram.width, 32.0 - diagram.height);
+            paint(&mut pixmap, &mut fonts, &cfg, &diagram, &palette, 0.0, 0.0);
+            paint(
+                &mut pixmap,
+                &mut fonts,
+                &cfg,
+                &diagram,
+                &palette,
+                32.0 - diagram.width,
+                32.0 - diagram.height,
+            );
             if pdf == 0 {
                 let sources = [("fuzz".to_string(), source.clone())];
                 match sample(&sources, Table::shipped(), &themes, &settings, &mut fonts) {

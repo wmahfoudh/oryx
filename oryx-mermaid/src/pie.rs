@@ -8,11 +8,12 @@
 use std::f64::consts::{FRAC_PI_2, TAU};
 
 use crate::error::Error;
-use crate::label::line_height;
 use crate::limits::Limits;
 use crate::measure::Measure;
 use crate::parse::{PieDiagram, PieEntry};
-use crate::shape::{circle, rect, Anchor, Canvas, Drawing, Path};
+use crate::shape::{
+    circle, rect, Across, Block, Canvas, Down, Drawing, Ink, Line, Path, TextStyle,
+};
 use crate::Kind;
 
 /// The parts of a pie. A slice takes its color by its place in the
@@ -94,7 +95,7 @@ impl LegendPos {
 /// One row of the legend: the slice it names, its text and its height.
 struct Row<'a> {
     slice: usize,
-    text: String,
+    block: Block,
     height: f64,
     entry: &'a PieEntry,
 }
@@ -106,6 +107,8 @@ pub(crate) fn draw(
 ) -> Result<Drawing, Error> {
     let mut canvas = Canvas::new(measure, limits);
     let total: f64 = p.entries.iter().map(|e| e.value).sum();
+    let legend_style = TextStyle::of(LEGEND_TEXT, TEXT_SIZE);
+    let slice_style = TextStyle::of(SLICE_TEXT, TEXT_SIZE);
 
     // The slices that are drawn, each with its place in the source,
     // which gives its color. A share is of the whole, the slices left
@@ -114,12 +117,11 @@ pub(crate) fn draw(
     if total > 0.0 {
         for (slice, entry) in p.entries.iter().enumerate() {
             if entry.value / total >= MIN_SLICE {
-                let text = legend_text(entry, p.show_data);
-                let lines = canvas.text_size(&text, TEXT_SIZE, false).lines;
+                let block = canvas.block(&legend_text(entry, p.show_data), &legend_style);
                 rows.push(Row {
                     slice,
-                    height: LEGEND_ROW + (lines as f64 - 1.0) * line_height(TEXT_SIZE),
-                    text,
+                    height: LEGEND_ROW + (block.lines() as f64 - 1.0) * block.pitch,
+                    block,
                     entry,
                 });
             }
@@ -133,28 +135,26 @@ pub(crate) fn draw(
     let legend_w = if rows.is_empty() {
         0.0
     } else {
-        let widest = rows
-            .iter()
-            .map(|row| canvas.text_size(&row.text, TEXT_SIZE, false).width)
-            .fold(0.0, f64::max);
+        let widest = rows.iter().map(|row| row.block.width).fold(0.0, f64::max);
         SWATCH + SWATCH_GAP + widest
     };
     let legend_h: f64 = rows.iter().map(|row| row.height).sum();
 
-    let title = p.title.as_deref().map(|title| {
-        let size = canvas.text_size(title, TITLE_SIZE, false);
-        let more = (size.lines as f64 - 1.0) * line_height(TITLE_SIZE);
-        (title, size.width, more)
+    // The title, with what its lines after the first add to its height.
+    let title = p
+        .title
+        .as_deref()
+        .map(|title| canvas.block(title, &TextStyle::of(TITLE, TITLE_SIZE)));
+    let title_h = title.as_ref().map_or(0.0, |title| {
+        TITLE_GAP + (title.lines() as f64 - 1.0) * title.pitch
     });
-    let title_h = title.map_or(0.0, |(_, _, more)| TITLE_GAP + more);
 
-    // The content's width, the height of the drawing, the pie's center
-    // and the legend's top left corner, with the content at the left
-    // margin.
+    // The content's width, the pie's center and the legend's top left
+    // corner, with the content at the left margin. The canvas gives the
+    // drawing its size.
     let diameter = 2.0 * RADIUS;
-    let (content_w, height, cx, cy, legend_x, legend_top) = if rows.is_empty() {
-        let cy = PAD + title_h + RADIUS;
-        (diameter, cy + RADIUS + PAD, PAD + RADIUS, cy, 0.0, 0.0)
+    let (content_w, cx, cy, legend_x, legend_top) = if rows.is_empty() {
+        (diameter, PAD + RADIUS, PAD + title_h + RADIUS, 0.0, 0.0)
     } else {
         match legend_pos {
             LegendPos::Right | LegendPos::Left => {
@@ -167,7 +167,6 @@ pub(crate) fn draw(
                 };
                 (
                     diameter + SIDE_GAP + legend_w,
-                    PAD + title_h + body_h + PAD,
                     cx,
                     cy,
                     legend_x,
@@ -189,7 +188,6 @@ pub(crate) fn draw(
                 };
                 (
                     content_w,
-                    PAD + title_h + diameter + LEGEND_GAP + legend_h + PAD,
                     PAD + content_w / 2.0,
                     cy,
                     PAD + (content_w - legend_w) / 2.0,
@@ -201,33 +199,35 @@ pub(crate) fn draw(
 
     // A title wider than the content widens the drawing, and the
     // content goes to the middle.
-    let title_w = title.map_or(0.0, |(_, width, _)| width);
+    let title_w = title.as_ref().map_or(0.0, |title| title.width);
     let inner_w = content_w.max(title_w);
     let shift = (inner_w - content_w) / 2.0;
     let (cx, legend_x) = (cx + shift, legend_x + shift);
-    let width = PAD + inner_w + PAD;
 
-    if let Some((title, _, more)) = title {
-        canvas.text(
-            (width / 2.0, PAD + TITLE_SIZE + more / 2.0),
-            Anchor::Middle,
-            TITLE_SIZE,
-            false,
-            TITLE,
+    if let Some(title) = &title {
+        canvas.place(
             title,
-        );
+            (PAD + inner_w / 2.0, PAD + TITLE_SIZE),
+            Across::Middle,
+            Down::Baseline,
+        )?;
     }
 
     if rows.is_empty() {
         // A pie with no slice: its outline alone, so that it reads as a
         // pie.
-        canvas.figure(circle(cx, cy, RADIUS), None, Some((OUTLINE, LINE_WIDTH)));
-        return canvas.finish(Kind::Pie, width, height);
+        canvas.figure(
+            circle(cx, cy, RADIUS),
+            None,
+            Some(Line::of(OUTLINE, LINE_WIDTH)),
+        )?;
+        return canvas.finish(Kind::Pie, PAD);
     }
 
     // The slices turn clockwise from the top. Each is a fill, and the
     // lines between them are drawn once, after the fills.
-    let fill_of = |slice: usize| FIRST_SLICE + (slice % SLICE_COLORS) as u16;
+    let fill_of = |slice: usize| Ink::of(FIRST_SLICE + (slice % SLICE_COLORS) as u16);
+    let slice_line = Line::of(SLICE_LINE, LINE_WIDTH);
     let mut spokes = Path::new();
     let mut labels: Vec<(f64, String)> = Vec::new();
     let mut angle = -FRAC_PI_2;
@@ -261,7 +261,7 @@ pub(crate) fn draw(
             path.close();
             path.outline()
         };
-        canvas.figure(outline, Some(fill_of(row.slice)), None);
+        canvas.figure(outline, Some(fill_of(row.slice)), None)?;
         if !whole {
             spokes.move_to(cx + hole * cos, cy + hole * sin);
             spokes.line_to(cx + RADIUS * cos, cy + RADIUS * sin);
@@ -274,11 +274,11 @@ pub(crate) fn draw(
     }
 
     if rows.len() > 1 {
-        canvas.figure(spokes.outline(), None, Some((SLICE_LINE, LINE_WIDTH)));
+        canvas.figure(spokes.outline(), None, Some(slice_line))?;
     }
-    canvas.figure(circle(cx, cy, RADIUS), None, Some((SLICE_LINE, LINE_WIDTH)));
+    canvas.figure(circle(cx, cy, RADIUS), None, Some(slice_line))?;
     if hole > 0.0 {
-        canvas.figure(circle(cx, cy, hole), None, Some((SLICE_LINE, LINE_WIDTH)));
+        canvas.figure(circle(cx, cy, hole), None, Some(slice_line))?;
     }
 
     // The percentage of a slice, on the middle of its angle. One that
@@ -289,7 +289,8 @@ pub(crate) fn draw(
     let step = RADIUS * LABEL_STEP;
     let mut placed: Vec<(f64, f64, f64)> = Vec::new();
     for (middle, text) in &labels {
-        let half = canvas.text_size(text, TEXT_SIZE, false).width / 2.0;
+        let block = canvas.block(text, &slice_style);
+        let half = block.width / 2.0;
         let (sin, cos) = middle.sin_cos();
         // Further out, the text stays in the pie. Further in, it stays
         // out of the hole.
@@ -315,15 +316,7 @@ pub(crate) fn draw(
             continue;
         };
         placed.push((x, y, half));
-        let drop = canvas.drop_of(text, TEXT_SIZE, false);
-        canvas.text(
-            (x, y + drop),
-            Anchor::Middle,
-            TEXT_SIZE,
-            false,
-            SLICE_TEXT,
-            text,
-        );
+        canvas.place(&block, (x, y), Across::Middle, Down::Middle)?;
     }
 
     let mut top = legend_top;
@@ -333,20 +326,17 @@ pub(crate) fn draw(
             rect(legend_x, middle - SWATCH / 2.0, SWATCH, SWATCH, 0.0),
             Some(fill_of(row.slice)),
             None,
-        );
-        let drop = canvas.drop_of(&row.text, TEXT_SIZE, false);
-        canvas.text(
-            (legend_x + SWATCH + SWATCH_GAP, middle + drop),
-            Anchor::Start,
-            TEXT_SIZE,
-            false,
-            LEGEND_TEXT,
-            &row.text,
-        );
+        )?;
+        canvas.place(
+            &row.block,
+            (legend_x + SWATCH + SWATCH_GAP, middle),
+            Across::Start,
+            Down::Middle,
+        )?;
         top += row.height;
     }
 
-    canvas.finish(Kind::Pie, width, height)
+    canvas.finish(Kind::Pie, PAD)
 }
 
 /// The text of a row of the legend: the label, and under `showData` the
@@ -369,6 +359,7 @@ fn number(value: f64) -> String {
 mod tests {
     use super::*;
     use crate::error::Limit;
+    use crate::label::line_height;
     use crate::measure::Extent;
     use crate::print::{print, ByCount};
     use crate::shape::{Outline, Seg, Shape};
@@ -451,10 +442,15 @@ mod tests {
     fn a_pie_is_a_drawing_with_its_size() {
         let d = drawing(&pie(vec![("A", 1.0), ("B", 1.0)]));
         assert_eq!(d.kind, Kind::Pie);
-        // The margin, the pie, the gap, a swatch with its label of one
-        // character at 13, the margin.
-        assert_eq!(d.width, 40.0 + 370.0 + 8.0 + (14.0 + 6.0 + 6.5) + 40.0);
-        assert_eq!(d.height, 40.0 + 52.0 + 370.0 + 40.0);
+        // The margin, half the line of the pie, the pie, the gap, a
+        // swatch with its label of one character at 13, the margin.
+        assert_eq!(
+            d.width,
+            40.0 + 0.5 + 370.0 + 8.0 + (14.0 + 6.0 + 6.5) + 40.0
+        );
+        // The margin, the title from the top of its text to the pie,
+        // the pie, half its line, the margin.
+        assert_eq!(d.height, 40.0 + 47.0 + 370.0 + 0.5 + 40.0);
         assert_inside(&d);
     }
 
@@ -502,9 +498,8 @@ mod tests {
         // One slice is the whole pie: a circle, with no line across it.
         let out = render(&pie(vec![("All", 1.0)]));
         assert_eq!(out.matches("<path").count(), 0);
-        assert!(
-            out.contains("<ellipse cx=\"225\" cy=\"277\" rx=\"185\" ry=\"185\" fill=\"slice-1\"/>")
-        );
+        assert!(out
+            .contains("<ellipse cx=\"225.5\" cy=\"272\" rx=\"185\" ry=\"185\" fill=\"slice-1\"/>"));
         assert!(out.contains(">100%</text>"));
     }
 
@@ -546,10 +541,10 @@ mod tests {
         p.donut_hole = Some(0.5);
         let out = render(&p);
         // No slice starts at the center, and the hole has its line.
-        assert!(!out.contains("M225 277L"));
-        assert!(out.contains("<ellipse cx=\"225\" cy=\"277\" rx=\"92.5\" ry=\"92.5\" fill=\"none\" stroke=\"slice-line\""));
+        assert!(!out.contains("M225.5 272L"));
+        assert!(out.contains("<ellipse cx=\"225.5\" cy=\"272\" rx=\"92.5\" ry=\"92.5\" fill=\"none\" stroke=\"slice-line\""));
         // A line between two slices goes from the hole to the edge.
-        assert!(out.contains("M225 184.5L225 92"));
+        assert!(out.contains("M225.5 179.5L225.5 87"));
         assert_inside(&drawing(&p));
     }
 
@@ -692,7 +687,7 @@ mod tests {
         // No config: a slice is a wedge from the center, which is at the
         // margin and the radius, under the title.
         let out = render(&pie(vec![("A", 1.0), ("B", 1.0)]));
-        assert!(out.contains("M225 277L"));
+        assert!(out.contains("M225.5 272L"));
         assert!(!out.contains("rx=\"92.5\""));
     }
 
@@ -706,7 +701,7 @@ mod tests {
                 .count(),
             2
         );
-        assert!(out.contains("<ellipse cx=\"225\" cy=\"277\" rx=\"185\" ry=\"185\" fill=\"none\" stroke=\"slice-line\""));
+        assert!(out.contains("<ellipse cx=\"225.5\" cy=\"272\" rx=\"185\" ry=\"185\" fill=\"none\" stroke=\"slice-line\""));
     }
 
     #[test]
@@ -737,7 +732,7 @@ mod tests {
         assert_inside(&d);
         // The content is in the middle: the pie's center moved right by
         // half of what the title adds, 297.75.
-        assert!(print(&d).contains("M522.75 277L"));
+        assert!(print(&d).contains("M522.75 272L"));
     }
 
     #[test]
@@ -755,8 +750,9 @@ mod tests {
         let entries: Vec<(String, f64)> = (0..40).map(|i| (format!("slice {i}"), 1.0)).collect();
         let p = pie(entries.iter().map(|(l, v)| (l.as_str(), *v)).collect());
         let d = drawing(&p);
-        // 40 rows of 22 are taller than the pie.
-        assert_eq!(d.height, 40.0 + 52.0 + 880.0 + 40.0);
+        // 40 rows of 22 are taller than the pie. The last swatch ends 4
+        // above the end of its row.
+        assert_eq!(d.height, 40.0 + 47.0 + 880.0 - 4.0 + 40.0);
         assert_inside(&d);
         for position in ["left", "top", "bottom"] {
             let mut p = p.clone();

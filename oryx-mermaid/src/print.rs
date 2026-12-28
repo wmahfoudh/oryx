@@ -36,9 +36,17 @@ pub(crate) fn fnum(v: f32) -> String {
 
 pub(crate) fn print(drawing: &Drawing) -> String {
     let parts = drawing.kind.parts();
-    let name = |ink: &Ink| match ink.author {
-        Some([r, g, b, a]) => format!("#{r:02x}{g:02x}{b:02x}{a:02x}"),
-        None => parts[ink.part as usize].to_string(),
+    let name = |ink: &Ink| {
+        let color = match ink.author {
+            Some([r, g, b, a]) => format!("#{r:02x}{g:02x}{b:02x}{a:02x}"),
+            None => parts[ink.part as usize].to_string(),
+        };
+        // The author's opacity, when it is not whole.
+        if ink.opacity == u8::MAX {
+            color
+        } else {
+            format!("{color}/{}", ink.opacity)
+        }
     };
     let mut out = format!(
         "<svg width=\"{}\" height=\"{}\">\n",
@@ -141,6 +149,9 @@ pub(crate) fn print(drawing: &Drawing) -> String {
                     if set {
                         let _ = write!(out, " {word}");
                     }
+                }
+                if label.turn != 0.0 {
+                    let _ = write!(out, " turn=\"{}\"", fnum(label.turn));
                 }
                 let _ = writeln!(out, " fill=\"{}\">{}</text>", name(&label.ink), label.text);
             }

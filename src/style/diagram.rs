@@ -206,16 +206,21 @@ pub struct Palette {
 
 impl Palette {
     /// The color of a fill, with its opacity. A color the author wrote
-    /// wins over the part's. A part the table does not know has the
+    /// wins over the part's, and the opacity the author wrote
+    /// multiplies the color's. A part the table does not know has the
     /// color of the page's text: a painter does not stop on it.
     pub fn ink(&self, ink: Ink) -> Rgba {
-        match ink.author {
+        let color = match ink.author {
             Some([r, g, b, a]) => Rgba { r, g, b, a },
             None => self
                 .parts
                 .get(usize::from(ink.part))
                 .copied()
                 .unwrap_or(self.plain),
+        };
+        Rgba {
+            a: ((u32::from(color.a) * u32::from(ink.opacity) + 127) / 255) as u8,
+            ..color
         }
     }
 
@@ -293,6 +298,7 @@ mod tests {
         Ink {
             part: part as u16,
             author: None,
+            opacity: u8::MAX,
         }
     }
 
@@ -451,6 +457,27 @@ mod tests {
             ..part(Kind::Pie, "slice-1")
         };
         assert_eq!(palette.ink(ink), rgb(1, 2, 3));
+        // The opacity the author wrote multiplies the color's, the
+        // author's color or the part's.
+        let half = Ink {
+            opacity: 128,
+            ..ink
+        };
+        assert_eq!(
+            palette.ink(half),
+            Rgba {
+                a: 128,
+                ..rgb(1, 2, 3)
+            }
+        );
+        let part = part(Kind::Pie, "slice-1");
+        let whole = palette.ink(part);
+        let faint = palette.ink(Ink {
+            opacity: 51,
+            ..part
+        });
+        assert_eq!(u32::from(faint.a), (u32::from(whole.a) * 51 + 127) / 255);
+        assert_eq!(palette.ink(Ink { opacity: 0, ..part }).a, 0);
         assert_eq!(palette.text(ink), rgb(1, 2, 3));
     }
 

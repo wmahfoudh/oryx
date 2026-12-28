@@ -10,7 +10,7 @@ use std::f64::consts::{FRAC_PI_2, TAU};
 use crate::error::{Error, Limit};
 use crate::label::{self, Span};
 use crate::limits::Limits;
-use crate::measure::{Extent, Measure};
+use crate::measure::Measure;
 use crate::Kind;
 
 /// A color the author of a diagram wrote: red, green, blue, opacity.
@@ -85,26 +85,46 @@ pub enum Seg {
 
 /// What colors a fill, a line or a label: the part of the diagram, as
 /// its index in [`Kind::parts`], and the color the author wrote for it,
-/// which wins over the part's.
+/// which wins over the part's. `opacity` is the author's too, from 0 to
+/// 255: it multiplies the opacity of the color, the part's or the
+/// author's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Ink {
     pub part: u16,
     pub author: Option<Color>,
+    pub opacity: u8,
 }
 
 impl Ink {
     pub(crate) fn of(part: u16) -> Ink {
-        Ink { part, author: None }
+        Ink {
+            part,
+            author: None,
+            opacity: u8::MAX,
+        }
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Line {
     pub ink: Ink,
+    /// A width of zero is no line: a host draws none, and none for an
+    /// ink with no opacity.
     pub width: f32,
     /// The lengths of a dash and of the gap after it. None is a solid
-    /// line.
+    /// line. A dash of more lengths, which an author can write, is
+    /// drawn by its first two.
     pub dash: Option<[f32; 2]>,
+}
+
+impl Line {
+    pub(crate) fn of(part: u16, width: f64) -> Line {
+        Line {
+            ink: Ink::of(part),
+            width: width as f32,
+            dash: None,
+        }
+    }
 }
 
 /// One piece of text in one style, on one line. `x` is its left edge,
@@ -119,9 +139,18 @@ pub struct Label {
     pub size: f32,
     pub bold: bool,
     pub italic: bool,
+    /// A host draws the underline with the label, at the label's place
+    /// in the painting order.
     pub underline: bool,
+    /// The angle of the baseline in degrees, clockwise: the text goes
+    /// from (`x`, `y`) along a line turned by it. Zero is a text from
+    /// left to right.
+    pub turn: f32,
     pub text: String,
     pub ink: Ink,
+    /// The fill the author wrote under the label. A host can choose
+    /// the color of the text that reads on it.
+    pub over: Option<Color>,
 }
 
 /// The largest side of a drawing, and the largest number in one. A host
@@ -129,19 +158,85 @@ pub struct Label {
 const LARGEST_SIDE: f64 = 100_000.0;
 const LARGEST_NUMBER: f32 = 1_000_000.0;
 
-/// Which point of a line of text an x names.
+/// Which point of a line of text an x names. The pie names two of
+/// them. The end is the anchor of the labels at the left of an axis,
+/// kept here so that a type which needs it leaves the canvas as it is.
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Anchor {
+pub(crate) enum Across {
     Start,
     Middle,
+    End,
 }
 
-/// The size of a text as a layout places it: its widest line, and its
-/// count of lines.
+/// Which height of a block of text a y names: its top, its middle, its
+/// bottom, or the baseline of its first line. The pie names two of
+/// them. The top and the bottom are the anchors of a text under or
+/// over a point, kept here as the end of a line is.
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Down {
+    Top,
+    Middle,
+    Bottom,
+    Baseline,
+}
+
+/// How a layout asks for a text: its size, its style, its ink, and the
+/// fill the author wrote under it. A piece of the text adds its own
+/// style, and its color wins over the ink's.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct TextSize {
+pub(crate) struct TextStyle {
+    pub size: f64,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub ink: Ink,
+    pub over: Option<Color>,
+}
+
+impl TextStyle {
+    pub(crate) fn of(part: u16, size: f64) -> TextStyle {
+        TextStyle {
+            size,
+            bold: false,
+            italic: false,
+            underline: false,
+            ink: Ink::of(part),
+            over: None,
+        }
+    }
+}
+
+/// A text read and measured: its lines of pieces, and the room it
+/// takes. A layout sizes its boxes from it, then places it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Block {
+    lines: Vec<BlockLine>,
+    style: TextStyle,
+    /// The widest line.
     pub width: f64,
-    pub lines: usize,
+    /// From the top of the first line to the bottom of the last.
+    pub height: f64,
+    /// How far a line rises above its baseline and goes below it: the
+    /// largest of the pieces.
+    pub ascent: f64,
+    pub descent: f64,
+    /// Between the baselines of two lines: Mermaid's 18 units for a
+    /// text of 14, or the height of the text when it is taller.
+    pub pitch: f64,
+}
+
+impl Block {
+    pub(crate) fn lines(&self) -> usize {
+        self.lines.len()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct BlockLine {
+    pieces: Vec<(Span, f64)>,
+    width: f64,
 }
 
 /// A rectangle, as an outline.
@@ -233,14 +328,15 @@ impl Path {
     }
 }
 
-/// What a layout draws on: it collects the shapes, asks the host's
-/// measurer, and counts the shapes against the limit.
+/// What a layout draws on. It reads and measures each text once with
+/// the host's measurer, collects the shapes, keeps the box of what was
+/// drawn, and counts the shapes against the limit.
 pub(crate) struct Canvas<'a> {
     measure: &'a dyn Measure,
     shapes: Vec<Shape>,
     room: usize,
-    /// A shape was refused for want of room.
-    over: bool,
+    /// The box of what was drawn: left, top, right, bottom.
+    reach: Option<[f64; 4]>,
 }
 
 impl<'a> Canvas<'a> {
@@ -249,124 +345,207 @@ impl<'a> Canvas<'a> {
             measure,
             shapes: Vec::new(),
             room: limits.shapes,
-            over: false,
+            reach: None,
         }
     }
 
-    fn push(&mut self, shape: Shape) {
+    /// Adds a shape with the box it covers. A shape too many is the
+    /// error of the limit, and so is a number that is not finite or is
+    /// too large to place: a layout passes the error on and stops.
+    fn push(&mut self, shape: Shape, covers: Option<[f64; 4]>) -> Result<(), Error> {
         if self.shapes.len() >= self.room {
-            self.over = true;
-            return;
-        }
-        self.shapes.push(shape);
-    }
-
-    /// Adds a figure: `fill` is the part that fills it, `line` the part
-    /// that outlines it with its width.
-    pub(crate) fn figure(&mut self, outline: Outline, fill: Option<u16>, line: Option<(u16, f64)>) {
-        self.push(Shape::Figure(Figure {
-            outline,
-            fill: fill.map(Ink::of),
-            line: line.map(|(part, width)| Line {
-                ink: Ink::of(part),
-                width: width as f32,
-                dash: None,
-            }),
-        }));
-    }
-
-    /// The extent of one piece of text, as the host measures it.
-    fn extent(&self, text: &str, size: f64, bold: bool, italic: bool) -> Extent {
-        self.measure.text(text, size as f32, bold, italic).clean()
-    }
-
-    /// How far under its middle the baseline of a text is, for a text
-    /// set at the middle of a height.
-    pub(crate) fn drop_of(&self, text: &str, size: f64, bold: bool) -> f64 {
-        let extent = self.extent(text, size, bold, false);
-        f64::from(extent.ascent - extent.descent) / 2.0
-    }
-
-    fn piece_widths(&self, spans: &[Span], size: f64, bold: bool) -> Vec<f64> {
-        spans
-            .iter()
-            .map(|span| {
-                f64::from(
-                    self.extent(&span.text, size, bold || span.bold, span.italic)
-                        .width,
-                )
-            })
-            .collect()
-    }
-
-    /// The size of a label as `text` would place it.
-    pub(crate) fn text_size(&self, content: &str, size: f64, bold: bool) -> TextSize {
-        let lines = label::lines(content);
-        let width = lines
-            .iter()
-            .map(|spans| self.piece_widths(spans, size, bold).iter().sum::<f64>())
-            .fold(0.0, f64::max);
-        TextSize {
-            width,
-            lines: lines.len(),
-        }
-    }
-
-    /// Adds a label. `content` is the text as the source has it: its
-    /// line breaks, its codes and its markup are read here. `y` is the
-    /// baseline of a text of one line. The lines of a longer text are
-    /// set evenly around it, as mermaid-svg sets them.
-    pub(crate) fn text(
-        &mut self,
-        (x, y): (f64, f64),
-        anchor: Anchor,
-        size: f64,
-        bold: bool,
-        part: u16,
-        content: &str,
-    ) {
-        let lines = label::lines(content);
-        let line_height = label::line_height(size);
-        let first = y - (lines.len() as f64 - 1.0) * line_height / 2.0;
-        for (index, spans) in lines.iter().enumerate() {
-            let widths = self.piece_widths(spans, size, bold);
-            let total: f64 = widths.iter().sum();
-            let mut left = match anchor {
-                Anchor::Start => x,
-                Anchor::Middle => x - total / 2.0,
-            };
-            let baseline = first + index as f64 * line_height;
-            for (span, width) in spans.iter().zip(widths) {
-                if !span.text.is_empty() {
-                    self.push(Shape::Label(Label {
-                        x: left as f32,
-                        y: baseline as f32,
-                        width: width as f32,
-                        size: size as f32,
-                        bold: bold || span.bold,
-                        italic: span.italic,
-                        underline: span.underline,
-                        text: span.text.clone(),
-                        ink: Ink {
-                            part,
-                            author: span.color,
-                        },
-                    }));
-                }
-                left += width;
-            }
-        }
-    }
-
-    /// The drawing, or the limit it passes: more shapes than the host
-    /// allows, a number that is not finite, a side or a number too large
-    /// to place.
-    pub(crate) fn finish(self, kind: Kind, width: f64, height: f64) -> Result<Drawing, Error> {
-        if self.over {
             return Err(Error::Limit(Limit::Shapes));
         }
+        if !sound(&shape) || covers.is_some_and(|covers| !covers.iter().all(|v| v.is_finite())) {
+            return Err(Error::Limit(Limit::Size));
+        }
+        if let Some(covers) = covers {
+            self.reach = Some(match self.reach {
+                None => covers,
+                Some(reach) => [
+                    reach[0].min(covers[0]),
+                    reach[1].min(covers[1]),
+                    reach[2].max(covers[2]),
+                    reach[3].max(covers[3]),
+                ],
+            });
+        }
+        self.shapes.push(shape);
+        Ok(())
+    }
+
+    /// Adds a figure with the ink of its fill and its line.
+    pub(crate) fn figure(
+        &mut self,
+        outline: Outline,
+        fill: Option<Ink>,
+        line: Option<Line>,
+    ) -> Result<(), Error> {
+        let figure = Figure {
+            outline,
+            fill,
+            line,
+        };
+        let covers = figure_box(&figure);
+        self.push(Shape::Figure(figure), covers)
+    }
+
+    /// Reads a text and measures it. `content` is the text as the
+    /// source has it: its line breaks, its codes and its markup are
+    /// read here, once, and each piece is measured once.
+    pub(crate) fn block(&self, content: &str, style: &TextStyle) -> Block {
+        let (mut ascent, mut descent, mut width) = (0.0f64, 0.0f64, 0.0f64);
+        let lines: Vec<BlockLine> = label::lines(content)
+            .into_iter()
+            .map(|spans| {
+                let mut line_width = 0.0;
+                let pieces = spans
+                    .into_iter()
+                    .map(|span| {
+                        let extent = self
+                            .measure
+                            .text(
+                                &span.text,
+                                style.size as f32,
+                                style.bold || span.bold,
+                                style.italic || span.italic,
+                            )
+                            .clean();
+                        ascent = ascent.max(f64::from(extent.ascent));
+                        descent = descent.max(f64::from(extent.descent));
+                        line_width += f64::from(extent.width);
+                        (span, f64::from(extent.width))
+                    })
+                    .collect();
+                width = width.max(line_width);
+                BlockLine {
+                    pieces,
+                    width: line_width,
+                }
+            })
+            .collect();
+        let pitch = label::line_height(style.size).max(ascent + descent);
+        Block {
+            height: ascent + descent + (lines.len() as f64 - 1.0) * pitch,
+            lines,
+            style: *style,
+            width,
+            ascent,
+            descent,
+            pitch,
+        }
+    }
+
+    /// Draws a block of text from left to right. `across` says which
+    /// point of each line `x` names, and `down` which height of the
+    /// block `y` names.
+    pub(crate) fn place(
+        &mut self,
+        block: &Block,
+        at: (f64, f64),
+        across: Across,
+        down: Down,
+    ) -> Result<(), Error> {
+        self.place_turned(block, at, across, down, 0.0)
+    }
+
+    /// Draws a block of text turned by `degrees`, clockwise, about the
+    /// point `(x, y)` that its anchors name.
+    pub(crate) fn place_turned(
+        &mut self,
+        block: &Block,
+        (x, y): (f64, f64),
+        across: Across,
+        down: Down,
+        degrees: f64,
+    ) -> Result<(), Error> {
+        let style = &block.style;
+        // The baseline of the first line, from the point.
+        let first = match down {
+            Down::Top => block.ascent,
+            Down::Middle => block.ascent - block.height / 2.0,
+            Down::Bottom => block.ascent - block.height,
+            Down::Baseline => 0.0,
+        };
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        // A place of the block before its turn, from the point, on the
+        // drawing.
+        let turned = |dx: f64, dy: f64| (x + dx * cos - dy * sin, y + dx * sin + dy * cos);
+        for (index, line) in block.lines.iter().enumerate() {
+            let baseline = first + index as f64 * block.pitch;
+            let mut left = match across {
+                Across::Start => 0.0,
+                Across::Middle => -line.width / 2.0,
+                Across::End => -line.width,
+            };
+            for (span, width) in &line.pieces {
+                let right = left + width;
+                if !span.text.is_empty() {
+                    let (label_x, label_y) = turned(left, baseline);
+                    let corners = [
+                        turned(left, baseline - block.ascent),
+                        turned(right, baseline - block.ascent),
+                        turned(right, baseline + block.descent),
+                        turned(left, baseline + block.descent),
+                    ];
+                    let covers = corners.iter().fold(
+                        [
+                            f64::INFINITY,
+                            f64::INFINITY,
+                            f64::NEG_INFINITY,
+                            f64::NEG_INFINITY,
+                        ],
+                        |covers, &(cx, cy)| {
+                            [
+                                covers[0].min(cx),
+                                covers[1].min(cy),
+                                covers[2].max(cx),
+                                covers[3].max(cy),
+                            ]
+                        },
+                    );
+                    self.push(
+                        Shape::Label(Label {
+                            x: label_x as f32,
+                            y: label_y as f32,
+                            width: *width as f32,
+                            size: style.size as f32,
+                            bold: style.bold || span.bold,
+                            italic: style.italic || span.italic,
+                            underline: style.underline || span.underline,
+                            turn: degrees as f32,
+                            text: span.text.clone(),
+                            ink: Ink {
+                                author: span.color.or(style.ink.author),
+                                ..style.ink
+                            },
+                            over: style.over,
+                        }),
+                        Some(covers),
+                    )?;
+                }
+                left = right;
+            }
+        }
+        Ok(())
+    }
+
+    /// The drawing: the box of what was drawn with `margin` around it,
+    /// its top left corner at the origin. A side that is not finite, is
+    /// zero or is too large to place is the error of the limit.
+    pub(crate) fn finish(mut self, kind: Kind, margin: f64) -> Result<Drawing, Error> {
+        let [left, top, right, bottom] = self.reach.unwrap_or([0.0; 4]);
+        let width = right - left + 2.0 * margin;
+        let height = bottom - top + 2.0 * margin;
         let side = |v: f64| v.is_finite() && v > 0.0 && v <= LARGEST_SIDE;
-        if !side(width) || !side(height) || !self.shapes.iter().all(sound) {
+        if !side(width) || !side(height) {
+            return Err(Error::Limit(Limit::Size));
+        }
+        let (dx, dy) = ((margin - left) as f32, (margin - top) as f32);
+        for shape in &mut self.shapes {
+            shift(shape, dx, dy);
+        }
+        if !self.shapes.iter().all(sound) {
             return Err(Error::Limit(Limit::Size));
         }
         Ok(Drawing {
@@ -378,13 +557,163 @@ impl<'a> Canvas<'a> {
     }
 }
 
+/// The box a figure covers: its outline, and half its line around it.
+/// None for a path with no point.
+fn figure_box(figure: &Figure) -> Option<[f64; 4]> {
+    let mut covers: Option<[f64; 4]> = None;
+    let mut add = |x: f64, y: f64| {
+        covers = Some(match covers {
+            None => [x, y, x, y],
+            Some([left, top, right, bottom]) => {
+                [left.min(x), top.min(y), right.max(x), bottom.max(y)]
+            }
+        });
+    };
+    match &figure.outline {
+        &Outline::Rect {
+            x,
+            y,
+            width,
+            height,
+            ..
+        } => {
+            add(f64::from(x), f64::from(y));
+            add(
+                f64::from(x) + f64::from(width),
+                f64::from(y) + f64::from(height),
+            );
+        }
+        &Outline::Ellipse { cx, cy, rx, ry } => {
+            let (rx, ry) = (f64::from(rx).abs(), f64::from(ry).abs());
+            add(f64::from(cx) - rx, f64::from(cy) - ry);
+            add(f64::from(cx) + rx, f64::from(cy) + ry);
+        }
+        Outline::Path(segs) => {
+            // Where the path is, and where its last move went.
+            let mut at = (0.0f64, 0.0f64);
+            let mut start = at;
+            for seg in segs {
+                match *seg {
+                    Seg::Move { x, y } => {
+                        at = (f64::from(x), f64::from(y));
+                        start = at;
+                        add(at.0, at.1);
+                    }
+                    Seg::Line { x, y } => {
+                        at = (f64::from(x), f64::from(y));
+                        add(at.0, at.1);
+                    }
+                    Seg::Cubic {
+                        x1,
+                        y1,
+                        x2,
+                        y2,
+                        x,
+                        y,
+                    } => {
+                        let xs = [at.0, f64::from(x1), f64::from(x2), f64::from(x)];
+                        let ys = [at.1, f64::from(y1), f64::from(y2), f64::from(y)];
+                        // A curve reaches furthest at its end or where
+                        // it turns back, not at its control points.
+                        for t in turns(xs).into_iter().chain(turns(ys)).flatten() {
+                            add(along(xs, t), along(ys, t));
+                        }
+                        at = (xs[3], ys[3]);
+                        add(at.0, at.1);
+                    }
+                    Seg::Close => at = start,
+                }
+            }
+        }
+    }
+    let half = figure
+        .line
+        .map_or(0.0, |line| f64::from(line.width.max(0.0)) / 2.0);
+    covers.map(|[left, top, right, bottom]| [left - half, top - half, right + half, bottom + half])
+}
+
+/// Where a cubic curve through four numbers turns back, between its
+/// ends: the roots of its derivative in (0, 1).
+fn turns([p0, p1, p2, p3]: [f64; 4]) -> [Option<f64>; 2] {
+    let a = -p0 + 3.0 * p1 - 3.0 * p2 + p3;
+    let b = 2.0 * (p0 - 2.0 * p1 + p2);
+    let c = p1 - p0;
+    let inside = |t: f64| Some(t).filter(|t| *t > 0.0 && *t < 1.0);
+    if a.abs() < 1e-9 {
+        // A parabola in this number: one turn at most.
+        let turn = if b.abs() < 1e-9 { None } else { inside(-c / b) };
+        return [turn, None];
+    }
+    let under = b * b - 4.0 * a * c;
+    if under < 0.0 {
+        return [None, None];
+    }
+    let root = under.sqrt();
+    [
+        inside((-b + root) / (2.0 * a)),
+        inside((-b - root) / (2.0 * a)),
+    ]
+}
+
+/// The number of a cubic curve at `t`.
+fn along([p0, p1, p2, p3]: [f64; 4], t: f64) -> f64 {
+    let u = 1.0 - t;
+    u * u * u * p0 + 3.0 * u * u * t * p1 + 3.0 * u * t * t * p2 + t * t * t * p3
+}
+
+/// Moves a shape by (`dx`, `dy`).
+fn shift(shape: &mut Shape, dx: f32, dy: f32) {
+    match shape {
+        Shape::Label(label) => {
+            label.x += dx;
+            label.y += dy;
+        }
+        Shape::Figure(figure) => match &mut figure.outline {
+            Outline::Rect { x, y, .. } => {
+                *x += dx;
+                *y += dy;
+            }
+            Outline::Ellipse { cx, cy, .. } => {
+                *cx += dx;
+                *cy += dy;
+            }
+            Outline::Path(segs) => {
+                for seg in segs {
+                    match seg {
+                        Seg::Move { x, y } | Seg::Line { x, y } => {
+                            *x += dx;
+                            *y += dy;
+                        }
+                        Seg::Cubic {
+                            x1,
+                            y1,
+                            x2,
+                            y2,
+                            x,
+                            y,
+                        } => {
+                            *x1 += dx;
+                            *y1 += dy;
+                            *x2 += dx;
+                            *y2 += dy;
+                            *x += dx;
+                            *y += dy;
+                        }
+                        Seg::Close => {}
+                    }
+                }
+            }
+        },
+    }
+}
+
 /// Whether each number of a shape is one a host can place.
 fn sound(shape: &Shape) -> bool {
     let real = |v: f32| v.is_finite() && v.abs() <= LARGEST_NUMBER;
     match shape {
-        Shape::Label(label) => {
-            real(label.x) && real(label.y) && real(label.width) && real(label.size)
-        }
+        Shape::Label(label) => [label.x, label.y, label.width, label.size, label.turn]
+            .into_iter()
+            .all(real),
         Shape::Figure(figure) => {
             let line = figure.line.map_or(true, |line| {
                 real(line.width) && line.dash.map_or(true, |[on, off]| real(on) && real(off))
@@ -418,10 +747,41 @@ fn sound(shape: &Shape) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::measure::Extent;
     use crate::print::{print, ByCount};
+    use std::cell::Cell;
 
     fn canvas(measure: &ByCount) -> Canvas<'_> {
         Canvas::new(measure, &Limits::default())
+    }
+
+    /// A canvas with a frame of 200 by 200 from the origin on it: with
+    /// no margin, a shape inside the frame keeps the place it is given.
+    fn framed(measure: &dyn Measure) -> Canvas<'_> {
+        let mut canvas = Canvas::new(measure, &Limits::default());
+        canvas
+            .figure(rect(0.0, 0.0, 200.0, 200.0, 0.0), Some(Ink::of(0)), None)
+            .unwrap();
+        canvas
+    }
+
+    fn style(size: f64) -> TextStyle {
+        TextStyle::of(0, size)
+    }
+
+    fn labels(drawing: &Drawing) -> Vec<&Label> {
+        drawing
+            .shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Label(label) => Some(label),
+                Shape::Figure(_) => None,
+            })
+            .collect()
+    }
+
+    fn close(found: f32, wanted: f32) -> bool {
+        (found - wanted).abs() < 0.01
     }
 
     #[test]
@@ -491,48 +851,70 @@ mod tests {
     #[test]
     fn a_plain_label_is_one_piece_set_by_its_anchor() {
         let measure = ByCount;
-        let mut canvas = canvas(&measure);
+        let mut canvas = framed(&measure);
         // ByCount: half the size per character, so "abcd" at 10 is 20.
-        canvas.text((100.0, 50.0), Anchor::Start, 10.0, false, 0, "abcd");
-        canvas.text((100.0, 50.0), Anchor::Middle, 10.0, false, 0, "abcd");
-        let out = print(&canvas.finish(Kind::Pie, 200.0, 100.0).unwrap());
+        let block = canvas.block("abcd", &style(10.0));
+        for across in [Across::Start, Across::Middle, Across::End] {
+            canvas
+                .place(&block, (100.0, 50.0), across, Down::Baseline)
+                .unwrap();
+        }
+        let out = print(&canvas.finish(Kind::Pie, 0.0).unwrap());
         assert!(out.contains("<text x=\"100\" y=\"50\" width=\"20\""));
         assert!(out.contains("<text x=\"90\" y=\"50\" width=\"20\""));
+        assert!(out.contains("<text x=\"80\" y=\"50\" width=\"20\""));
     }
 
     #[test]
-    fn the_lines_of_a_label_are_set_around_its_baseline() {
+    fn a_block_is_set_by_its_top_its_middle_its_bottom_or_its_first_baseline() {
+        // Two lines at 14 for ByCount: 11.2 above a baseline, 2.8 under
+        // it, 18 between the two, 32 in all.
+        let baselines = |down: Down| {
+            let measure = ByCount;
+            let mut canvas = framed(&measure);
+            let block = canvas.block("a<br>b", &style(14.0));
+            canvas
+                .place(&block, (0.0, 100.0), Across::Start, down)
+                .unwrap();
+            let drawing = canvas.finish(Kind::Pie, 0.0).unwrap();
+            let ys: Vec<f32> = labels(&drawing).iter().map(|label| label.y).collect();
+            (ys[0], ys[1])
+        };
+        for (down, first) in [
+            (Down::Top, 111.2),
+            (Down::Middle, 95.2),
+            (Down::Bottom, 79.2),
+            (Down::Baseline, 100.0),
+        ] {
+            let (one, two) = baselines(down);
+            assert!(close(one, first) && close(two, first + 18.0), "{down:?}");
+        }
+    }
+
+    #[test]
+    fn the_lines_of_a_label_are_read_at_its_breaks() {
         let measure = ByCount;
-        let mut canvas = canvas(&measure);
-        canvas.text(
-            (0.0, 100.0),
-            Anchor::Start,
-            14.0,
-            false,
-            0,
-            "line1<br/>line2\\nline3",
-        );
-        let out = print(&canvas.finish(Kind::Pie, 200.0, 200.0).unwrap());
-        // Three lines 18 apart, the second on the baseline given.
-        assert!(out.contains("y=\"82\" width=\"35\" size=\"14\" fill=\"title\">line1</text>"));
-        assert!(out.contains("y=\"100\" width=\"35\" size=\"14\" fill=\"title\">line2</text>"));
-        assert!(out.contains("y=\"118\" width=\"35\" size=\"14\" fill=\"title\">line3</text>"));
+        let mut canvas = framed(&measure);
+        let block = canvas.block("line1<br/>line2\\nline3", &style(14.0));
+        canvas
+            .place(&block, (0.0, 100.0), Across::Start, Down::Baseline)
+            .unwrap();
+        let out = print(&canvas.finish(Kind::Pie, 0.0).unwrap());
+        assert!(out.contains("y=\"100\" width=\"35\" size=\"14\" fill=\"title\">line1</text>"));
+        assert!(out.contains("y=\"118\" width=\"35\" size=\"14\" fill=\"title\">line2</text>"));
+        assert!(out.contains("y=\"136\" width=\"35\" size=\"14\" fill=\"title\">line3</text>"));
         assert!(!out.contains("br"));
     }
 
     #[test]
     fn a_line_with_two_styles_is_a_label_per_piece() {
         let measure = ByCount;
-        let mut canvas = canvas(&measure);
-        canvas.text(
-            (0.0, 20.0),
-            Anchor::Start,
-            10.0,
-            false,
-            0,
-            "ab<b>cd</b><i>ef</i><u>gh</u>",
-        );
-        let out = print(&canvas.finish(Kind::Pie, 200.0, 100.0).unwrap());
+        let mut canvas = framed(&measure);
+        let block = canvas.block("ab<b>cd</b><i>ef</i><u>gh</u>", &style(10.0));
+        canvas
+            .place(&block, (0.0, 20.0), Across::Start, Down::Baseline)
+            .unwrap();
+        let out = print(&canvas.finish(Kind::Pie, 0.0).unwrap());
         // A bold piece is a tenth wider for ByCount: 11 where a plain
         // one is 10.
         assert!(out
@@ -549,97 +931,167 @@ mod tests {
     }
 
     #[test]
-    fn a_style_is_kept_across_a_line_break() {
+    fn a_style_is_kept_across_a_line_break_and_a_whole_text_has_its_own() {
         let measure = ByCount;
-        let mut canvas = canvas(&measure);
-        canvas.text(
-            (0.0, 50.0),
-            Anchor::Start,
-            14.0,
-            false,
-            0,
-            "<b>line1<br/>line2</b>",
-        );
-        let out = print(&canvas.finish(Kind::Pie, 200.0, 100.0).unwrap());
+        let mut canvas = framed(&measure);
+        let block = canvas.block("<b>line1<br/>line2</b>", &style(14.0));
+        canvas
+            .place(&block, (0.0, 50.0), Across::Start, Down::Baseline)
+            .unwrap();
+        let slanted = TextStyle {
+            italic: true,
+            underline: true,
+            ..style(14.0)
+        };
+        let block = canvas.block("all of it", &slanted);
+        canvas
+            .place(&block, (0.0, 150.0), Across::Start, Down::Baseline)
+            .unwrap();
+        let out = print(&canvas.finish(Kind::Pie, 0.0).unwrap());
         assert_eq!(out.matches(" bold ").count(), 2);
+        assert!(out.contains(" italic underline fill=\"title\">all of it</text>"));
     }
 
     #[test]
-    fn the_color_of_a_span_is_the_author_s() {
+    fn the_color_of_a_piece_wins_and_the_opacity_and_the_fill_under_a_text_follow_it() {
         let measure = ByCount;
-        let mut canvas = canvas(&measure);
-        canvas.text(
-            (0.0, 20.0),
-            Anchor::Start,
-            10.0,
-            false,
-            0,
+        let mut canvas = framed(&measure);
+        let faint = TextStyle {
+            ink: Ink {
+                opacity: 128,
+                ..Ink::of(0)
+            },
+            over: Some([1, 2, 3, 255]),
+            ..style(10.0)
+        };
+        let block = canvas.block(
             "<span style=\"color:#ff0000\">r</span><a href=\"http://x\">y</a>",
+            &faint,
         );
-        let drawing = canvas.finish(Kind::Pie, 200.0, 100.0).unwrap();
-        let Shape::Label(red) = &drawing.shapes[0] else {
-            panic!("a label");
-        };
-        assert_eq!(red.ink.author, Some([255, 0, 0, 255]));
+        canvas
+            .place(&block, (0.0, 20.0), Across::Start, Down::Baseline)
+            .unwrap();
+        let drawing = canvas.finish(Kind::Pie, 0.0).unwrap();
+        let labels = labels(&drawing);
+        assert_eq!(labels[0].ink.author, Some([255, 0, 0, 255]));
         // The text of a link is kept, with no color of its own.
-        let Shape::Label(link) = &drawing.shapes[1] else {
-            panic!("a label");
-        };
-        assert_eq!((link.text.as_str(), link.ink.author), ("y", None));
+        assert_eq!((labels[1].text.as_str(), labels[1].ink.author), ("y", None));
+        for label in labels {
+            assert_eq!(label.ink.opacity, 128);
+            assert_eq!(label.over, Some([1, 2, 3, 255]));
+        }
     }
 
     #[test]
-    fn the_size_of_a_text_is_its_widest_line() {
+    fn a_block_has_the_size_of_its_text() {
         let measure = ByCount;
         let canvas = canvas(&measure);
-        let size = canvas.text_size("ab<br>abcdef<br>a", 10.0, false);
-        assert_eq!((size.width, size.lines), (30.0, 3));
+        let block = canvas.block("ab<br>abcdef<br>a", &style(10.0));
+        assert_eq!((block.width, block.lines()), (30.0, 3));
+        assert!((block.ascent - 8.0).abs() < 1e-6 && (block.descent - 2.0).abs() < 1e-6);
+        // Three lines 18 apart at 14 are 12.857 apart at 10.
+        assert!((block.pitch - 180.0 / 14.0).abs() < 1e-6);
+        assert!((block.height - (10.0 + 2.0 * block.pitch)).abs() < 1e-6);
         // The tags of a markup take no room.
-        assert_eq!(canvas.text_size("<i>ab</i>", 10.0, false).width, 10.0);
+        assert_eq!(canvas.block("<i>ab</i>", &style(10.0)).width, 10.0);
+    }
+
+    /// A measurer whose text is three times its size high.
+    struct Tall;
+
+    impl Measure for Tall {
+        fn text(&self, text: &str, size: f32, _: bool, _: bool) -> Extent {
+            Extent {
+                width: text.chars().count() as f32 * size * 0.5,
+                ascent: size * 2.0,
+                descent: size,
+            }
+        }
     }
 
     #[test]
-    fn a_canvas_refuses_more_shapes_than_its_limit() {
+    fn the_lines_of_a_tall_text_are_its_height_apart() {
+        let canvas = Canvas::new(&Tall, &Limits::default());
+        let block = canvas.block("a<br>b", &style(10.0));
+        assert_eq!((block.pitch, block.height), (30.0, 60.0));
+    }
+
+    /// A measurer that counts what it is asked.
+    struct Counted(Cell<usize>);
+
+    impl Measure for Counted {
+        fn text(&self, text: &str, size: f32, bold: bool, italic: bool) -> Extent {
+            self.0.set(self.0.get() + 1);
+            ByCount.text(text, size, bold, italic)
+        }
+    }
+
+    #[test]
+    fn a_text_is_measured_once() {
+        let measure = Counted(Cell::new(0));
+        let mut canvas = framed(&measure);
+        // Three pieces: two styles on the first line, and a second line.
+        let block = canvas.block("a<b>b</b><br>c", &style(10.0));
+        assert_eq!(measure.0.get(), 3);
+        canvas
+            .place(&block, (10.0, 20.0), Across::Middle, Down::Middle)
+            .unwrap();
+        canvas
+            .place_turned(&block, (50.0, 80.0), Across::End, Down::Top, 30.0)
+            .unwrap();
+        assert_eq!(measure.0.get(), 3);
+    }
+
+    #[test]
+    fn a_canvas_refuses_the_first_shape_past_its_limit() {
         let measure = ByCount;
         let limits = Limits {
             shapes: 2,
             ..Limits::default()
         };
         let mut canvas = Canvas::new(&measure, &limits);
-        for _ in 0..3 {
-            canvas.figure(rect(0.0, 0.0, 1.0, 1.0, 0.0), Some(0), None);
-        }
+        let square = || rect(0.0, 0.0, 1.0, 1.0, 0.0);
+        assert_eq!(canvas.figure(square(), Some(Ink::of(0)), None), Ok(()));
+        assert_eq!(canvas.figure(square(), Some(Ink::of(0)), None), Ok(()));
         assert_eq!(
-            canvas.finish(Kind::Pie, 10.0, 10.0),
+            canvas.figure(square(), Some(Ink::of(0)), None),
             Err(Error::Limit(Limit::Shapes))
         );
+        let block = canvas.block("a", &style(10.0));
+        assert_eq!(
+            canvas.place(&block, (0.0, 0.0), Across::Start, Down::Top),
+            Err(Error::Limit(Limit::Shapes))
+        );
+        // The two shapes it took are a drawing.
+        assert_eq!(canvas.finish(Kind::Pie, 0.0).unwrap().shapes.len(), 2);
     }
 
     #[test]
-    fn a_drawing_with_a_number_that_is_not_finite_is_refused() {
+    fn a_number_that_is_not_finite_or_is_too_large_is_refused() {
         let measure = ByCount;
+        let size = Err(Error::Limit(Limit::Size));
         let mut bad = canvas(&measure);
-        bad.figure(circle(f64::NAN, 0.0, 1.0), Some(0), None);
         assert_eq!(
-            bad.finish(Kind::Pie, 10.0, 10.0),
-            Err(Error::Limit(Limit::Size))
+            bad.figure(circle(f64::NAN, 0.0, 1.0), Some(Ink::of(0)), None),
+            size
         );
-        let mut far = canvas(&measure);
-        far.figure(rect(0.0, 0.0, 1.0e30, 1.0, 0.0), Some(0), None);
         assert_eq!(
-            far.finish(Kind::Pie, 10.0, 10.0),
-            Err(Error::Limit(Limit::Size))
+            bad.figure(rect(0.0, 0.0, 1.0e30, 1.0, 0.0), Some(Ink::of(0)), None),
+            size
         );
-        let empty = canvas(&measure);
+        let block = bad.block("a", &style(10.0));
         assert_eq!(
-            empty.finish(Kind::Pie, f64::INFINITY, 10.0),
-            Err(Error::Limit(Limit::Size))
+            bad.place_turned(&block, (0.0, 0.0), Across::Start, Down::Top, f64::NAN),
+            size
         );
-        let wide = canvas(&measure);
-        assert_eq!(
-            wide.finish(Kind::Pie, 100_001.0, 10.0),
-            Err(Error::Limit(Limit::Size))
-        );
+        // Nothing was drawn: with no margin the drawing has no side.
+        assert!(bad.finish(Kind::Pie, 0.0).is_err());
+        let empty = canvas(&measure).finish(Kind::Pie, 5.0).unwrap();
+        assert_eq!((empty.width, empty.height), (10.0, 10.0));
+        let mut wide = canvas(&measure);
+        wide.figure(rect(0.0, 0.0, 100_001.0, 1.0, 0.0), Some(Ink::of(0)), None)
+            .unwrap();
+        assert!(wide.finish(Kind::Pie, 0.0).is_err());
     }
 
     /// A measurer that answers what no font does.
@@ -657,10 +1109,121 @@ mod tests {
 
     #[test]
     fn a_measure_that_is_not_a_size_counts_as_zero() {
-        let mut canvas = Canvas::new(&Wild, &Limits::default());
-        canvas.text((5.0, 5.0), Anchor::Middle, 10.0, false, 0, "abc");
-        assert_eq!(canvas.drop_of("abc", 10.0, false), 0.0);
-        let out = print(&canvas.finish(Kind::Pie, 10.0, 10.0).unwrap());
+        let mut canvas = framed(&Wild);
+        let block = canvas.block("abc", &style(10.0));
+        assert_eq!((block.width, block.height), (0.0, 0.0));
+        canvas
+            .place(&block, (5.0, 5.0), Across::Middle, Down::Middle)
+            .unwrap();
+        let out = print(&canvas.finish(Kind::Pie, 0.0).unwrap());
         assert!(out.contains("<text x=\"5\" y=\"5\" width=\"0\""));
+    }
+
+    #[test]
+    fn a_drawing_is_the_box_of_its_shapes_with_the_margin() {
+        let measure = ByCount;
+        let mut canvas = canvas(&measure);
+        canvas
+            .figure(rect(10.0, 20.0, 30.0, 40.0, 0.0), Some(Ink::of(0)), None)
+            .unwrap();
+        canvas
+            .figure(circle(-5.0, 30.0, 5.0), Some(Ink::of(0)), None)
+            .unwrap();
+        // From -10 to 40 across and from 20 to 60 down, 5 around.
+        let drawing = canvas.finish(Kind::Pie, 5.0).unwrap();
+        assert_eq!((drawing.width, drawing.height), (60.0, 50.0));
+        let out = print(&drawing);
+        assert!(out.contains("<rect x=\"25\" y=\"5\" width=\"30\" height=\"40\""));
+        assert!(out.contains("<ellipse cx=\"10\" cy=\"15\""));
+    }
+
+    #[test]
+    fn half_a_line_counts_in_the_box_of_a_figure() {
+        let measure = ByCount;
+        let mut canvas = canvas(&measure);
+        canvas
+            .figure(
+                rect(0.0, 0.0, 30.0, 40.0, 0.0),
+                None,
+                Some(Line::of(0, 4.0)),
+            )
+            .unwrap();
+        let drawing = canvas.finish(Kind::Pie, 0.0).unwrap();
+        assert_eq!((drawing.width, drawing.height), (34.0, 44.0));
+        assert!(print(&drawing).contains("<rect x=\"2\" y=\"2\""));
+    }
+
+    #[test]
+    fn a_curve_counts_by_where_it_reaches() {
+        // A quarter of a circle of radius 100 around its lowest point:
+        // it goes 29.29 under its ends, where the control points of its
+        // cubic are 39.05 under them.
+        let quarter = TAU / 8.0;
+        let mut path = Path::new();
+        path.move_to(100.0 * quarter.cos(), 100.0 * quarter.sin());
+        path.arc(0.0, 0.0, 100.0, quarter, 3.0 * quarter);
+        let measure = ByCount;
+        let mut canvas = canvas(&measure);
+        canvas
+            .figure(path.outline(), None, Some(Line::of(0, 0.0)))
+            .unwrap();
+        let drawing = canvas.finish(Kind::Pie, 0.0).unwrap();
+        assert!(close(drawing.width, 141.42), "{}", drawing.width);
+        assert!(close(drawing.height, 29.29), "{}", drawing.height);
+    }
+
+    #[test]
+    fn a_label_counts_by_its_ascent_and_its_descent() {
+        let measure = ByCount;
+        let mut canvas = canvas(&measure);
+        let block = canvas.block("abcd", &style(10.0));
+        canvas
+            .place(&block, (70.0, 70.0), Across::Start, Down::Baseline)
+            .unwrap();
+        // 20 wide, 8 above its baseline and 2 under it.
+        let drawing = canvas.finish(Kind::Pie, 0.0).unwrap();
+        assert_eq!((drawing.width, drawing.height), (20.0, 10.0));
+        let label = labels(&drawing)[0];
+        assert_eq!((label.x, label.y, label.turn), (0.0, 8.0, 0.0));
+    }
+
+    #[test]
+    fn a_text_turned_a_quarter_reads_upward() {
+        let measure = ByCount;
+        let mut canvas = canvas(&measure);
+        let block = canvas.block("abcd", &style(10.0));
+        canvas
+            .place_turned(&block, (100.0, 100.0), Across::Start, Down::Baseline, -90.0)
+            .unwrap();
+        // Its box is now 10 across, 8 at the left of the baseline, and
+        // 20 down, the text going up from its start.
+        let drawing = canvas.finish(Kind::Pie, 0.0).unwrap();
+        assert!(close(drawing.width, 10.0) && close(drawing.height, 20.0));
+        let label = labels(&drawing)[0];
+        assert!(close(label.x, 8.0) && close(label.y, 20.0));
+        assert_eq!(label.turn, -90.0);
+        assert!(print(&drawing).contains(" turn=\"-90\""));
+    }
+
+    #[test]
+    fn a_text_turns_about_the_point_of_its_anchor() {
+        let measure = ByCount;
+        let mut canvas = framed(&measure);
+        let block = canvas.block("abcd<br>ef", &style(10.0));
+        canvas
+            .place_turned(&block, (100.0, 100.0), Across::Middle, Down::Baseline, 45.0)
+            .unwrap();
+        let drawing = canvas.finish(Kind::Pie, 0.0).unwrap();
+        let labels = labels(&drawing);
+        // The first line starts 10 before the point along the turned
+        // line. The second starts 5 before it, a pitch further across
+        // the line.
+        let along = 45.0f32.to_radians().cos();
+        assert!(close(labels[0].x, 100.0 - 10.0 * along));
+        assert!(close(labels[0].y, 100.0 - 10.0 * along));
+        let pitch = block.pitch as f32;
+        assert!(close(labels[1].x, 100.0 - 5.0 * along - pitch * along));
+        assert!(close(labels[1].y, 100.0 - 5.0 * along + pitch * along));
+        assert!(labels.iter().all(|label| label.turn == 45.0));
     }
 }

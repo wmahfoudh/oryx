@@ -1,35 +1,36 @@
 //! The figures of a diagram as the vectors of a PDF page, and the
 //! sample of a look as a PDF.
 //!
-//! This writer and the painter of the page draw one list of figures by
-//! one rule: a transform from the units of the drawing, the colors of
-//! the palette, a fill then its line. The labels are text, and a page
-//! writes them as its runs.
+//! This writer and the painter of the page draw one list of shapes by
+//! one rule: the order of the drawing, a transform from its units for
+//! a figure, the colors of the palette, a fill then its line. A label
+//! is text, written as a page writes a run.
 
 use pdf_writer::{Chunk, Content, Filter, Name};
 
-use oryx_mermaid::{Outline, Seg};
+use oryx_mermaid::{Figure, Outline, Seg};
 
 use super::{
     alpha_name, deflate, device_y, draw_rect, finish, set_fill, set_stroke, Builder, Job,
-    PageContent, KAPPA,
+    PageContent,
 };
 use crate::doc::model::Document;
 use crate::export::{ExportSettings, PageGeometry};
-use crate::layout::diagram::{dash, layout, paintable, Diagram};
+use crate::layout::diagram::{layout, paintable, Diagram, Piece, KAPPA, MITER};
 use crate::layout::metrics::Measures;
-use crate::layout::{DocY, LayoutDoc, TextRun, ViewConfig};
+use crate::layout::{DecoRect, DocY, LayoutDoc, TextRun, ViewConfig};
 use crate::style::diagram::{Palette, Table};
 use crate::style::fonts::FontStore;
 use crate::style::theme::Theme;
 
-/// Writes the figures of a diagram in the content of a page. The top
-/// left corner of the diagram is `x` from the left edge of the sheet
-/// and `top` above its bottom edge. The opacity of a fill is a state
-/// the page declares, added to `alphas`.
-pub(super) fn figures(
+/// Writes figures of a diagram in the content of a page, under one
+/// transform. The top left corner of the diagram is `x` from the left
+/// edge of the sheet and `top` above its bottom edge. The opacity of a
+/// fill is a state the page declares, added to `alphas`.
+pub(super) fn figures<'a>(
     content: &mut Content,
     diagram: &Diagram,
+    figures: impl IntoIterator<Item = &'a Figure>,
     palette: &Palette,
     x: f32,
     top: f32,
@@ -38,12 +39,16 @@ pub(super) fn figures(
     content.save_state();
     // The units of the drawing, whose heights grow down the page.
     content.transform([diagram.scale, 0.0, 0.0, -diagram.scale, x, top]);
-    for figure in &diagram.figures {
+    // A PDF cuts the point of a corner past 10 widths of its line, and
+    // the painter past 4.
+    content.set_miter_limit(MITER);
+    for figure in figures {
         let fill = figure
             .fill
             .map(|ink| palette.ink(ink))
             .filter(|color| color.a > 0);
-        if (fill.is_none() && figure.line.is_none()) || !paintable(&figure.outline) {
+        let stroke = figure.line.and_then(|line| diagram.stroke(&line, palette));
+        if (fill.is_none() && stroke.is_none()) || !paintable(&figure.outline) {
             continue;
         }
         content.save_state();
@@ -56,15 +61,15 @@ pub(super) fn figures(
             }
             set_fill(content, color);
         }
-        if let Some(line) = figure.line {
-            set_stroke(content, palette.line(line.ink));
-            content.set_line_width(diagram.line_width(&line));
-            if let Some(pattern) = dash(&line) {
+        if let Some(stroke) = stroke {
+            set_stroke(content, stroke.color);
+            content.set_line_width(stroke.width);
+            if let Some(pattern) = stroke.dash {
                 content.set_dash_pattern(pattern, 0.0);
             }
         }
         path(content, &figure.outline);
-        match (fill.is_some(), figure.line.is_some()) {
+        match (fill.is_some(), stroke.is_some()) {
             (true, true) => content.fill_nonzero_and_stroke(),
             (true, false) => content.fill_nonzero(),
             _ => content.stroke(),
@@ -75,7 +80,7 @@ pub(super) fn figures(
 }
 
 /// The path of an outline, in the units of the drawing. A rounded
-/// corner is the one of the PDF's boxes (`draw_rect`).
+/// corner is a quarter of a circle, as the painter's.
 fn path(content: &mut Content, outline: &Outline) {
     match outline {
         &Outline::Rect {
@@ -216,8 +221,9 @@ struct Page<'a> {
 
 impl Page<'_> {
     /// Writes the page as `Builder::add_page_shaped` writes one of an
-    /// export: the sheet in the theme's page color, the figures, then
-    /// the text.
+    /// export: the sheet in the theme's page color, then the figures
+    /// and the labels of the diagram in the order of its drawing, then
+    /// the caption.
     fn write(
         &self,
         builder: &mut Builder,
@@ -230,6 +236,7 @@ impl Page<'_> {
         let mut out = LayoutDoc::default();
         self.diagram
             .emit_labels(self.palette, cfg, left, 0.0, 0, &mut out);
+        let labels = out.runs.len();
         let size = cfg.body_size * cfg.zoom;
         let row = cfg.measures.row(size);
         let under = DocY::from(self.diagram.height + row / 2.0);
@@ -260,25 +267,87 @@ impl Page<'_> {
         content.restore_state();
 
         let mut alphas = Vec::new();
-        figures(
-            &mut content,
-            self.diagram,
-            self.palette,
-            left,
-            device_y(0.0, 0.0, geometry),
-            &mut alphas,
-        );
-        for rect in &out.rects {
-            draw_rect(&mut content, rect, 0.0, geometry, &mut alphas);
-        }
         let mut used = Vec::new();
         let mut images = Vec::new();
-        for run in &out.runs {
+        let shapes = &self.diagram.shapes;
+        let mut runs = out.runs[..labels].iter();
+        let mut at = 0;
+        while at < shapes.len() {
+            // The figures up to the next label, under one transform.
+            let end = at
+                + shapes[at..]
+                    .iter()
+                    .take_while(|piece| matches!(piece, Piece::Figure(_)))
+                    .count();
+            if end > at {
+                let run = shapes[at..end].iter().filter_map(|piece| match piece {
+                    Piece::Figure(figure) => Some(figure),
+                    Piece::Label(_) => None,
+                });
+                figures(
+                    &mut content,
+                    self.diagram,
+                    run,
+                    self.palette,
+                    left,
+                    device_y(0.0, 0.0, geometry),
+                    &mut alphas,
+                );
+                at = end;
+                continue;
+            }
+            if let (Piece::Label(label), Some(run)) = (&shapes[at], runs.next()) {
+                // A turned label is written under a transform about the
+                // start of its baseline: clockwise on the page, whose
+                // heights grow downward where the sheet's grow upward.
+                let turned = label.turn != 0.0 && label.turn.is_finite();
+                if turned {
+                    let (sin, cos) = label.turn.to_radians().sin_cos();
+                    let (x, y) = (run.x, device_y(run.baseline, 0.0, geometry));
+                    content.save_state();
+                    content.transform([
+                        cos,
+                        -sin,
+                        sin,
+                        cos,
+                        x - (cos * x + sin * y),
+                        y - (cos * y - sin * x),
+                    ]);
+                }
+                if let Some((under, thick)) = label.underline() {
+                    let rect = DecoRect::fill(
+                        run.x,
+                        run.baseline + DocY::from(under),
+                        run.width,
+                        DocY::from(thick),
+                        run.color,
+                    );
+                    draw_rect(&mut content, &rect, 0.0, geometry, &mut alphas);
+                }
+                builder.draw_run(
+                    &mut content,
+                    doc,
+                    &out,
+                    run,
+                    None,
+                    0.0,
+                    geometry,
+                    fonts,
+                    &mut used,
+                    &mut images,
+                );
+                if turned {
+                    content.restore_state();
+                }
+            }
+            at += 1;
+        }
+        for caption in &out.runs[labels..] {
             builder.draw_run(
                 &mut content,
                 doc,
                 &out,
-                run,
+                caption,
                 None,
                 0.0,
                 geometry,
@@ -308,10 +377,11 @@ impl Page<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::layout::diagram::Text;
     use crate::style::theme::Rgba;
     use lopdf::content::Content as Read;
     use lopdf::{Document as Pdf, Object};
-    use oryx_mermaid::{Figure, Ink, Kind, Line};
+    use oryx_mermaid::{Ink, Kind, Line};
 
     const PIE: &str = "pie title Time of a key press\n\"Layout\" : 42\n\"Paint\" : 28\n";
 
@@ -345,6 +415,7 @@ mod tests {
         Ink {
             part: part as u16,
             author: None,
+            opacity: u8::MAX,
         }
     }
 
@@ -374,9 +445,85 @@ mod tests {
             width: 200.0,
             height: 100.0,
             scale,
-            figures,
-            labels: Vec::new(),
+            shapes: figures.into_iter().map(Piece::Figure).collect(),
         }
+    }
+
+    /// The operators written for the figures: what is between a
+    /// transform of the drawing's units and the end of its state.
+    fn figure_ops(ops: &[(String, Vec<f32>)]) -> Vec<(String, Vec<f32>)> {
+        let mut inside = Vec::new();
+        let mut depth = 0;
+        for (op, values) in ops {
+            if depth == 0 {
+                // The transform of a turned label has no scale.
+                if op == "cm" && values[1] == 0.0 && values[0] > 0.0 {
+                    depth = 1;
+                }
+                continue;
+            }
+            match op.as_str() {
+                "q" => depth += 1,
+                "Q" => depth -= 1,
+                _ => {}
+            }
+            if depth > 0 {
+                inside.push((op.clone(), values.clone()));
+            }
+        }
+        inside
+    }
+
+    /// The page of a sample for a diagram made by hand: its operators,
+    /// the left edge of the diagram and the sheet.
+    fn page_of(diagram: &Diagram) -> (Vec<(String, Vec<f32>)>, f32, PageGeometry) {
+        let mut fonts = FontStore::new();
+        let settings = ExportSettings::default();
+        let geometry = PageGeometry::new(settings.page, settings.orientation, settings.body_size);
+        let cfg = page_view(&settings);
+        let theme = Theme::default_dark();
+        let palette = Table::shipped().palette(diagram.kind, &theme);
+        let doc = Document::default();
+        let mut builder = Builder::new();
+        let page = Page {
+            diagram,
+            palette: &palette,
+            theme: &theme,
+            caption: "by hand",
+        };
+        page.write(&mut builder, &doc, &geometry, &cfg, &mut fonts);
+        let job = Job {
+            doc: &doc,
+            layout: &LayoutDoc::default(),
+            theme: &theme,
+            geometry: &geometry,
+            settings: &settings,
+            title: "By hand",
+            toc: &[],
+        };
+        let bytes = finish(builder, &job, &fonts)
+            .expect("the sample builds")
+            .expect("a memory builder answers bytes");
+        let ops = first_page(&Pdf::load_mem(&bytes).expect("the PDF reads"));
+        let left = centered(diagram, &geometry);
+        (ops, left, geometry)
+    }
+
+    /// The title of a pie as the layout of a sample gives it, to place
+    /// by hand.
+    fn title(text: &str) -> Text {
+        let mut fonts = FontStore::new();
+        let cfg = page_view(&ExportSettings::default());
+        let source = format!("pie title {text}\n\"A\" : 1\n");
+        let diagram = layout(&mut fonts, &cfg, &source, 4_000.0).unwrap();
+        diagram
+            .shapes
+            .into_iter()
+            .find_map(|piece| match piece {
+                Piece::Label(label) => Some(label),
+                Piece::Figure(_) => None,
+            })
+            .expect("a pie with a title has a label")
     }
 
     /// What `figures` writes for a diagram, and the opacities it asks
@@ -385,7 +532,15 @@ mod tests {
         let palette = Table::shipped().palette(Kind::Pie, &Theme::default_dark());
         let mut content = Content::new();
         let mut alphas = Vec::new();
-        figures(&mut content, diagram, &palette, 30.0, 700.0, &mut alphas);
+        figures(
+            &mut content,
+            diagram,
+            diagram.figures(),
+            &palette,
+            30.0,
+            700.0,
+            &mut alphas,
+        );
         (ops(&content.finish()), alphas)
     }
 
@@ -448,7 +603,7 @@ mod tests {
         assert_eq!(count(&ops, "f"), 5);
         assert_eq!(count(&ops, "S"), 2);
         let text = pdf.extract_text(&[1]).expect("the text is read");
-        for label in &diagram.labels {
+        for label in diagram.labels() {
             assert!(text.contains(&label.text), "{:?} in {text:?}", label.text);
         }
         assert!(text.contains("pie, dark"), "{text:?}");
@@ -471,23 +626,22 @@ mod tests {
                 assert_eq!(left, geometry.margin_x);
                 assert!(diagram.scale < unit, "{}", diagram.scale);
             }
-            // One transform for the figures: the scale of the diagram,
-            // the heights turned down the page, the corner of the
-            // diagram.
+            // Each run of figures between two labels is under one
+            // transform: the scale of the diagram, the heights turned
+            // down the page, the corner of the diagram.
             let frames: Vec<&Vec<f32>> = ops
                 .iter()
                 .filter(|(op, _)| op == "cm")
                 .map(|(_, values)| values)
                 .collect();
-            assert_eq!(frames.len(), 1);
-            assert!(
-                close(
-                    frames[0],
-                    &[diagram.scale, 0.0, 0.0, -diagram.scale, left, top]
-                ),
-                "{:?}",
-                frames[0]
-            );
+            // The slices with their lines, then each swatch.
+            assert_eq!(frames.len(), 3);
+            for frame in frames {
+                assert!(
+                    close(frame, &[diagram.scale, 0.0, 0.0, -diagram.scale, left, top]),
+                    "{frame:?}"
+                );
+            }
             // Each label starts where the layout put it from that
             // corner, at its size, and the caption follows them.
             let starts: Vec<&Vec<f32>> = ops
@@ -500,9 +654,9 @@ mod tests {
                 .filter(|(op, _)| op == "Tf")
                 .map(|(_, values)| values[0])
                 .collect();
-            assert_eq!(starts.len(), diagram.labels.len() + 1);
+            assert_eq!(starts.len(), diagram.labels().count() + 1);
             assert_eq!(sizes.len(), starts.len());
-            for ((start, size), label) in starts.iter().zip(&sizes).zip(&diagram.labels) {
+            for ((start, size), label) in starts.iter().zip(&sizes).zip(diagram.labels()) {
                 assert!(
                     close(&start[4..], &[left + label.x, top - label.baseline]),
                     "{:?} at {:?}",
@@ -522,12 +676,13 @@ mod tests {
     fn a_figure_has_the_color_of_its_part() {
         let (bytes, _, palette, _) = one_pie(11.0);
         let ops = first_page(&Pdf::load_mem(&bytes).unwrap());
-        let frame = ops.iter().position(|(op, _)| op == "cm").unwrap();
-        let fills: Vec<&Vec<f32>> = ops[frame..]
+        let figures = figure_ops(&ops);
+        let fills: Vec<&Vec<f32>> = figures
             .iter()
             .filter(|(op, _)| op == "rg")
             .map(|(_, values)| values)
             .collect();
+        assert_eq!(fills.len(), 4);
         // The two slices, then their swatches in the legend.
         for (fill, name) in fills
             .iter()
@@ -741,7 +896,130 @@ mod tests {
         );
         let (ops, _) = written(&diagram);
         let operators: Vec<&str> = ops.iter().map(|(op, _)| op.as_str()).collect();
-        assert_eq!(operators, ["q", "cm", "Q"]);
+        assert_eq!(operators, ["q", "cm", "M", "Q"]);
+        // The limit of a sharp corner is the painter's.
+        assert_eq!(ops[2].1, [MITER]);
+    }
+
+    #[test]
+    fn a_line_of_no_width_or_of_no_opacity_is_not_written() {
+        let red = author([255, 0, 0, 255]);
+        let boxed = || Outline::Rect {
+            x: 5.0,
+            y: 5.0,
+            width: 30.0,
+            height: 20.0,
+            radius: 0.0,
+        };
+        let with = |fill: Option<Ink>, ink: Ink, width: f32| Figure {
+            outline: boxed(),
+            fill,
+            line: Some(Line {
+                ink,
+                width,
+                dash: None,
+            }),
+        };
+        let diagram = of(
+            vec![
+                with(None, red, 0.0),
+                with(None, Ink { opacity: 0, ..red }, 2.0),
+                with(None, author([255, 0, 0, 0]), 2.0),
+                // A fill keeps its box, with no line around it.
+                with(Some(red), red, 0.0),
+            ],
+            1.0,
+        );
+        let (ops, _) = written(&diagram);
+        assert_eq!(count(&ops, "re"), 1);
+        assert_eq!(count(&ops, "f"), 1);
+        assert_eq!(count(&ops, "S") + count(&ops, "B") + count(&ops, "w"), 0);
+    }
+
+    #[test]
+    fn a_label_is_written_at_its_place_in_the_order_with_its_underline() {
+        let blue = author([0, 0, 255, 255]);
+        let cover = Piece::Figure(Figure {
+            outline: Outline::Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 200.0,
+                height: 100.0,
+                radius: 0.0,
+            },
+            fill: Some(blue),
+            line: None,
+        });
+        let label = Text {
+            x: 20.0,
+            baseline: 60.0,
+            ..title("<u>Under</u>")
+        };
+        let order = |shapes: Vec<Piece>| {
+            let diagram = Diagram {
+                shapes,
+                ..of(Vec::new(), 1.0)
+            };
+            let (ops, _, _) = page_of(&diagram);
+            // The fill of the box, by its color, and the first text.
+            let fill = ops
+                .iter()
+                .position(|(op, values)| op == "rg" && close(values, &[0.0, 0.0, 1.0]))
+                .unwrap();
+            let text = ops.iter().position(|(op, _)| op == "BT").unwrap();
+            // The sheet and the box are filled with `f`: what is filled
+            // between the box and the text is the underline.
+            let between = if fill < text {
+                ops[fill..text].iter().filter(|(op, _)| op == "f").count()
+            } else {
+                0
+            };
+            (fill < text, between)
+        };
+        // The box, then the label: the box, the underline, the text.
+        assert_eq!(
+            order(vec![cover.clone(), Piece::Label(label.clone())]),
+            (true, 2)
+        );
+        // The label, then the box, which covers it.
+        assert_eq!(order(vec![Piece::Label(label), cover]), (false, 0));
+    }
+
+    #[test]
+    fn a_turned_label_is_written_under_a_transform_about_its_start() {
+        let label = Text {
+            x: 100.0,
+            baseline: 80.0,
+            turn: -90.0,
+            ..title("Turned")
+        };
+        let diagram = Diagram {
+            shapes: vec![Piece::Label(label)],
+            ..of(Vec::new(), 1.0)
+        };
+        let (ops, left, geometry) = page_of(&diagram);
+        let (x, y) = (left + 100.0, geometry.height - geometry.margin_y - 80.0);
+        // A text that reads upward: what goes right goes up the sheet,
+        // and the start of the baseline stays where it is.
+        let frame = ops.iter().position(|(op, _)| op == "cm").unwrap();
+        assert!(
+            close(&ops[frame].1, &[0.0, 1.0, -1.0, 0.0, x + y, y - x]),
+            "{:?}",
+            ops[frame].1
+        );
+        assert_eq!(ops[frame - 1].0, "q");
+        // The run is written from that start, as a label that is not
+        // turned, and the state ends after it.
+        let start = ops[frame..]
+            .iter()
+            .position(|(op, _)| op == "Tm")
+            .map(|at| frame + at)
+            .unwrap();
+        assert!(close(&ops[start].1[4..], &[x, y]), "{:?}", ops[start].1);
+        let end = ops[start..].iter().position(|(op, _)| op == "ET").unwrap();
+        assert_eq!(ops[start + end + 1].0, "Q");
+        // The caption after it is under no transform.
+        assert_eq!(count(&ops, "cm"), 1);
     }
 
     #[test]

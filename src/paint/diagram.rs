@@ -1,17 +1,21 @@
-//! The painter of a diagram's figures, and the picture of one diagram
-//! alone.
+//! The painter of a diagram, and the picture of one diagram alone.
 //!
 //! A figure has a geometry in the units of its drawing and names a part
 //! of the diagram. The painter scales it to the page and takes its
-//! color from the palette of the open theme. The labels are text: the
-//! page paints them as runs.
+//! color from the palette of the open theme. A label is text, painted
+//! as the page paints a run. The figures and the labels are painted in
+//! the order of the drawing: a figure can cover a label before it.
 
-use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Rect, Stroke, StrokeDash, Transform};
+use cosmic_text::{Attrs, Buffer, Color, Family, Metrics, Shaping, Style, Weight};
+use tiny_skia::{
+    FillRule, FilterQuality, Paint, PathBuilder, Pixmap, PixmapPaint, Rect, Stroke, StrokeDash,
+    Transform,
+};
 
-use oryx_mermaid::{Outline, Seg};
+use oryx_mermaid::{Figure, Outline, Seg};
 
 use crate::doc::model::Document;
-use crate::layout::diagram::{dash, paintable, Diagram};
+use crate::layout::diagram::{paintable, Diagram, Piece, Text, KAPPA, MITER};
 use crate::layout::{LayoutDoc, TextRun, ViewConfig};
 use crate::style::diagram::Palette;
 use crate::style::fonts::FontStore;
@@ -20,36 +24,80 @@ use crate::style::theme::Theme;
 /// The room around a diagram in its picture, in pixels.
 const MARGIN: f32 = 16.0;
 
-/// Paints the figures of a diagram, the diagram's top left corner at
-/// (`x`, `y`) of the pixmap.
-pub fn figures(pixmap: &mut Pixmap, diagram: &Diagram, palette: &Palette, x: f32, y: f32) {
+/// The most pixels of the picture a turned label is drawn on.
+const TURNED_MOST: f32 = 16_000_000.0;
+
+/// Paints a diagram, its top left corner at (`x`, `y`) of the pixmap:
+/// the figures and the labels, in the order of the drawing.
+pub fn paint(
+    pixmap: &mut Pixmap,
+    fonts: &mut FontStore,
+    cfg: &ViewConfig,
+    diagram: &Diagram,
+    palette: &Palette,
+    x: f32,
+    y: f32,
+) {
     let transform = Transform::from_scale(diagram.scale, diagram.scale).post_translate(x, y);
+    let mut out = LayoutDoc::default();
+    diagram.emit_labels(palette, cfg, x, f64::from(y), 0, &mut out);
+    let doc = Document::default();
+    let mut runs = out.runs.iter();
+    for piece in &diagram.shapes {
+        match piece {
+            Piece::Figure(shape) => figure(pixmap, diagram, palette, shape, transform),
+            Piece::Label(label) => {
+                let Some(run) = runs.next() else {
+                    continue;
+                };
+                let row = cfg.measures.row(run.size);
+                let (text, family) = (out.run_text(&doc, run), out.run_family(run));
+                if label.turn == 0.0 {
+                    underline(pixmap, label, run);
+                    super::band::draw_run(pixmap, fonts, run, text, family, row, 0.0);
+                } else {
+                    draw_turned(pixmap, fonts, run, text, family, row, label);
+                }
+            }
+        }
+    }
+}
+
+/// Paints one figure: its fill, then its line.
+fn figure(
+    pixmap: &mut Pixmap,
+    diagram: &Diagram,
+    palette: &Palette,
+    figure: &Figure,
+    transform: Transform,
+) {
+    if !paintable(&figure.outline) {
+        return;
+    }
+    let Some(path) = outline(&figure.outline) else {
+        return;
+    };
     let mut paint = Paint {
         anti_alias: true,
         ..Paint::default()
     };
-    for figure in &diagram.figures {
-        if !paintable(&figure.outline) {
-            continue;
-        }
-        let Some(path) = outline(&figure.outline) else {
-            continue;
+    if let Some(ink) = figure.fill {
+        let color = palette.ink(ink);
+        paint.set_color_rgba8(color.r, color.g, color.b, color.a);
+        pixmap.fill_path(&path, &paint, FillRule::Winding, transform, None);
+    }
+    if let Some(line) = figure.line.and_then(|line| diagram.stroke(&line, palette)) {
+        let color = line.color;
+        paint.set_color_rgba8(color.r, color.g, color.b, color.a);
+        let stroke = Stroke {
+            width: line.width,
+            miter_limit: MITER,
+            dash: line
+                .dash
+                .and_then(|[dash, gap]| StrokeDash::new(vec![dash, gap], 0.0)),
+            ..Stroke::default()
         };
-        if let Some(ink) = figure.fill {
-            let color = palette.ink(ink);
-            paint.set_color_rgba8(color.r, color.g, color.b, color.a);
-            pixmap.fill_path(&path, &paint, FillRule::Winding, transform, None);
-        }
-        if let Some(line) = figure.line {
-            let color = palette.line(line.ink);
-            paint.set_color_rgba8(color.r, color.g, color.b, color.a);
-            let stroke = Stroke {
-                width: diagram.line_width(&line),
-                dash: dash(&line).and_then(|[dash, gap]| StrokeDash::new(vec![dash, gap], 0.0)),
-                ..Stroke::default()
-            };
-            pixmap.stroke_path(&path, &paint, &stroke, transform, None);
-        }
+        pixmap.stroke_path(&path, &paint, &stroke, transform, None);
     }
 }
 
@@ -69,17 +117,21 @@ fn outline(outline: &Outline) -> Option<tiny_skia::Path> {
             if r <= 0.0 {
                 return Some(PathBuilder::from_rect(rect));
             }
-            // The corners of the page's boxes (`rect_path`).
+            // A corner is a quarter of a circle, the one the PDF
+            // writer draws: a box whose radius is half its height has
+            // round ends in both.
+            let k = r * (1.0 - KAPPA);
+            let (right, bottom) = (x + width, y + height);
             let mut pb = PathBuilder::new();
             pb.move_to(x + r, y);
-            pb.line_to(x + width - r, y);
-            pb.quad_to(x + width, y, x + width, y + r);
-            pb.line_to(x + width, y + height - r);
-            pb.quad_to(x + width, y + height, x + width - r, y + height);
-            pb.line_to(x + r, y + height);
-            pb.quad_to(x, y + height, x, y + height - r);
+            pb.line_to(right - r, y);
+            pb.cubic_to(right - k, y, right, y + k, right, y + r);
+            pb.line_to(right, bottom - r);
+            pb.cubic_to(right, bottom - k, right - k, bottom, right - r, bottom);
+            pb.line_to(x + r, bottom);
+            pb.cubic_to(x + k, bottom, x, bottom - k, x, bottom - r);
             pb.line_to(x, y + r);
-            pb.quad_to(x, y, x + r, y);
+            pb.cubic_to(x, y + k, x + k, y, x + r, y);
             pb.close();
             pb.finish()
         }
@@ -108,11 +160,167 @@ fn outline(outline: &Outline) -> Option<tiny_skia::Path> {
     }
 }
 
+/// Paints the underline of a label that is not turned, under its run.
+fn underline(pixmap: &mut Pixmap, label: &Text, run: &TextRun) {
+    let Some((under, thick)) = label.underline() else {
+        return;
+    };
+    let Some(rect) = Rect::from_xywh(run.x, run.baseline as f32 + under, run.width, thick) else {
+        return;
+    };
+    let mut paint = Paint {
+        anti_alias: false,
+        ..Paint::default()
+    };
+    paint.set_color_rgba8(run.color.r, run.color.g, run.color.b, run.color.a);
+    pixmap.fill_rect(rect, &paint, Transform::identity(), None);
+}
+
+/// Paints the run of a label that is turned about the start of its
+/// baseline. The run is drawn on a picture of its own, with its
+/// underline, and that picture is drawn turned. A quarter turn moves
+/// each pixel to a pixel. For another angle the run is drawn at twice
+/// its size and scaled down as it turns, which keeps its edges sharp.
+/// The run is shaped as `band::draw_run` shapes it.
+fn draw_turned(
+    pixmap: &mut Pixmap,
+    fonts: &mut FontStore,
+    run: &TextRun,
+    text: &str,
+    family: &str,
+    row: f32,
+    label: &Text,
+) {
+    if !label.turn.is_finite() {
+        return;
+    }
+    let quarters = label.turn / 90.0;
+    let quarter = quarters.fract() == 0.0;
+    let scale: f32 = if quarter { 1.0 } else { 2.0 };
+    let size = run.size * scale;
+    let mut buffer = Buffer::new(&mut fonts.font_system, Metrics::new(size, row * scale));
+    buffer.set_size(&mut fonts.font_system, None, None);
+    let mut attrs = Attrs::new()
+        .family(Family::Name(family))
+        .weight(Weight(run.weight));
+    if run.italic {
+        attrs = attrs.style(Style::Italic);
+    }
+    buffer.set_text(
+        &mut fonts.font_system,
+        &crate::style::fonts::shapable(text),
+        &attrs,
+        Shaping::Advanced,
+        None,
+    );
+    buffer.shape_until_scroll(&mut fonts.font_system, false);
+    // The baseline in the buffer, and where a right-to-left run starts
+    // in its width.
+    let (line_y, anchor) = buffer.layout_runs().next().map_or((size, 0.0), |line| {
+        let anchor = if line.rtl {
+            run.width * scale - line.line_w
+        } else {
+            0.0
+        };
+        (line.line_y, anchor)
+    });
+
+    // Room around the run for what a glyph draws outside its advance.
+    let pad = size.ceil();
+    let width = (run.width * scale).ceil() + 2.0 * pad;
+    let height = (row * scale).ceil() + 2.0 * pad;
+    if width.is_nan() || height.is_nan() || width * height > TURNED_MOST {
+        return;
+    }
+    let Some(mut own) = Pixmap::new(width as u32, height as u32) else {
+        return;
+    };
+    // The start of the baseline on that picture. A quarter turn keeps
+    // it on a whole pixel, so that a pixel goes to a pixel.
+    let baseline = if quarter {
+        pad + line_y.round()
+    } else {
+        pad + line_y
+    };
+    if let Some((under, thick)) = label.underline() {
+        if let Some(rect) = Rect::from_xywh(
+            pad,
+            baseline + under * scale,
+            run.width * scale,
+            thick * scale,
+        ) {
+            let mut paint = Paint {
+                anti_alias: false,
+                ..Paint::default()
+            };
+            paint.set_color_rgba8(run.color.r, run.color.g, run.color.b, run.color.a);
+            own.fill_rect(rect, &paint, Transform::identity(), None);
+        }
+    }
+    let (own_width, own_height) = (own.width() as i32, own.height() as i32);
+    let (left, top) = ((pad + anchor) as i32, pad as i32);
+    let data = own.data_mut();
+    buffer.draw(
+        &mut fonts.font_system,
+        &mut fonts.swash,
+        Color::rgba(run.color.r, run.color.g, run.color.b, run.color.a),
+        |x, y, w, h, c| {
+            let alpha = u32::from(c.a());
+            if alpha == 0 {
+                return;
+            }
+            // The glyph over what is there, on pixels that hold their
+            // color times their opacity.
+            let over = |glyph: u8, under: u8| {
+                ((u32::from(glyph) * alpha + u32::from(under) * (255 - alpha) + 127) / 255) as u8
+            };
+            for py in 0..h as i32 {
+                for px in 0..w as i32 {
+                    let (tx, ty) = (left + x + px, top + y + py);
+                    if tx < 0 || ty < 0 || tx >= own_width || ty >= own_height {
+                        continue;
+                    }
+                    let i = ((ty * own_width + tx) * 4) as usize;
+                    data[i] = over(c.r(), data[i]);
+                    data[i + 1] = over(c.g(), data[i + 1]);
+                    data[i + 2] = over(c.b(), data[i + 2]);
+                    data[i + 3] = over(255, data[i + 3]);
+                }
+            }
+        },
+    );
+
+    // The turn, clockwise on a page whose heights grow downward. A
+    // quarter turn has whole numbers, and lands on a whole pixel.
+    let (sin, cos) = if quarter {
+        [(0.0, 1.0), (1.0, 0.0), (0.0, -1.0), (-1.0, 0.0)][(quarters as i64).rem_euclid(4) as usize]
+    } else {
+        label.turn.to_radians().sin_cos()
+    };
+    let (to_x, to_y) = if quarter {
+        (run.x.round(), (run.baseline as f32).round())
+    } else {
+        (run.x, run.baseline as f32)
+    };
+    let transform = Transform::from_translate(-pad, -baseline)
+        .post_scale(1.0 / scale, 1.0 / scale)
+        .post_concat(Transform::from_row(cos, sin, -sin, cos, 0.0, 0.0))
+        .post_translate(to_x, to_y);
+    let paint = PixmapPaint {
+        quality: if quarter {
+            FilterQuality::Nearest
+        } else {
+            FilterQuality::Bilinear
+        },
+        ..PixmapPaint::default()
+    };
+    pixmap.draw_pixmap(0, 0, own.as_ref(), &paint, transform, None);
+}
+
 /// The picture of one diagram alone, on the color of the theme's page
 /// with a margin around it: what a sheet shows of a look. `caption` is
 /// a line under the diagram in the page's text color, and can be
-/// empty. The labels are painted as the page paints its runs. None
-/// when the picture has no room in memory.
+/// empty. None when the picture has no room in memory.
 pub fn picture(
     diagram: &Diagram,
     palette: &Palette,
@@ -121,19 +329,30 @@ pub fn picture(
     cfg: &ViewConfig,
     caption: &str,
 ) -> Option<Pixmap> {
-    let mut out = LayoutDoc::default();
-    diagram.emit_labels(palette, cfg, MARGIN, f64::from(MARGIN), 0, &mut out);
-    let mut height = diagram.height + 2.0 * MARGIN;
+    let size = cfg.body_size * cfg.zoom;
+    let row = cfg.measures.row(size);
+    let under = diagram.height + MARGIN;
+    let height = if caption.is_empty() {
+        under + MARGIN
+    } else {
+        under + MARGIN + row
+    };
+    let width = (diagram.width + 2.0 * MARGIN).ceil().max(1.0) as u32;
+    let mut pixmap = Pixmap::new(width, height.ceil().max(1.0) as u32)?;
+    let ground = theme.surface.background;
+    pixmap.fill(tiny_skia::Color::from_rgba8(
+        ground.r, ground.g, ground.b, 255,
+    ));
+    paint(&mut pixmap, fonts, cfg, diagram, palette, MARGIN, MARGIN);
     if !caption.is_empty() {
-        let size = cfg.body_size * cfg.zoom;
-        let row = cfg.measures.row(size);
+        let mut out = LayoutDoc::default();
         let text = out.side_ref(caption);
         let family = out.family_id(&cfg.body_family);
-        out.runs.push(TextRun {
+        let run = TextRun {
             text,
             x: MARGIN,
-            y: f64::from(height - MARGIN),
-            baseline: f64::from(height - MARGIN + 0.75 * row),
+            y: f64::from(under),
+            baseline: f64::from(under + 0.75 * row),
             width: 0.0,
             size,
             rise: 0.0,
@@ -144,36 +363,14 @@ pub fn picture(
             color: theme.surface.foreground,
             block: 0,
             span: usize::MAX,
-        });
-        height += row;
-    }
-    let width = (diagram.width + 2.0 * MARGIN).ceil().max(1.0) as u32;
-    let mut pixmap = Pixmap::new(width, height.ceil().max(1.0) as u32)?;
-    let ground = theme.surface.background;
-    pixmap.fill(tiny_skia::Color::from_rgba8(
-        ground.r, ground.g, ground.b, 255,
-    ));
-    figures(&mut pixmap, diagram, palette, MARGIN, MARGIN);
-    let mut paint = Paint {
-        anti_alias: false,
-        ..Paint::default()
-    };
-    for rect in &out.rects {
-        paint.set_color_rgba8(rect.color.r, rect.color.g, rect.color.b, rect.color.a);
-        if let Some(whole) = Rect::from_xywh(rect.x, rect.y as f32, rect.width, rect.height as f32)
-        {
-            pixmap.fill_rect(whole, &paint, Transform::identity(), None);
-        }
-    }
-    let doc = Document::default();
-    for run in &out.runs {
+        };
         super::band::draw_run(
             &mut pixmap,
             fonts,
-            run,
-            out.run_text(&doc, run),
-            out.run_family(run),
-            cfg.measures.row(run.size),
+            &run,
+            caption,
+            &cfg.body_family,
+            row,
             0.0,
         );
     }
@@ -186,15 +383,42 @@ mod tests {
     use crate::layout::diagram::layout;
     use crate::style::diagram::Table;
     use crate::style::theme::Rgba;
-    use oryx_mermaid::{Ink, Kind};
+    use oryx_mermaid::{Ink, Kind, Line};
 
     fn part(name: &str) -> Ink {
         let part = Kind::Pie.parts().iter().position(|p| *p == name).unwrap();
         Ink {
             part: part as u16,
             author: None,
+            opacity: u8::MAX,
         }
     }
+
+    fn author(color: [u8; 4]) -> Ink {
+        Ink {
+            author: Some(color),
+            ..part("outline")
+        }
+    }
+
+    const RED: Rgba = Rgba {
+        r: 255,
+        g: 0,
+        b: 0,
+        a: 255,
+    };
+    const BLUE: Rgba = Rgba {
+        r: 0,
+        g: 0,
+        b: 255,
+        a: 255,
+    };
+    const CLEAR: Rgba = Rgba {
+        r: 0,
+        g: 0,
+        b: 0,
+        a: 0,
+    };
 
     fn pixel(pixmap: &Pixmap, x: f32, y: f32) -> Rgba {
         let color = pixmap.pixel(x as u32, y as u32).unwrap();
@@ -222,14 +446,92 @@ mod tests {
         found
     }
 
+    /// A diagram of shapes made by hand, 200 by 200, at a scale.
+    fn of(shapes: Vec<Piece>, scale: f32) -> Diagram {
+        Diagram {
+            kind: Kind::Pie,
+            width: 200.0,
+            height: 200.0,
+            scale,
+            shapes,
+        }
+    }
+
+    fn filled(outline: Outline, ink: Ink) -> Piece {
+        Piece::Figure(Figure {
+            outline,
+            fill: Some(ink),
+            line: None,
+        })
+    }
+
+    fn boxed(x: f32, y: f32, width: f32, height: f32, radius: f32) -> Outline {
+        Outline::Rect {
+            x,
+            y,
+            width,
+            height,
+            radius,
+        }
+    }
+
+    /// A pixmap with what `paint` draws of a diagram from its corner.
+    fn painted(diagram: &Diagram, ground: Option<Rgba>) -> Pixmap {
+        let mut fonts = FontStore::new();
+        let cfg = ViewConfig::default();
+        let palette = Table::shipped().palette(Kind::Pie, &Theme::default_dark());
+        let mut pixmap = Pixmap::new(200, 200).unwrap();
+        if let Some(ground) = ground {
+            pixmap.fill(tiny_skia::Color::from_rgba8(
+                ground.r, ground.g, ground.b, ground.a,
+            ));
+        }
+        paint(&mut pixmap, &mut fonts, &cfg, diagram, &palette, 0.0, 0.0);
+        pixmap
+    }
+
+    /// The title of a pie as the layout gives it, to place by hand.
+    fn title(text: &str) -> Text {
+        let mut fonts = FontStore::new();
+        let cfg = ViewConfig::default();
+        let source = format!("pie title {text}\n\"A\" : 1\n");
+        let diagram = layout(&mut fonts, &cfg, &source, 4_000.0).unwrap();
+        diagram
+            .shapes
+            .into_iter()
+            .find_map(|piece| match piece {
+                Piece::Label(label) => Some(label),
+                Piece::Figure(_) => None,
+            })
+            .expect("a pie with a title has a label")
+    }
+
+    /// The box of the pixels that are not the ground: left, top, right
+    /// and bottom, the last two past the ink.
+    fn ink_box(pixmap: &Pixmap, ground: Rgba) -> (u32, u32, u32, u32) {
+        let (mut left, mut top, mut right, mut bottom) = (u32::MAX, u32::MAX, 0, 0);
+        for y in 0..pixmap.height() {
+            for x in 0..pixmap.width() {
+                if pixel(pixmap, x as f32, y as f32) != ground {
+                    left = left.min(x);
+                    top = top.min(y);
+                    right = right.max(x + 1);
+                    bottom = bottom.max(y + 1);
+                }
+            }
+        }
+        (left, top, right, bottom)
+    }
+
     #[test]
     fn a_pie_is_painted_in_the_colors_of_its_parts() {
         let mut fonts = FontStore::new();
         let cfg = ViewConfig::default();
         let theme = Theme::default_dark();
         // Two halves: the first slice is the right one, the second the
-        // left one. The pie has a radius of 185 units and a margin of
-        // 40 in its drawing.
+        // left one. The pie has a radius of 185 units, and its center
+        // is 225.5 units from the corner of its drawing: the margin of
+        // 40, half its line, and its radius.
         let diagram = layout(&mut fonts, &cfg, "pie\n\"A\" : 1\n\"B\" : 1\n", 4_000.0).unwrap();
         let palette = Table::shipped().palette(diagram.kind, &theme);
         let pixmap = picture(&diagram, &palette, &theme, &mut fonts, &cfg, "").unwrap();
@@ -247,27 +549,34 @@ mod tests {
         };
         let opaque = |color: Rgba| Rgba { a: 255, ..color };
         assert_eq!(
-            at(225.0 + 60.0, 225.0 - 60.0),
+            at(225.5 + 60.0, 225.5 - 60.0),
             opaque(palette.ink(part("slice-1")))
         );
         assert_eq!(
-            at(225.0 - 60.0, 225.0 - 60.0),
+            at(225.5 - 60.0, 225.5 - 60.0),
             opaque(palette.ink(part("slice-2")))
         );
         assert_eq!(at(10.0, 10.0), theme.surface.background);
-        // The line between the two halves, down the middle of the pie.
-        let line = opaque(palette.ink(part("slice-line")));
+        // The line between the two halves, down the middle of the pie:
+        // a row across it has pixels that are neither half's color.
         let middle = (
-            MARGIN + 223.0 * diagram.scale,
+            MARGIN + 215.5 * diagram.scale,
             MARGIN + 100.0 * diagram.scale,
-            4.0 * diagram.scale,
+            20.0 * diagram.scale,
             1.0,
         );
-        assert!(count(&pixmap, middle, line) >= 1);
+        let halves = count(&pixmap, middle, opaque(palette.ink(part("slice-1"))))
+            + count(&pixmap, middle, opaque(palette.ink(part("slice-2"))));
+        let columns = (middle.0 + middle.2).ceil() as usize - middle.0.floor() as usize;
+        let rows = (middle.1 + middle.3).ceil() as usize - middle.1.floor() as usize;
+        assert!(
+            halves > 0 && halves < columns * rows,
+            "{halves} of {columns} by {rows}"
+        );
         // The swatch of the second row of the legend, at the right of
         // the pie, and a label's ink.
         assert_eq!(at(425.0, 236.0), opaque(palette.ink(part("slice-2"))));
-        let label = &diagram.labels[0];
+        let label = diagram.labels().next().unwrap();
         let ink = (
             MARGIN + label.x,
             MARGIN + label.baseline - label.ascent,
@@ -300,45 +609,20 @@ mod tests {
 
     #[test]
     fn a_rounded_box_an_ellipse_and_a_dashed_path_are_painted() {
-        use oryx_mermaid::{Figure, Line};
-        let theme = Theme::default_dark();
-        let palette = Table::shipped().palette(Kind::Pie, &theme);
-        let red = Ink {
-            author: Some([255, 0, 0, 255]),
-            ..part("outline")
-        };
-        let blue = Ink {
-            author: Some([0, 0, 255, 255]),
-            ..part("outline")
-        };
-        let diagram = Diagram {
-            kind: Kind::Pie,
-            width: 200.0,
-            height: 100.0,
-            scale: 2.0,
-            figures: vec![
-                Figure {
-                    outline: Outline::Rect {
-                        x: 5.0,
-                        y: 5.0,
-                        width: 30.0,
-                        height: 20.0,
-                        radius: 6.0,
-                    },
-                    fill: Some(red),
-                    line: None,
-                },
-                Figure {
-                    outline: Outline::Ellipse {
+        let red = author([255, 0, 0, 255]);
+        let diagram = of(
+            vec![
+                filled(boxed(5.0, 5.0, 30.0, 20.0, 6.0), red),
+                filled(
+                    Outline::Ellipse {
                         cx: 70.0,
                         cy: 15.0,
                         rx: 20.0,
                         ry: 10.0,
                     },
-                    fill: Some(blue),
-                    line: None,
-                },
-                Figure {
+                    author([0, 0, 255, 255]),
+                ),
+                Piece::Figure(Figure {
                     outline: Outline::Path(vec![
                         Seg::Move { x: 5.0, y: 40.0 },
                         Seg::Line { x: 95.0, y: 40.0 },
@@ -349,74 +633,53 @@ mod tests {
                         width: 2.0,
                         dash: Some([10.0, 10.0]),
                     }),
-                },
+                }),
             ],
-            labels: Vec::new(),
-        };
-        let mut pixmap = Pixmap::new(200, 100).unwrap();
-        figures(&mut pixmap, &diagram, &palette, 0.0, 0.0);
-        let red = Rgba {
-            r: 255,
-            g: 0,
-            b: 0,
-            a: 255,
-        };
-        let blue = Rgba {
-            r: 0,
-            g: 0,
-            b: 255,
-            a: 255,
-        };
-        let clear = Rgba {
-            r: 0,
-            g: 0,
-            b: 0,
-            a: 0,
-        };
+            2.0,
+        );
+        let pixmap = painted(&diagram, None);
         // The middle of the box is filled, its rounded corner is not.
-        assert_eq!(pixel(&pixmap, 40.0, 30.0), red);
-        assert_eq!(pixel(&pixmap, 11.0, 11.0), clear);
+        assert_eq!(pixel(&pixmap, 40.0, 30.0), RED);
+        assert_eq!(pixel(&pixmap, 11.0, 11.0), CLEAR);
         // The ellipse: its middle, and a corner of its box.
-        assert_eq!(pixel(&pixmap, 140.0, 30.0), blue);
-        assert_eq!(pixel(&pixmap, 102.0, 12.0), clear);
+        assert_eq!(pixel(&pixmap, 140.0, 30.0), BLUE);
+        assert_eq!(pixel(&pixmap, 102.0, 12.0), CLEAR);
         // The dashed line, 4 px thick: a dash, then a gap.
-        assert_eq!(pixel(&pixmap, 20.0, 80.0), red);
-        assert_eq!(pixel(&pixmap, 40.0, 80.0), clear);
-        assert_eq!(pixel(&pixmap, 60.0, 80.0), red);
+        assert_eq!(pixel(&pixmap, 20.0, 80.0), RED);
+        assert_eq!(pixel(&pixmap, 40.0, 80.0), CLEAR);
+        assert_eq!(pixel(&pixmap, 60.0, 80.0), RED);
+    }
+
+    #[test]
+    fn a_corner_is_a_quarter_of_a_circle() {
+        // A box whose radius is half its height: its end is half a
+        // circle of radius 100 around (100, 100). On the diagonal of
+        // the corner the circle passes at 29.3 from each edge. One
+        // curve with the corner as its control point, the page's own
+        // corner, passes at 25.
+        let diagram = of(
+            vec![filled(
+                boxed(0.0, 0.0, 400.0, 200.0, 100.0),
+                author([255, 0, 0, 255]),
+            )],
+            1.0,
+        );
+        let pixmap = painted(&diagram, None);
+        assert_eq!(pixel(&pixmap, 27.0, 27.0), CLEAR);
+        assert_eq!(pixel(&pixmap, 31.0, 31.0), RED);
+        assert_eq!(pixel(&pixmap, 1.0, 100.0), RED);
     }
 
     #[test]
     fn the_opacity_of_a_line_is_a_mix_with_the_page() {
-        use oryx_mermaid::{Figure, Line};
         let theme = Theme::default_dark();
         let palette = Table::shipped().palette(Kind::Pie, &theme);
-        let blue = Ink {
-            author: Some([0, 0, 255, 255]),
-            ..part("outline")
-        };
-        let faint = Ink {
-            author: Some([255, 0, 0, 128]),
-            ..part("outline")
-        };
+        let faint = author([255, 0, 0, 128]);
         // A line at half opacity across a blue box.
-        let diagram = Diagram {
-            kind: Kind::Pie,
-            width: 100.0,
-            height: 100.0,
-            scale: 1.0,
-            figures: vec![
-                Figure {
-                    outline: Outline::Rect {
-                        x: 10.0,
-                        y: 10.0,
-                        width: 80.0,
-                        height: 80.0,
-                        radius: 0.0,
-                    },
-                    fill: Some(blue),
-                    line: None,
-                },
-                Figure {
+        let diagram = of(
+            vec![
+                filled(boxed(10.0, 10.0, 80.0, 80.0, 0.0), author([0, 0, 255, 255])),
+                Piece::Figure(Figure {
                     outline: Outline::Path(vec![
                         Seg::Move { x: 0.0, y: 50.0 },
                         Seg::Line { x: 100.0, y: 50.0 },
@@ -427,12 +690,11 @@ mod tests {
                         width: 6.0,
                         dash: None,
                     }),
-                },
+                }),
             ],
-            labels: Vec::new(),
-        };
-        let mut pixmap = Pixmap::new(100, 100).unwrap();
-        figures(&mut pixmap, &diagram, &palette, 0.0, 0.0);
+            1.0,
+        );
+        let pixmap = painted(&diagram, None);
         // On the box as beside it, the line has the color the PDF
         // writes: no blue shows through.
         let mixed = palette.line(faint);
@@ -442,37 +704,162 @@ mod tests {
     }
 
     #[test]
-    fn a_line_is_a_pixel_wide_at_least_and_a_dash_is_one_a_painter_draws() {
-        use oryx_mermaid::Line;
-        let line = |width: f32, dash: Option<[f32; 2]>| Line {
-            ink: part("outline"),
-            width,
-            dash,
+    fn a_line_of_no_width_or_of_no_opacity_is_not_painted() {
+        let across = |ink: Ink, width: f32| {
+            Piece::Figure(Figure {
+                outline: Outline::Path(vec![
+                    Seg::Move { x: 0.0, y: 50.0 },
+                    Seg::Line { x: 200.0, y: 50.0 },
+                ]),
+                fill: None,
+                line: Some(Line {
+                    ink,
+                    width,
+                    dash: None,
+                }),
+            })
         };
-        let diagram = |scale: f32| Diagram {
-            kind: Kind::Pie,
-            width: 10.0,
-            height: 10.0,
-            scale,
-            figures: Vec::new(),
-            labels: Vec::new(),
+        let red = author([255, 0, 0, 255]);
+        let hidden = of(
+            vec![
+                across(red, 0.0),
+                across(Ink { opacity: 0, ..red }, 4.0),
+                across(author([255, 0, 0, 0]), 4.0),
+            ],
+            1.0,
+        );
+        let pixmap = painted(&hidden, None);
+        assert_eq!(count(&pixmap, (0.0, 0.0, 200.0, 200.0), CLEAR), 40_000);
+        let shown = painted(&of(vec![across(red, 4.0)], 1.0), None);
+        assert_eq!(pixel(&shown, 100.0, 50.0), RED);
+    }
+
+    #[test]
+    fn the_figures_and_the_labels_are_painted_in_their_order() {
+        // An underlined label and a blue box that covers its place.
+        let label = Text {
+            x: 20.0,
+            baseline: 100.0,
+            ..title("<u>Under</u>")
         };
-        // In the units of the drawing: a line of one unit is two units
-        // wide on a diagram at half its size, a pixel on the page.
-        assert_eq!(diagram(0.5).line_width(&line(1.0, None)), 2.0);
-        assert_eq!(diagram(2.0).line_width(&line(1.0, None)), 1.0);
-        assert_eq!(diagram(2.0).line_width(&line(0.1, None)), 0.5);
-        assert_eq!(dash(&line(1.0, Some([4.0, 2.0]))), Some([4.0, 2.0]));
-        assert_eq!(dash(&line(1.0, Some([0.0, 2.0]))), Some([0.0, 2.0]));
-        assert_eq!(dash(&line(1.0, None)), None);
-        for wrong in [
-            [0.0, 0.0],
-            [-1.0, 2.0],
-            [2.0, -1.0],
-            [f32::NAN, 1.0],
-            [f32::INFINITY, 1.0],
-        ] {
-            assert_eq!(dash(&line(1.0, Some(wrong))), None, "{wrong:?}");
+        let palette = Table::shipped().palette(Kind::Pie, &Theme::default_dark());
+        let text = palette.text(label.ink);
+        let (under, thick) = label.underline().unwrap();
+        let line = (label.x, label.baseline + under, label.width, thick);
+        let cover = || filled(boxed(0.0, 0.0, 200.0, 200.0, 0.0), author([0, 0, 255, 255]));
+        // The box first: the label and its underline show on it.
+        let over = painted(&of(vec![cover(), Piece::Label(label.clone())], 1.0), None);
+        assert!(count(&over, line, text) as f32 >= 0.8 * label.width * thick.floor());
+        let glyphs = (
+            label.x,
+            label.baseline - label.ascent,
+            label.width,
+            label.ascent,
+        );
+        assert!(count(&over, glyphs, text) > 5);
+        // The box last: it covers both.
+        let hidden = painted(&of(vec![Piece::Label(label), cover()], 1.0), None);
+        assert_eq!(count(&hidden, (0.0, 0.0, 200.0, 200.0), BLUE), 40_000);
+    }
+
+    #[test]
+    fn a_quarter_turn_moves_each_pixel_of_a_label_to_a_pixel() {
+        let ground = Rgba {
+            r: 20,
+            g: 30,
+            b: 40,
+            a: 255,
+        };
+        let label = title("<u>Turned</u>");
+        let plain = painted(
+            &of(
+                vec![Piece::Label(Text {
+                    x: 20.0,
+                    baseline: 100.0,
+                    ..label.clone()
+                })],
+                1.0,
+            ),
+            Some(ground),
+        );
+        // The same label turned to read upward, from (100, 180).
+        let turned = painted(
+            &of(
+                vec![Piece::Label(Text {
+                    x: 100.0,
+                    baseline: 180.0,
+                    turn: -90.0,
+                    ..label
+                })],
+                1.0,
+            ),
+            Some(ground),
+        );
+        let (left, top, right, bottom) = ink_box(&plain, ground);
+        let (turned_left, turned_top, turned_right, turned_bottom) = ink_box(&turned, ground);
+        assert!(
+            right > left + 20 && bottom > top + 5,
+            "the plain label has ink"
+        );
+        // The box of the ink is turned: as wide as it was high.
+        assert_eq!(turned_right - turned_left, bottom - top);
+        assert_eq!(turned_bottom - turned_top, right - left);
+        // Each pixel is where a quarter turn puts it: what was `across`
+        // from the left is as far up from the bottom. A color differs
+        // by the rounding of the two blends at most.
+        for down in 0..bottom - top {
+            for across in 0..right - left {
+                let was = pixel(&plain, (left + across) as f32, (top + down) as f32);
+                let is = pixel(
+                    &turned,
+                    (turned_left + down) as f32,
+                    (turned_bottom - 1 - across) as f32,
+                );
+                let near = |a: u8, b: u8| a.abs_diff(b) <= 2;
+                assert!(
+                    near(was.r, is.r) && near(was.g, is.g) && near(was.b, is.b),
+                    "{was:?} and {is:?} at {across}, {down}"
+                );
+            }
         }
+    }
+
+    #[test]
+    fn a_label_at_another_angle_has_its_ink_along_its_line() {
+        let ground = Rgba {
+            r: 20,
+            g: 30,
+            b: 40,
+            a: 255,
+        };
+        let label = Text {
+            x: 30.0,
+            baseline: 30.0,
+            turn: 45.0,
+            ..title("Turned")
+        };
+        let (width, ascent, descent) = (label.width, label.ascent, label.descent);
+        let pixmap = painted(&of(vec![Piece::Label(label)], 1.0), Some(ground));
+        // Along the line that goes down to the right from (30, 30):
+        // each pixel of ink is within the label's length along it, and
+        // within its ascent and its descent across it.
+        let mut ink = 0;
+        for y in 0..200u32 {
+            for x in 0..200u32 {
+                if pixel(&pixmap, x as f32, y as f32) == ground {
+                    continue;
+                }
+                ink += 1;
+                let (dx, dy) = (x as f32 + 0.5 - 30.0, y as f32 + 0.5 - 30.0);
+                let along = (dx + dy) / 2.0f32.sqrt();
+                let across = (dy - dx) / 2.0f32.sqrt();
+                assert!(
+                    (-2.0..=width + 2.0).contains(&along)
+                        && (-ascent - 2.0..=descent + 2.0).contains(&across),
+                    "ink at {x}, {y}: {along} along, {across} across"
+                );
+            }
+        }
+        assert!(ink as f32 > width, "{ink} pixels of ink");
     }
 }

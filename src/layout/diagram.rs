@@ -14,17 +14,27 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use cosmic_text::{Attrs, Buffer, Family, Metrics, Shaping, Style, Weight};
 use oryx_mermaid::{
-    Drawing, Error, Extent, Figure, Ink, Kind, Limits, Line, Measure, Outline, Seg, Shape,
+    Color, Drawing, Error, Extent, Figure, Ink, Kind, Limits, Line, Measure, Outline, Seg, Shape,
     TEXT_SIZE,
 };
 
-use super::{DecoRect, DocY, LayoutDoc, TextRun, ViewConfig};
+use super::{DocY, LayoutDoc, TextRun, ViewConfig};
 use crate::style::diagram::Palette;
 use crate::style::fonts::{line_width, script_family, shapable, FontStore};
+use crate::style::theme::Rgba;
 
 /// The size of a diagram's text as a share of the page's: mermaid sets
 /// its sizes for a text of 14 px on a page whose text is 16 px.
 const TEXT_SHARE: f32 = 0.875;
+
+/// How far the control points of a quarter of a circle are from its
+/// ends, in radii. The painter and the PDF writer round a corner with
+/// it, so a box has one shape on the page and in a PDF.
+pub const KAPPA: f32 = 0.5523;
+
+/// Past this many widths of a line, the point of a sharp corner is cut
+/// flat: the limit of SVG, for the painter and for the PDF writer.
+pub const MITER: f32 = 4.0;
 
 /// A diagram laid out for a page.
 #[derive(Debug, Clone, PartialEq)]
@@ -35,9 +45,17 @@ pub struct Diagram {
     pub height: f32,
     /// The pixels of one unit of the drawing.
     pub scale: f32,
-    /// The figures in painting order, in the units of the drawing.
-    pub figures: Vec<Figure>,
-    pub labels: Vec<Text>,
+    /// The figures and the labels, in painting order: a figure can
+    /// cover a label drawn before it.
+    pub shapes: Vec<Piece>,
+}
+
+/// A shape of a diagram: a figure in the units of the drawing, which a
+/// painter scales, or a label in pixels.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Piece {
+    Figure(Figure),
+    Label(Text),
 }
 
 /// A label of a diagram, in pixels from the diagram's top left corner.
@@ -57,8 +75,32 @@ pub struct Text {
     pub weight: u16,
     pub italic: bool,
     pub underline: bool,
+    /// The angle of the baseline in degrees, clockwise, about its
+    /// start (`x`, `baseline`). Zero is a text from left to right.
+    pub turn: f32,
     pub text: String,
     pub ink: Ink,
+    /// The fill the author wrote under the label.
+    pub over: Option<Color>,
+}
+
+impl Text {
+    /// The underline of the label, by the rule of the page's text: how
+    /// far under the baseline its top is, and how thick it is. A
+    /// painter draws it with the label, along its baseline.
+    pub fn underline(&self) -> Option<(f32, f32)> {
+        self.underline
+            .then(|| (0.1 * self.size, (0.06 * self.size).max(1.0)))
+    }
+}
+
+/// A line as a painter draws it: its color, its width in the units of
+/// the drawing, and its dash.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Stroke {
+    pub color: Rgba,
+    pub width: f32,
+    pub dash: Option<[f32; 2]>,
 }
 
 /// Why a diagram is not drawn.
@@ -107,16 +149,16 @@ pub fn layout(
     };
     debug_assert!(scale.is_finite() && scale > 0.0, "a diagram has a scale");
     let shrink = scale / unit;
-    let mut figures = Vec::new();
-    let mut labels = Vec::new();
-    for shape in drawing.shapes {
-        match shape {
-            Shape::Figure(figure) => figures.push(figure),
+    let shapes = drawing
+        .shapes
+        .into_iter()
+        .map(|shape| match shape {
+            Shape::Figure(figure) => Piece::Figure(figure),
             Shape::Label(label) => {
                 // The label as the measurer shaped it, at the size it
                 // has when the diagram is not scaled down.
                 let shaped = measure.shaped(&label.text, label.size, label.bold, label.italic);
-                labels.push(Text {
+                Piece::Label(Text {
                     x: label.x * scale,
                     baseline: label.y * scale,
                     width: label.width * scale,
@@ -127,19 +169,20 @@ pub fn layout(
                     weight: shaped.weight,
                     italic: label.italic,
                     underline: label.underline,
+                    turn: label.turn,
                     text: label.text,
                     ink: label.ink,
-                });
+                    over: label.over,
+                })
             }
-        }
-    }
+        })
+        .collect();
     Ok(Diagram {
         kind: drawing.kind,
         width: drawing.width * scale,
         height: drawing.height * scale,
         scale,
-        figures,
-        labels,
+        shapes,
     })
 }
 
@@ -171,23 +214,50 @@ pub fn paintable(outline: &Outline) -> bool {
 
 /// The dash of a line when a painter can draw it: two lengths, none
 /// negative and one above zero. Any other line is solid.
-pub fn dash(line: &Line) -> Option<[f32; 2]> {
+fn dash(line: &Line) -> Option<[f32; 2]> {
     line.dash
         .filter(|[dash, gap]| *dash >= 0.0 && *gap >= 0.0 && dash + gap > 0.0)
         .filter(|[dash, gap]| (dash + gap).is_finite())
 }
 
 impl Diagram {
-    /// The width of a line in the units of the drawing. On the page it
-    /// is a pixel at least, and in a PDF a point: a thinner line fades
-    /// on a diagram that is scaled down.
-    pub fn line_width(&self, line: &Line) -> f32 {
-        line.width.max(1.0 / self.scale)
+    /// The figures, in painting order.
+    pub fn figures(&self) -> impl Iterator<Item = &Figure> {
+        self.shapes.iter().filter_map(|piece| match piece {
+            Piece::Figure(figure) => Some(figure),
+            Piece::Label(_) => None,
+        })
     }
 
-    /// Adds the labels to a layout as runs of side text, the diagram's
-    /// top left corner at (`x`, `y`). As a list marker, a label is no
-    /// part of a selection.
+    /// The labels, in painting order.
+    pub fn labels(&self) -> impl Iterator<Item = &Text> {
+        self.shapes.iter().filter_map(|piece| match piece {
+            Piece::Label(label) => Some(label),
+            Piece::Figure(_) => None,
+        })
+    }
+
+    /// A line as the painter and the PDF writer draw it, or None for a
+    /// line that is not drawn: one with no width, as in SVG, or with
+    /// no opacity. On the page a line is a pixel wide at least, and in
+    /// a PDF a point: a thinner one fades on a diagram that is scaled
+    /// down.
+    pub fn stroke(&self, line: &Line, palette: &Palette) -> Option<Stroke> {
+        if line.width.is_nan() || line.width <= 0.0 || palette.ink(line.ink).a == 0 {
+            return None;
+        }
+        Some(Stroke {
+            color: palette.line(line.ink),
+            width: line.width.max(1.0 / self.scale),
+            dash: dash(line),
+        })
+    }
+
+    /// Adds the labels to a layout as runs of side text, a run per
+    /// label in their painting order, the diagram's top left corner at
+    /// (`x`, `y`). As a list marker, a label is no part of a selection.
+    /// The run of a turned label starts where the label starts, and a
+    /// painter turns it about that point.
     pub fn emit_labels(
         &self,
         palette: &Palette,
@@ -197,7 +267,7 @@ impl Diagram {
         block: usize,
         out: &mut LayoutDoc,
     ) {
-        for label in &self.labels {
+        for label in self.labels() {
             let color = palette.text(label.ink);
             let line_height = cfg.measures.row(label.size);
             let baseline = y + DocY::from(label.baseline);
@@ -222,16 +292,6 @@ impl Diagram {
                 block,
                 span: usize::MAX,
             });
-            if label.underline {
-                // The underline of the page's text.
-                out.rects.push(DecoRect::fill(
-                    x + label.x,
-                    baseline + DocY::from(0.1 * label.size),
-                    label.width,
-                    DocY::from((0.06 * label.size).max(1.0)),
-                    color,
-                ));
-            }
         }
     }
 }
@@ -393,20 +453,114 @@ mod tests {
         assert_eq!(diagram.scale, unit);
         // The pie, its two margins and the legend at its right.
         assert!(diagram.width > 450.0 * unit && diagram.width < 700.0 * unit);
-        let texts: Vec<&str> = diagram.labels.iter().map(|l| l.text.as_str()).collect();
+        let labels: Vec<&Text> = diagram.labels().collect();
+        let texts: Vec<&str> = labels.iter().map(|l| l.text.as_str()).collect();
         assert_eq!(
             texts,
             ["Time of a key press", "60%", "40%", "Layout", "Paint"]
         );
-        assert_eq!(diagram.labels[0].size, 25.0 * unit);
-        assert_eq!(diagram.labels[1].size, 13.0 * unit);
-        for label in &diagram.labels {
+        assert_eq!(labels[0].size, 25.0 * unit);
+        assert_eq!(labels[1].size, 13.0 * unit);
+        for label in labels {
             assert!(label.x >= 0.0 && label.x + label.width <= diagram.width);
             assert!(label.baseline - label.ascent >= 0.0);
             assert!(label.baseline + label.descent <= diagram.height);
             assert!(label.family.is_none() && label.weight == 400);
+            assert!(label.turn == 0.0 && label.over.is_none());
         }
-        assert!(!diagram.figures.is_empty());
+        assert!(diagram.figures().next().is_some());
+    }
+
+    #[test]
+    fn the_shapes_keep_the_order_of_the_drawing() {
+        let mut fonts = FontStore::new();
+        let cfg = ViewConfig::default();
+        let diagram = layout(&mut fonts, &cfg, PIE, 4_000.0).unwrap();
+        let order: String = diagram
+            .shapes
+            .iter()
+            .map(|piece| match piece {
+                Piece::Figure(_) => 'f',
+                Piece::Label(_) => 'l',
+            })
+            .collect();
+        // The title, the two slices with their lines and the circle,
+        // the two percentages, then each swatch before its label.
+        assert_eq!(order, "lffffllflfl");
+    }
+
+    #[test]
+    fn a_line_of_no_width_or_of_no_opacity_is_not_drawn() {
+        let palette = Table::shipped().palette(Kind::Pie, &Theme::default_dark());
+        let outline = Kind::Pie
+            .parts()
+            .iter()
+            .position(|p| *p == "outline")
+            .unwrap();
+        let ink = Ink {
+            part: outline as u16,
+            author: None,
+            opacity: u8::MAX,
+        };
+        let line = |width: f32, dash: Option<[f32; 2]>| Line { ink, width, dash };
+        let diagram = |scale: f32| Diagram {
+            kind: Kind::Pie,
+            width: 10.0,
+            height: 10.0,
+            scale,
+            shapes: Vec::new(),
+        };
+        let width = |scale: f32, of: f32| {
+            diagram(scale)
+                .stroke(&line(of, None), &palette)
+                .map(|stroke| stroke.width)
+        };
+        // In the units of the drawing: a line of one unit is two units
+        // wide on a diagram at half its size, a pixel on the page.
+        assert_eq!(width(0.5, 1.0), Some(2.0));
+        assert_eq!(width(2.0, 1.0), Some(1.0));
+        assert_eq!(width(2.0, 0.1), Some(0.5));
+        // No width is no line, as in SVG.
+        assert_eq!(width(1.0, 0.0), None);
+        assert_eq!(width(1.0, -1.0), None);
+        assert_eq!(width(1.0, f32::NAN), None);
+        // No opacity is no line: the author's, or the color's.
+        let clear = [
+            Ink { opacity: 0, ..ink },
+            Ink {
+                author: Some([255, 0, 0, 0]),
+                ..ink
+            },
+        ];
+        for ink in clear {
+            let hidden = Line {
+                ink,
+                width: 2.0,
+                dash: None,
+            };
+            assert_eq!(diagram(1.0).stroke(&hidden, &palette), None);
+        }
+        let drawn = diagram(1.0).stroke(&line(2.0, None), &palette).unwrap();
+        assert_eq!(drawn.color, palette.line(ink));
+        // A dash is one a painter draws, or the line is solid.
+        let dash = |dash: [f32; 2]| {
+            diagram(1.0)
+                .stroke(&line(1.0, Some(dash)), &palette)
+                .unwrap()
+                .dash
+        };
+        assert_eq!(dash([4.0, 2.0]), Some([4.0, 2.0]));
+        assert_eq!(dash([0.0, 2.0]), Some([0.0, 2.0]));
+        assert_eq!(drawn.dash, None);
+        for wrong in [
+            [0.0, 0.0],
+            [-1.0, 2.0],
+            [2.0, -1.0],
+            [f32::NAN, 1.0],
+            [f32::INFINITY, 1.0],
+        ] {
+            assert_eq!(dash(wrong), None, "{wrong:?}");
+        }
     }
 
     #[test]
@@ -415,7 +569,7 @@ mod tests {
         let cfg = ViewConfig::default();
         for avail in [4_000.0, 333.0] {
             let diagram = layout(&mut fonts, &cfg, PIE, avail).unwrap();
-            for label in &diagram.labels {
+            for label in diagram.labels() {
                 let drawn = shape(
                     &mut fonts,
                     None,
@@ -445,8 +599,8 @@ mod tests {
         assert!((small.width - 333.0).abs() < 0.01, "{}", small.width);
         let shrink = small.width / whole.width;
         assert!((small.height - whole.height * shrink).abs() < 0.01);
-        assert_eq!(small.figures, whole.figures);
-        for (a, b) in small.labels.iter().zip(&whole.labels) {
+        assert!(small.figures().eq(whole.figures()));
+        for (a, b) in small.labels().zip(whole.labels()) {
             assert!((a.size - b.size * shrink).abs() < 0.001);
             assert!((a.x - b.x * shrink).abs() < 0.01);
             assert!((a.baseline - b.baseline * shrink).abs() < 0.01);
@@ -455,7 +609,7 @@ mod tests {
         assert_eq!(layout(&mut fonts, &cfg, PIE, 9_000.0).unwrap(), whole);
         // A column with no width still gives each label a size.
         let none = layout(&mut fonts, &cfg, PIE, 0.0).unwrap();
-        assert!(none.labels.iter().all(|label| label.size > 0.0));
+        assert!(none.labels().all(|label| label.size > 0.0));
     }
 
     #[test]
@@ -469,7 +623,8 @@ mod tests {
         let plain = layout(&mut fonts, &cfg, PIE, 9_000.0).unwrap();
         let large = layout(&mut fonts, &zoomed, PIE, 9_000.0).unwrap();
         assert_eq!(large.scale, 2.0 * plain.scale);
-        assert_eq!(large.labels[0].size, 2.0 * plain.labels[0].size);
+        let first = |diagram: &Diagram| diagram.labels().next().unwrap().size;
+        assert_eq!(first(&large), 2.0 * first(&plain));
         assert!((large.width - 2.0 * plain.width).abs() < 0.01);
     }
 
@@ -479,11 +634,10 @@ mod tests {
         let cfg = ViewConfig::default();
         let source = "pie title <b>Bold</b> plain\n\"\u{645}\u{631}\u{62d}\u{628}\u{627}\" : 1\n";
         let diagram = layout(&mut fonts, &cfg, source, 4_000.0).unwrap();
-        let bold = diagram.labels.iter().find(|l| l.text == "Bold").unwrap();
+        let bold = diagram.labels().find(|l| l.text == "Bold").unwrap();
         assert_eq!(bold.weight, 700);
         let arabic = diagram
-            .labels
-            .iter()
+            .labels()
             .find(|l| l.text.starts_with('\u{645}'))
             .unwrap();
         assert_eq!(arabic.family, Some(crate::style::fonts::ARABIC_FAMILY));
@@ -531,9 +685,9 @@ mod tests {
         let palette = Table::shipped().palette(diagram.kind, &theme);
         let mut out = LayoutDoc::default();
         diagram.emit_labels(&palette, &cfg, 30.0, 1_000.0, 7, &mut out);
-        assert_eq!(out.runs.len(), diagram.labels.len());
+        assert_eq!(out.runs.len(), diagram.labels().count());
         let doc = Document::default();
-        for (run, label) in out.runs.iter().zip(&diagram.labels) {
+        for (run, label) in out.runs.iter().zip(diagram.labels()) {
             assert_eq!(out.run_text(&doc, run), label.text);
             assert_eq!(out.run_family(run), cfg.body_family);
             assert_eq!(run.x, 30.0 + label.x);
@@ -546,11 +700,16 @@ mod tests {
                 run.y + DocY::from(run.line_height) >= run.baseline + DocY::from(label.descent)
             );
         }
-        // The underline of the title, under its baseline.
-        let title = &out.runs[0];
-        assert_eq!(out.rects.len(), 1);
-        assert_eq!(out.rects[0].x, title.x);
-        assert_eq!(out.rects[0].width, title.width);
-        assert!(out.rects[0].y > title.baseline);
+        // The underline of the title is the painter's to draw with
+        // the title, under its baseline: no rectangle of the page,
+        // which is painted under the figures.
+        assert!(out.rects.is_empty());
+        let title = diagram.labels().next().unwrap();
+        let (under, thick) = title.underline().unwrap();
+        assert!(under > 0.0 && thick >= 1.0);
+        assert!(diagram
+            .labels()
+            .skip(1)
+            .all(|label| label.underline().is_none()));
     }
 }
