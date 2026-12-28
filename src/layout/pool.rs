@@ -99,6 +99,9 @@ pub(crate) struct TextJob {
     /// The run's recorded width. An RTL fragment anchors at its right
     /// edge, so a justified group's stretched space falls on its left.
     pub width: f32,
+    /// The run's reading. A free text, which no run stands for, is
+    /// read alone.
+    pub reading: crate::style::fonts::Reading,
 }
 
 /// One shaped run for emission, split by the face the shaper resolved.
@@ -120,66 +123,42 @@ pub(crate) struct GlyphData {
     pub rtl: bool,
 }
 
-/// Shapes one text job the way layout shaped its run, splitting the
-/// glyphs by resolved face: the emission core the pool workers and the
-/// serial fallback share. The buffer is read for its glyphs and their
-/// advances alone, which the height of a row does not change: it is
-/// shaped in the standard row, whatever the measures of the layout.
+/// Shapes one text job as a reader of its run shapes it, by the run's
+/// reading, and splits the glyphs by resolved face: the emission core
+/// the pool workers and the serial fallback share.
 pub(crate) fn shape_text_data(
     fonts: &mut crate::style::fonts::FontStore,
     job: &TextJob,
 ) -> Vec<SegmentData> {
-    use cosmic_text::{Attrs, Buffer, Family, Metrics, Shaping, Style, Weight};
-    let line_height = crate::layout::metrics::Measures::STANDARD.row(job.size);
-    let mut buffer = Buffer::new(&mut fonts.font_system, Metrics::new(job.size, line_height));
-    buffer.set_size(&mut fonts.font_system, None, None);
-    let mut attrs = Attrs::new()
-        .family(Family::Name(&job.family))
-        .weight(Weight(job.weight));
-    if job.italic {
-        attrs = attrs.style(Style::Italic);
-    }
-    buffer.set_text(
-        &mut fonts.font_system,
-        &crate::style::fonts::shapable(&job.text),
-        &attrs,
-        Shaping::Advanced,
-        None,
+    let shaped = crate::style::fonts::shape(
+        fonts,
+        &job.text,
+        &job.family,
+        job.size,
+        job.weight,
+        job.italic,
+        job.reading,
     );
-    buffer.shape_until_scroll(&mut fonts.font_system, false);
-
-    // An RTL fragment shapes at its natural width from x zero; anchoring
-    // its right edge to the run's recorded right edge leaves a justified
-    // group's stretched space on its left, where the line put it. An LTR
-    // fragment anchors left as always, and an unstretched fragment moves
-    // by nothing either way.
-    let anchor = buffer
-        .layout_runs()
-        .next()
-        .filter(|lr| lr.rtl)
-        .map(|lr| job.width - lr.line_w)
-        .unwrap_or(0.0);
+    let anchor = shaped.anchor(job.width);
     let mut segments: Vec<SegmentData> = Vec::new();
-    for line in buffer.layout_runs() {
-        for glyph in line.glyphs {
-            let open = matches!(segments.last(), Some(s) if s.face == glyph.font_id);
-            if !open {
-                segments.push(SegmentData {
-                    face: glyph.font_id,
-                    x: job.x + anchor + glyph.x,
-                    glyphs: Vec::new(),
-                });
-            }
-            let segment = segments.last_mut().expect("just opened");
-            segment.glyphs.push(GlyphData {
-                id: glyph.glyph_id,
+    for glyph in &shaped.glyphs {
+        let open = matches!(segments.last(), Some(s) if s.face == glyph.font_id);
+        if !open {
+            segments.push(SegmentData {
+                face: glyph.font_id,
                 x: job.x + anchor + glyph.x,
-                width: glyph.w,
-                start: glyph.start,
-                end: glyph.end,
-                rtl: glyph.level.is_rtl(),
+                glyphs: Vec::new(),
             });
         }
+        let segment = segments.last_mut().expect("just opened");
+        segment.glyphs.push(GlyphData {
+            id: glyph.glyph_id,
+            x: job.x + anchor + glyph.x,
+            width: glyph.w,
+            start: glyph.start,
+            end: glyph.end,
+            rtl: glyph.level.is_rtl(),
+        });
     }
     segments
 }

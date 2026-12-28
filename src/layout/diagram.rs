@@ -21,7 +21,7 @@ use oryx_mermaid::{
 use super::engine::glyph_groups;
 use super::{DocY, LayoutDoc, TextRun, ViewConfig};
 use crate::style::diagram::Palette;
-use crate::style::fonts::{line_width, script_family, shapable, FontStore};
+use crate::style::fonts::{line_width, script_family, shapable, FontStore, Reading};
 use crate::style::theme::Rgba;
 
 /// The size of a diagram's text as a share of the page's: mermaid sets
@@ -297,6 +297,7 @@ impl Diagram {
                 color,
                 block,
                 span: usize::MAX,
+                reading: Reading::Alone,
             });
         }
     }
@@ -481,9 +482,9 @@ impl Measure for Fonts<'_> {
     }
 }
 
-/// Shapes one line of text as the page's painter does (`draw_run`): the
-/// family by name, the weight the family has for a bold or a regular
-/// text, the text made shapable.
+/// Shapes one line of text as the page's painter shapes a label
+/// (`draw_run`): read alone, the family by name, the weight the family
+/// has for a bold or a regular text.
 fn shape(
     fonts: &mut FontStore,
     script: Option<&'static str>,
@@ -495,26 +496,12 @@ fn shape(
 ) -> Shaped {
     let asked = if bold { Weight::BOLD } else { Weight::NORMAL };
     let weight = fonts.weight_for(family, asked);
-    let mut buffer = Buffer::new(&mut fonts.font_system, Metrics::new(size, size));
-    buffer.set_size(&mut fonts.font_system, None, None);
-    let mut attrs = Attrs::new().family(Family::Name(family)).weight(weight);
-    if italic {
-        attrs = attrs.style(Style::Italic);
-    }
-    buffer.set_text(
-        &mut fonts.font_system,
-        &shapable(text),
-        &attrs,
-        Shaping::Advanced,
-        None,
-    );
-    let line = buffer
-        .line_layout(&mut fonts.font_system, 0)
-        .and_then(|lines| lines.first());
+    let line =
+        crate::style::fonts::shape(fonts, text, family, size, weight.0, italic, Reading::Alone);
     Shaped {
-        width: line.map_or(0.0, |line| line_width(&line.glyphs)),
-        ascent: line.map_or(0.0, |line| line.max_ascent),
-        descent: line.map_or(0.0, |line| line.max_descent),
+        width: line_width(&line.glyphs),
+        ascent: line.ascent,
+        descent: line.descent,
         family: script,
         weight: weight.0,
     }

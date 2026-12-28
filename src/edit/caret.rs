@@ -865,28 +865,21 @@ fn x_of(
     let family = lay.run_family(text_run);
     if byte > text.len() {
         if let Some(slice) = doc.source.get(run.start..offset) {
-            let buffer = selection::shape_run(fonts, text_run, slice, family);
-            if let Some(line) = buffer.layout_runs().next() {
-                let advance = crate::style::fonts::line_width(line.glyphs);
-                return if line.rtl {
-                    text_run.width - advance
-                } else {
-                    advance
-                };
-            }
+            let line = selection::shape_run(fonts, text_run, slice, family);
+            let advance = crate::style::fonts::line_width(&line.glyphs);
+            return if line.rtl {
+                text_run.width - advance
+            } else {
+                advance
+            };
         }
         return text_run.width;
     }
-    let buffer = selection::shape_run(fonts, text_run, text, family);
-    if let Some(line) = buffer.layout_runs().next() {
-        if byte == text.len() {
-            return if line.rtl { 0.0 } else { text_run.width };
-        }
-        if let Some(x) = selection::boundary_x(line.glyphs, text, byte) {
-            return x;
-        }
+    let line = selection::shape_run(fonts, text_run, text, family);
+    if byte == text.len() {
+        return if line.rtl { 0.0 } else { text_run.width };
     }
-    text_run.width
+    selection::boundary_x(&line.glyphs, text, byte).unwrap_or(text_run.width)
 }
 
 /// The character boundary nearest an absolute x on a line. Beside the
@@ -945,8 +938,7 @@ fn run_reads_rtl(fonts: &mut FontStore, lay: &LayoutDoc, doc: &Document, run: &M
     let text_run = &lay.runs[run.index];
     let text = lay.run_text(doc, text_run);
     let family = lay.run_family(text_run);
-    let buffer = selection::shape_run(fonts, text_run, text, family);
-    buffer.layout_runs().next().is_some_and(|r| r.rtl)
+    selection::shape_run(fonts, text_run, text, family).rtl
 }
 
 /// Whether a line reads right to left. With one run, the run's own
@@ -1414,11 +1406,9 @@ fn whitespace_advance(fonts: &mut FontStore, lay: &LayoutDoc, text: &str) -> f32
     if text.is_empty() {
         return 0.0;
     }
-    let buffer = selection::shape_text(fonts, lay.code_size, 400, false, text, &lay.code_family);
-    buffer
-        .layout_runs()
-        .next()
-        .and_then(|line| line.glyphs.last())
+    selection::shape_text(fonts, lay.code_size, 400, false, text, &lay.code_family)
+        .glyphs
+        .last()
         .map_or(0.0, |g| g.x + g.w)
 }
 
@@ -1445,12 +1435,10 @@ fn line_prefix_advance(
     };
     let text_run = &lay.runs[run.index];
     let family = lay.run_family(text_run);
-    let buffer = selection::shape_run(fonts, text_run, prefix, family);
     Some(
-        buffer
-            .layout_runs()
-            .next()
-            .and_then(|line| line.glyphs.last())
+        selection::shape_run(fonts, text_run, prefix, family)
+            .glyphs
+            .last()
             .map_or(0.0, |g| g.x + g.w),
     )
 }

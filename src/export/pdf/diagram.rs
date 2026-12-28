@@ -20,7 +20,7 @@ use crate::layout::diagram::{layout, paintable, Diagram, Piece, KAPPA, MITER};
 use crate::layout::metrics::Measures;
 use crate::layout::{DecoRect, DocY, LayoutDoc, TextRun, ViewConfig};
 use crate::style::diagram::{Palette, Table};
-use crate::style::fonts::FontStore;
+use crate::style::fonts::{FontStore, Reading};
 use crate::style::theme::Theme;
 
 /// Writes figures of a diagram in the content of a page, under one
@@ -257,6 +257,7 @@ impl Page<'_> {
             color: self.theme.surface.foreground,
             block: 0,
             span: usize::MAX,
+            reading: Reading::Alone,
         });
 
         let mut content = Content::new();

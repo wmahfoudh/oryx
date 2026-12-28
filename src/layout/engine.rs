@@ -18,7 +18,7 @@ use crate::doc::model::{
 };
 use crate::layout::pool::{Job, ShapeCtx, StepKey, Work};
 use crate::layout::DocY;
-use crate::style::fonts::{FontStore, BODY_FAMILY, CODE_FAMILY};
+use crate::style::fonts::{FontStore, Reading, BODY_FAMILY, CODE_FAMILY};
 use crate::style::highlight::{SyntaxRole, LONG_LINE};
 use crate::style::theme::{Rgba, Theme};
 
@@ -231,7 +231,13 @@ pub struct TextRun {
     /// marker sentinel for bullets and checkmarks).
     pub block: usize,
     pub span: usize,
+    /// How a reader shapes the run's text.
+    pub reading: Reading,
 }
+
+// A layout holds a run for each word of a justified page.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<TextRun>() == 80);
 
 /// The model span a run indexes, through the block kind's own span
 /// addressing. None for code lines, markers and synthesized spans.
@@ -5442,6 +5448,7 @@ fn shape_segment_chunk(
                 color: st.color,
                 block: base.block_index,
                 span: origins[span_index],
+                reading: Reading::Alone,
             });
             if st.strike {
                 out.rects.push(DecoRect::fill(
@@ -8021,6 +8028,7 @@ fn side_text_runs(
             color,
             block: 0,
             span: usize::MAX,
+            reading: Reading::Alone,
         });
     }
     (runs, widest(lines))
@@ -8710,6 +8718,7 @@ fn shape_code_chunk(
                 },
                 block: block_index,
                 span: line_index,
+                reading: Reading::Alone,
             });
         }
     }
@@ -10713,13 +10722,8 @@ mod tests {
                     group_text,
                     BODY_FAMILY,
                 );
-                let line = alone.layout_runs().next().expect("a shaped run");
-                let anchor = if line.rtl {
-                    group.width - line.line_w
-                } else {
-                    0.0
-                };
-                let drawn = ink_extent(line.glyphs.iter(), group_text).expect("the same ink");
+                let anchor = alone.anchor(group.width);
+                let drawn = ink_extent(alone.glyphs.iter(), group_text).expect("the same ink");
                 let distance = (group.x + anchor + drawn.0 - placed.0)
                     .abs()
                     .max((group.x + anchor + drawn.1 - placed.1).abs());

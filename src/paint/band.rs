@@ -2,13 +2,13 @@
 //! Rects first, glyphs above. The result is the frame's pixel format,
 //! packed by `paint::pixel`.
 
-use cosmic_text::{Attrs, Buffer, Color, Family, Metrics, Shaping, Style, Weight};
+use cosmic_text::{Buffer, Color};
 use tiny_skia::{Pixmap, Rect, Transform};
 
 use crate::doc::images::MediaCache;
 use crate::doc::model::Document;
 use crate::layout::{relative_y, DecoRect, DocY, LayoutDoc, MathGlyph, TextRun};
-use crate::style::fonts::FontStore;
+use crate::style::fonts::{shape, FontStore};
 use crate::style::theme::{Rgba, Theme};
 
 /// The color of the page itself. A code file's page is code: the theme's
@@ -268,9 +268,10 @@ fn rect_path(rect: &crate::layout::DecoRect, y_top: DocY, band_h: DocY) -> Optio
     pb.finish()
 }
 
-/// Re-shapes one run single-line and blends its glyphs onto the pixmap.
-/// Shaping inputs match the layout pass exactly, so positions agree.
-/// `line_height` is the row of the run's size in its layout.
+/// Shapes one run alone, by its reading, and blends its glyphs onto
+/// the pixmap. The face is the one the layout shaped the run in, so the
+/// glyphs are those of its line. `line_height` is the row of the run's
+/// size in its layout.
 pub(super) fn draw_run(
     pixmap: &mut Pixmap,
     fonts: &mut FontStore,
@@ -280,44 +281,30 @@ pub(super) fn draw_run(
     line_height: f32,
     y_top: DocY,
 ) {
-    let mut buffer = Buffer::new(&mut fonts.font_system, Metrics::new(run.size, line_height));
-    buffer.set_size(&mut fonts.font_system, None, None);
-    let mut attrs = Attrs::new()
-        .family(Family::Name(family))
-        .weight(Weight(run.weight));
-    if run.italic {
-        attrs = attrs.style(Style::Italic);
-    }
-    buffer.set_text(
-        &mut fonts.font_system,
-        &crate::style::fonts::shapable(text),
-        &attrs,
-        Shaping::Advanced,
-        None,
+    let shaped = shape(
+        fonts,
+        text,
+        family,
+        run.size,
+        run.weight,
+        run.italic,
+        run.reading,
     );
-    buffer.shape_until_scroll(&mut fonts.font_system, false);
-
     let color = Color::rgba(run.color.r, run.color.g, run.color.b, run.color.a);
-    // Align the paint buffer's own baseline to the run's recorded baseline;
-    // aligning tops instead shifts runs whose size differs from the line's.
-    let paint_baseline = buffer
-        .layout_runs()
-        .next()
-        .map(|lr| lr.line_y)
-        .unwrap_or(run.size);
-    // An RTL fragment anchors at the run's right edge, so a justified
-    // group's stretched space falls on its left, where the line put it.
-    let anchor = buffer
-        .layout_runs()
-        .next()
-        .filter(|lr| lr.rtl)
-        .map(|lr| run.width - lr.line_w)
-        .unwrap_or(0.0);
+    // The shaped line's baseline goes on the run's recorded baseline:
+    // tops put together instead shift a run whose size differs from
+    // its line's.
+    let baseline = shaped.baseline(line_height);
     let (origin_x, origin_y) = (
-        run.x + anchor,
-        relative_y(run.baseline - DocY::from(paint_baseline), y_top),
+        run.x + shaped.anchor(run.width),
+        relative_y(run.baseline - DocY::from(baseline), y_top),
     );
-    blend_buffer(pixmap, fonts, &mut buffer, color, origin_x, origin_y);
+    let (width, height) = (pixmap.width() as i32, pixmap.height() as i32);
+    let data = pixmap.data_mut();
+    let whole_y = origin_y.floor() as i32;
+    shaped.draw(fonts, baseline, color, |x, y, c| {
+        blend_pixel(data, width, height, origin_x as i32 + x, whole_y + y, c);
+    });
 }
 
 /// Blends a shaped buffer's glyphs onto the pixmap, the buffer's origin
@@ -325,7 +312,7 @@ pub(super) fn draw_run(
 /// is its floor, not its truncation. A line that begins above the
 /// pixmap has an origin below zero: a truncation rounds it up, and the
 /// line is then drawn one pixel lower than in a pixmap painted from
-/// above it.
+/// above it. `draw_run` places a run by the same rule.
 pub(super) fn blend_buffer(
     pixmap: &mut Pixmap,
     fonts: &mut FontStore,
@@ -343,26 +330,28 @@ pub(super) fn blend_buffer(
         &mut fonts.swash,
         color,
         |x, y, w, h, c| {
-            let alpha = c.a() as u32;
-            if alpha == 0 {
-                return;
-            }
             for py in 0..h as i32 {
                 for px in 0..w as i32 {
-                    let tx = origin_x as i32 + x + px;
-                    let ty = whole_y + y + py;
-                    if tx < 0 || ty < 0 || tx >= width || ty >= height {
-                        continue;
-                    }
-                    let i = ((ty * width + tx) * 4) as usize;
-                    data[i] = blend(c.r(), data[i], alpha);
-                    data[i + 1] = blend(c.g(), data[i + 1], alpha);
-                    data[i + 2] = blend(c.b(), data[i + 2], alpha);
-                    data[i + 3] = 255;
+                    let (tx, ty) = (origin_x as i32 + x + px, whole_y + y + py);
+                    blend_pixel(data, width, height, tx, ty, c);
                 }
             }
         },
     );
+}
+
+/// Blends one pixel of a glyph over the pixmap's data, `width` by
+/// `height` pixels. A place outside the pixmap is left out.
+fn blend_pixel(data: &mut [u8], width: i32, height: i32, tx: i32, ty: i32, c: Color) {
+    let alpha = c.a() as u32;
+    if alpha == 0 || tx < 0 || ty < 0 || tx >= width || ty >= height {
+        return;
+    }
+    let i = ((ty * width + tx) * 4) as usize;
+    data[i] = blend(c.r(), data[i], alpha);
+    data[i + 1] = blend(c.g(), data[i + 1], alpha);
+    data[i + 2] = blend(c.b(), data[i + 2], alpha);
+    data[i + 3] = 255;
 }
 
 /// Rasterizes one typeset math glyph from the swash cache by glyph id in
@@ -1085,5 +1074,134 @@ mod tests {
             whole[(skip * 400) as usize..],
             "as in a band that begins above the row"
         );
+    }
+    /// A run painted as `draw_run` painted it before `shape`: from a
+    /// buffer of its text, whose own letters give the direction.
+    fn draw_from_a_buffer(
+        pixmap: &mut Pixmap,
+        fonts: &mut FontStore,
+        run: &TextRun,
+        text: &str,
+        family: &str,
+        line_height: f32,
+        y_top: DocY,
+    ) {
+        use cosmic_text::{Attrs, Family, Metrics, Shaping, Style, Weight};
+        let mut buffer = Buffer::new(&mut fonts.font_system, Metrics::new(run.size, line_height));
+        buffer.set_size(&mut fonts.font_system, None, None);
+        let mut attrs = Attrs::new()
+            .family(Family::Name(family))
+            .weight(Weight(run.weight));
+        if run.italic {
+            attrs = attrs.style(Style::Italic);
+        }
+        buffer.set_text(
+            &mut fonts.font_system,
+            &crate::style::fonts::shapable(text),
+            &attrs,
+            Shaping::Advanced,
+            None,
+        );
+        buffer.shape_until_scroll(&mut fonts.font_system, false);
+        let color = Color::rgba(run.color.r, run.color.g, run.color.b, run.color.a);
+        let line = buffer.layout_runs().next().expect("a line");
+        let (baseline, anchor) = (
+            line.line_y,
+            if line.rtl {
+                run.width - line.line_w
+            } else {
+                0.0
+            },
+        );
+        let (origin_x, origin_y) = (
+            run.x + anchor,
+            relative_y(run.baseline - DocY::from(baseline), y_top),
+        );
+        blend_buffer(pixmap, fonts, &mut buffer, color, origin_x, origin_y);
+    }
+
+    /// `draw_run` paints a run on the pixels a buffer of its text
+    /// paints it on: read alone, and with the direction of a text of
+    /// one direction, in a box wider than the text as a justified
+    /// group's is, from a top that is not a whole pixel.
+    #[test]
+    fn a_run_is_painted_as_from_a_buffer() {
+        use crate::style::fonts::{
+            Reading, ARABIC_FAMILY, BODY_FAMILY, CODE_FAMILY, HEBREW_FAMILY,
+        };
+        let mut fonts = FontStore::new();
+        let cases = [
+            ("hello world, office fi", BODY_FAMILY, 400, false, Reading::LeftToRight),
+            ("bold words ", BODY_FAMILY, 700, false, Reading::LeftToRight),
+            ("italic words", BODY_FAMILY, 400, true, Reading::LeftToRight),
+            ("\tlet x = a != b;", CODE_FAMILY, 400, false, Reading::LeftToRight),
+            (
+                "\u{645}\u{631}\u{62d}\u{628}\u{627} \u{628}\u{627}\u{644}\u{639}\u{627}\u{644}\u{645} ",
+                ARABIC_FAMILY,
+                400,
+                false,
+                Reading::RightToLeft,
+            ),
+            (
+                "\u{5e9}\u{5dc}\u{5d5}\u{5dd} (\u{5e2}\u{5d5}\u{5dc}\u{5dd})",
+                HEBREW_FAMILY,
+                700,
+                false,
+                Reading::RightToLeft,
+            ),
+            (
+                "abc \u{5e9}\u{5dc}\u{5d5}\u{5dd} 25 def",
+                BODY_FAMILY,
+                400,
+                false,
+                Reading::Alone,
+            ),
+        ];
+        let mut out = LayoutDoc::default();
+        for (text, family, weight, italic, reading) in cases {
+            for (size, y_top) in [(16.0_f32, 0.0), (21.3, 3.4)] {
+                let row = metrics::LINE_HEIGHT * size;
+                let natural = shape(&mut fonts, text, family, size, weight, italic, reading).width;
+                for reading in [reading, Reading::Alone] {
+                    let run = TextRun {
+                        text: out.side_ref(text),
+                        x: 20.3,
+                        y: 12.0,
+                        baseline: 12.0 + DocY::from(0.75 * row),
+                        width: natural + 9.5,
+                        size,
+                        rise: 0.0,
+                        line_height: row,
+                        family: out.family_id(family),
+                        weight,
+                        italic,
+                        color: Rgba {
+                            r: 230,
+                            g: 120,
+                            b: 40,
+                            a: 255,
+                        },
+                        block: 0,
+                        span: usize::MAX,
+                        reading,
+                    };
+                    let ground = tiny_skia::Color::from_rgba8(20, 30, 40, 255);
+                    let mut new = Pixmap::new(420, 80).expect("a pixmap");
+                    new.fill(ground);
+                    let blank = new.data().to_vec();
+                    let mut old = new.clone();
+                    draw_run(&mut new, &mut fonts, &run, text, family, row, y_top);
+                    draw_from_a_buffer(&mut old, &mut fonts, &run, text, family, row, y_top);
+                    assert!(
+                        new.data() != blank.as_slice(),
+                        "{text:?}: something is drawn"
+                    );
+                    assert!(
+                        new.data() == old.data(),
+                        "{text:?} at {size}, {reading:?}: other pixels than from a buffer"
+                    );
+                }
+            }
+        }
     }
 }

@@ -8,7 +8,11 @@
 
 use std::collections::HashMap;
 
-use cosmic_text::{FontSystem, LayoutGlyph, SwashCache, Weight};
+use cosmic_text::{
+    Attrs, AttrsList, Color, Family, FontSystem, Hinting, LayoutGlyph, ShapeLine, ShapeSpan,
+    Shaping, Style, SwashCache, Weight, Wrap,
+};
+use unicode_bidi::Level;
 
 use super::missing;
 
@@ -167,6 +171,164 @@ fn is_c1_control(c: char) -> bool {
 /// A byte no text shows: the C0 controls but the tab, and DEL.
 fn is_control_byte(byte: u8) -> bool {
     (byte < 0x20 && byte != b'\t') || byte == 0x7f
+}
+
+/// How a text is read when it is shaped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Reading {
+    /// A part of a line, which its line reads left to right.
+    LeftToRight,
+    /// A part of a line, which its line reads right to left.
+    RightToLeft,
+    /// A text read by its own letters, under the bidi rules: a text
+    /// that is no part of a line, or a part drawn as it is written.
+    Alone,
+}
+
+/// A text shaped as one line.
+#[derive(Debug, Clone)]
+pub struct Shaped {
+    /// The glyphs. Those of a line read right to left come in reading
+    /// order and are placed from the right.
+    pub glyphs: Vec<LayoutGlyph>,
+    pub width: f32,
+    pub ascent: f32,
+    pub descent: f32,
+    /// The line reads right to left.
+    pub rtl: bool,
+}
+
+impl Shaped {
+    /// Where the line starts in a box `width` wide. A line read right
+    /// to left ends at the box's right edge: the box of a justified
+    /// group holds a stretched space, which its line put at the left.
+    pub fn anchor(&self, width: f32) -> f32 {
+        if self.rtl {
+            width - self.width
+        } else {
+            0.0
+        }
+    }
+
+    /// How far the baseline is under the top of a row `row` high. The
+    /// ascent and the descent are centered in the row, as the shaper
+    /// centers them in a line of a buffer.
+    pub fn baseline(&self, row: f32) -> f32 {
+        (row - (self.ascent + self.descent)) / 2.0 + self.ascent
+    }
+
+    /// Draws the glyphs with the baseline `baseline` under the origin.
+    /// `put` gets each pixel a glyph covers: its place and its color,
+    /// whose opacity is the coverage.
+    pub fn draw(
+        &self,
+        fonts: &mut FontStore,
+        baseline: f32,
+        color: Color,
+        mut put: impl FnMut(i32, i32, Color),
+    ) {
+        let FontStore {
+            font_system, swash, ..
+        } = fonts;
+        for glyph in &self.glyphs {
+            let physical = glyph.physical((0.0, baseline), 1.0);
+            let ink = glyph.color_opt.unwrap_or(color);
+            swash.with_pixels(font_system, physical.cache_key, ink, |x, y, c| {
+                put(physical.x + x, physical.y + y, c);
+            });
+        }
+    }
+}
+
+/// The width of a tab, in widths of a space: the shaper's default.
+const TAB_WIDTH: u16 = 8;
+
+/// Shapes `text` as one line in a face, by a reading. The one shaping
+/// behind the readers of a run: paint, the selection, the caret, the
+/// export and a diagram. No buffer is made: a text read alone is a
+/// line of the shaper, and a part of a line is one span at the level
+/// of its direction, since a buffer reads a direction from the text's
+/// letters and takes none.
+pub fn shape(
+    fonts: &mut FontStore,
+    text: &str,
+    family: &str,
+    size: f32,
+    weight: u16,
+    italic: bool,
+    reading: Reading,
+) -> Shaped {
+    let text = &*shapable(text);
+    let mut attrs = Attrs::new()
+        .family(Family::Name(family))
+        .weight(Weight(weight));
+    if italic {
+        attrs = attrs.style(Style::Italic);
+    }
+    let list = AttrsList::new(&attrs);
+    let line = match reading {
+        Reading::Alone => ShapeLine::new(
+            &mut fonts.font_system,
+            text,
+            &list,
+            Shaping::Advanced,
+            TAB_WIDTH,
+        ),
+        Reading::LeftToRight | Reading::RightToLeft => {
+            let rtl = reading == Reading::RightToLeft;
+            let level = if rtl { Level::rtl() } else { Level::ltr() };
+            let mut span = ShapeSpan::new(
+                &mut fonts.font_system,
+                text,
+                &list,
+                0..text.len(),
+                rtl,
+                level,
+                Shaping::Advanced,
+            );
+            tab_stops(&mut span, text);
+            ShapeLine {
+                rtl,
+                spans: vec![span],
+                metrics_opt: None,
+            }
+        }
+    };
+    let rtl = line.rtl;
+    let lines = line.layout(size, None, Wrap::WordOrGlyph, None, None, Hinting::Disabled);
+    match lines.into_iter().next() {
+        Some(line) => Shaped {
+            glyphs: line.glyphs,
+            width: line.w,
+            ascent: line.max_ascent,
+            descent: line.max_descent,
+            rtl,
+        },
+        None => Shaped {
+            glyphs: Vec::new(),
+            width: 0.0,
+            ascent: 0.0,
+            descent: 0.0,
+            rtl,
+        },
+    }
+}
+
+/// Ends each tab of a span at the next tab stop, counted from the
+/// start of the text. The shaper does it for a line it builds
+/// (`ShapeLine::build`), which a span built alone does not go through.
+fn tab_stops(span: &mut ShapeSpan, text: &str) {
+    let mut x = 0.0;
+    for word in &mut span.words {
+        for glyph in &mut word.glyphs {
+            if text.get(glyph.start..glyph.end) == Some("\t") {
+                let tab = f32::from(TAB_WIDTH) * glyph.x_advance;
+                let stop = ((x / tab).floor() + 1.0) * tab;
+                glyph.x_advance = stop - x;
+            }
+            x += glyph.x_advance;
+        }
+    }
 }
 
 /// Splits text into byte ranges by strong script, each with the
@@ -679,5 +841,166 @@ mod tests {
         );
         let weight = store.weight_for(MATH_FAMILY, Weight::BOLD);
         assert_eq!(shaped_family(&mut store, MATH_FAMILY, weight), MATH_FAMILY);
+    }
+    /// The first line of `text` in a buffer, as a reader of a run made
+    /// one before `shape`: its glyphs, its width, its baseline in a row
+    /// and whether it reads right to left.
+    fn in_a_buffer(
+        store: &mut FontStore,
+        text: &str,
+        (family, weight, italic): (&str, u16, bool),
+        size: f32,
+        row: f32,
+    ) -> (String, f32, f32, bool) {
+        use cosmic_text::{Buffer, Metrics};
+        let mut buffer = Buffer::new(&mut store.font_system, Metrics::new(size, row));
+        buffer.set_size(&mut store.font_system, None, None);
+        let mut attrs = Attrs::new()
+            .family(Family::Name(family))
+            .weight(Weight(weight));
+        if italic {
+            attrs = attrs.style(Style::Italic);
+        }
+        buffer.set_text(
+            &mut store.font_system,
+            &shapable(text),
+            &attrs,
+            Shaping::Advanced,
+            None,
+        );
+        buffer.shape_until_scroll(&mut store.font_system, false);
+        let line = buffer.layout_runs().next().expect("a line");
+        (
+            format!("{:?}", line.glyphs),
+            line.line_w,
+            line.line_y,
+            line.rtl,
+        )
+    }
+
+    /// The same figures from `shape`.
+    fn as_shaped(
+        store: &mut FontStore,
+        text: &str,
+        (family, weight, italic): (&str, u16, bool),
+        size: f32,
+        row: f32,
+        reading: Reading,
+    ) -> (String, f32, f32, bool) {
+        let line = shape(store, text, family, size, weight, italic, reading);
+        (
+            format!("{:?}", line.glyphs),
+            line.width,
+            line.baseline(row),
+            line.rtl,
+        )
+    }
+
+    /// `shape` gives what a buffer gives a reader of a run: the glyphs,
+    /// the width, the baseline and the direction. A text of one
+    /// direction is the same read alone and with its direction given,
+    /// so the direction a line gives a run changes nothing on a page of
+    /// one direction. The tab stops of `tab_stops` are the shaper's.
+    #[test]
+    fn a_text_is_shaped_as_in_a_buffer() {
+        let mut store = FontStore::new();
+        let body = (BODY_FAMILY, 400, false);
+        let bold = (BODY_FAMILY, 700, false);
+        let italic = (BODY_FAMILY, 400, true);
+        let code = (CODE_FAMILY, 400, false);
+        let arabic = (ARABIC_FAMILY, 400, false);
+        let arabic_bold = (ARABIC_FAMILY, 700, false);
+        let hebrew = (HEBREW_FAMILY, 400, false);
+        let one_direction = [
+            ("", body, false),
+            (" ", body, false),
+            ("   ", body, false),
+            ("hello", body, false),
+            ("hello world, office fi fl AV Wa", body, false),
+            ("hello world  ", body, false),
+            ("  leading", body, false),
+            ("bold words here", bold, false),
+            ("italic words here", italic, false),
+            ("a\tb", body, false),
+            ("\tfoo", code, false),
+            ("foo\tbar\t\tbaz  ", code, false),
+            ("let x = a != b && c -> d;", code, false),
+            ("123 456.78 (9)", body, false),
+            ("( ) ?! - \u{2014} \u{2026}", body, false),
+            ("no\u{a0}break\u{2009}thin\u{2003}em\u{3000}wide", body, false),
+            ("e\u{301}te\u{301} a\u{308}", body, false),
+            ("a\u{1}b\u{85}c\u{2028}d", body, false),
+            ("\u{4e2d}\u{6587} text \u{1f600} \u{378}", body, false),
+            ("\u{645}\u{631}\u{62d}\u{628}\u{627}", arabic, true),
+            (
+                "\u{645}\u{631}\u{62d}\u{628}\u{627} \u{628}\u{627}\u{644}\u{639}\u{627}\u{644}\u{645} ",
+                arabic,
+                true,
+            ),
+            (
+                "\u{645}\u{631}\u{62d}\u{628}\u{627}\u{60c} \u{628}\u{627}\u{644}\u{639}\u{627}\u{644}\u{645}\u{61f}",
+                arabic,
+                true,
+            ),
+            ("\u{643}\u{62a}\u{627}\u{628} \u{637}\u{648}\u{64a}\u{644}", arabic_bold, true),
+            ("\u{645}\u{64f}\u{62d}\u{64e}\u{645}\u{651}\u{62f}", arabic, true),
+            ("\u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{5e2}\u{5d5}\u{5dc}\u{5dd}", hebrew, true),
+            (
+                "\u{5e9}\u{5dc}\u{5d5}\u{5dd} (\u{5e2}\u{5d5}\u{5dc}\u{5dd}) \u{2014} \u{5d1}",
+                hebrew,
+                true,
+            ),
+            ("\u{5e9}\u{5dc}\u{5d5}\u{5dd}\t\u{5e2}\u{5d5}\u{5dc}\u{5dd}", hebrew, true),
+        ];
+        for (text, face, rtl) in one_direction {
+            for (size, row) in [(16.0, 24.0), (11.37, 14.2)] {
+                let buffer = in_a_buffer(&mut store, text, face, size, row);
+                let alone = as_shaped(&mut store, text, face, size, row, Reading::Alone);
+                assert_eq!(alone, buffer, "{text:?} at {size}, read alone");
+                let reading = if rtl {
+                    Reading::RightToLeft
+                } else {
+                    Reading::LeftToRight
+                };
+                let given = as_shaped(&mut store, text, face, size, row, reading);
+                assert_eq!(given, buffer, "{text:?} at {size}, with its direction");
+            }
+        }
+        let two_directions = [
+            ("abc \u{5e9}\u{5dc}\u{5d5}\u{5dd} def", body),
+            ("\u{5e9}\u{5dc}\u{5d5}\u{5dd} abc 123 \u{5e2}\u{5d5}\u{5dc}\u{5dd}.", hebrew),
+            (
+                "\u{645}\u{631}\u{62d}\u{628}\u{627} (x) 25 \u{628}\u{627}\u{644}\u{639}\u{627}\u{644}\u{645}",
+                arabic,
+            ),
+            ("x = \"\u{645}\u{631}\u{62d}\u{628}\u{627}\"; // \u{5e9}\u{5dc}\u{5d5}\u{5dd}", code),
+            ("25 \u{635}\u{641}\u{62d}\u{629}", arabic),
+            // A break between two directions: the shaper refuses two
+            // paragraphs of two directions in one line.
+            ("abc\n\u{5e9}\u{5dc}\u{5d5}\u{5dd}\r\u{1c}x\u{2029}y", body),
+        ];
+        for (text, face) in two_directions {
+            let buffer = in_a_buffer(&mut store, text, face, 16.0, 24.0);
+            let alone = as_shaped(&mut store, text, face, 16.0, 24.0, Reading::Alone);
+            assert_eq!(alone, buffer, "{text:?}, read alone");
+        }
+    }
+
+    /// A direction given to a text turns it: a bracket alone is
+    /// mirrored when it is read right to left, which no letter of its
+    /// own asks for.
+    #[test]
+    fn a_direction_given_decides_how_a_text_with_no_letter_is_shaped() {
+        let mut store = FontStore::new();
+        let glyph = |store: &mut FontStore, reading: Reading| {
+            let line = shape(store, "(", HEBREW_FAMILY, 16.0, 400, false, reading);
+            (line.glyphs[0].glyph_id, line.rtl)
+        };
+        let (alone, alone_rtl) = glyph(&mut store, Reading::Alone);
+        let (left, left_rtl) = glyph(&mut store, Reading::LeftToRight);
+        let (right, right_rtl) = glyph(&mut store, Reading::RightToLeft);
+        assert_eq!((alone, alone_rtl), (left, left_rtl));
+        assert!(!left_rtl && right_rtl);
+        assert_ne!(left, right, "the bracket read right to left is mirrored");
     }
 }

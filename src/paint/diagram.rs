@@ -6,7 +6,7 @@
 //! as the page paints a run. The figures and the labels are painted in
 //! the order of the drawing: a figure can cover a label before it.
 
-use cosmic_text::{Attrs, Buffer, Color, Family, Metrics, Shaping, Style, Weight};
+use cosmic_text::Color;
 use tiny_skia::{
     FillRule, FilterQuality, Paint, PathBuilder, Pixmap, PixmapPaint, Rect, Stroke, StrokeDash,
     Transform,
@@ -18,7 +18,7 @@ use crate::doc::model::Document;
 use crate::layout::diagram::{paintable, Diagram, Piece, Text, KAPPA, MITER};
 use crate::layout::{LayoutDoc, TextRun, ViewConfig};
 use crate::style::diagram::Palette;
-use crate::style::fonts::FontStore;
+use crate::style::fonts::{shape, FontStore, Reading};
 use crate::style::theme::Theme;
 
 /// The room around a diagram in its picture, in pixels.
@@ -181,7 +181,7 @@ fn underline(pixmap: &mut Pixmap, label: &Text, run: &TextRun) {
 /// underline, and that picture is drawn turned. A quarter turn moves
 /// each pixel to a pixel. For another angle the run is drawn at twice
 /// its size and scaled down as it turns, which keeps its edges sharp.
-/// The run is shaped as `band::draw_run` shapes it.
+/// The run is shaped as `band::draw_run` shapes it, by its reading.
 fn draw_turned(
     pixmap: &mut Pixmap,
     fonts: &mut FontStore,
@@ -198,32 +198,19 @@ fn draw_turned(
     let quarter = quarters.fract() == 0.0;
     let scale: f32 = if quarter { 1.0 } else { 2.0 };
     let size = run.size * scale;
-    let mut buffer = Buffer::new(&mut fonts.font_system, Metrics::new(size, row * scale));
-    buffer.set_size(&mut fonts.font_system, None, None);
-    let mut attrs = Attrs::new()
-        .family(Family::Name(family))
-        .weight(Weight(run.weight));
-    if run.italic {
-        attrs = attrs.style(Style::Italic);
-    }
-    buffer.set_text(
-        &mut fonts.font_system,
-        &crate::style::fonts::shapable(text),
-        &attrs,
-        Shaping::Advanced,
-        None,
+    let shaped = shape(
+        fonts,
+        text,
+        family,
+        size,
+        run.weight,
+        run.italic,
+        run.reading,
     );
-    buffer.shape_until_scroll(&mut fonts.font_system, false);
-    // The baseline in the buffer, and where a right-to-left run starts
-    // in its width.
-    let (line_y, anchor) = buffer.layout_runs().next().map_or((size, 0.0), |line| {
-        let anchor = if line.rtl {
-            run.width * scale - line.line_w
-        } else {
-            0.0
-        };
-        (line.line_y, anchor)
-    });
+    // The baseline in a row, and where a right-to-left run starts in
+    // its width.
+    let line_y = shaped.baseline(row * scale);
+    let anchor = shaped.anchor(run.width * scale);
 
     // Room around the run for what a glyph draws outside its advance.
     let pad = size.ceil();
@@ -260,35 +247,24 @@ fn draw_turned(
     let (own_width, own_height) = (own.width() as i32, own.height() as i32);
     let (left, top) = ((pad + anchor) as i32, pad as i32);
     let data = own.data_mut();
-    buffer.draw(
-        &mut fonts.font_system,
-        &mut fonts.swash,
-        Color::rgba(run.color.r, run.color.g, run.color.b, run.color.a),
-        |x, y, w, h, c| {
-            let alpha = u32::from(c.a());
-            if alpha == 0 {
-                return;
-            }
-            // The glyph over what is there, on pixels that hold their
-            // color times their opacity.
-            let over = |glyph: u8, under: u8| {
-                ((u32::from(glyph) * alpha + u32::from(under) * (255 - alpha) + 127) / 255) as u8
-            };
-            for py in 0..h as i32 {
-                for px in 0..w as i32 {
-                    let (tx, ty) = (left + x + px, top + y + py);
-                    if tx < 0 || ty < 0 || tx >= own_width || ty >= own_height {
-                        continue;
-                    }
-                    let i = ((ty * own_width + tx) * 4) as usize;
-                    data[i] = over(c.r(), data[i]);
-                    data[i + 1] = over(c.g(), data[i + 1]);
-                    data[i + 2] = over(c.b(), data[i + 2]);
-                    data[i + 3] = over(255, data[i + 3]);
-                }
-            }
-        },
-    );
+    let color = Color::rgba(run.color.r, run.color.g, run.color.b, run.color.a);
+    shaped.draw(fonts, line_y, color, |x, y, c| {
+        let alpha = u32::from(c.a());
+        let (tx, ty) = (left + x, top + y);
+        if alpha == 0 || tx < 0 || ty < 0 || tx >= own_width || ty >= own_height {
+            return;
+        }
+        // The glyph over what is there, on pixels that hold their
+        // color times their opacity.
+        let over = |glyph: u8, under: u8| {
+            ((u32::from(glyph) * alpha + u32::from(under) * (255 - alpha) + 127) / 255) as u8
+        };
+        let i = ((ty * own_width + tx) * 4) as usize;
+        data[i] = over(c.r(), data[i]);
+        data[i + 1] = over(c.g(), data[i + 1]);
+        data[i + 2] = over(c.b(), data[i + 2]);
+        data[i + 3] = over(255, data[i + 3]);
+    });
 
     // The turn, clockwise on a page whose heights grow downward. A
     // quarter turn has whole numbers, and lands on a whole pixel.
@@ -363,6 +339,7 @@ pub fn picture(
             color: theme.surface.foreground,
             block: 0,
             span: usize::MAX,
+            reading: Reading::Alone,
         };
         super::band::draw_run(
             &mut pixmap,

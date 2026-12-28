@@ -7,12 +7,12 @@
 use std::borrow::Cow;
 use std::cmp::Ordering;
 
-use cosmic_text::{Attrs, Buffer, Family, LayoutGlyph, Metrics, Shaping, Style, Weight};
+use cosmic_text::LayoutGlyph;
 
 use crate::doc::model::{BlockKind, Document, Span};
 use crate::edit::caret;
-use crate::layout::{metrics, DocY, LayoutDoc, TextRef, TextRun};
-use crate::style::fonts::FontStore;
+use crate::layout::{DocY, LayoutDoc, TextRef, TextRun};
+use crate::style::fonts::{shape, FontStore, Reading, Shaped};
 
 /// Marker runs (bullets, numbers, checkmarks, alert titles) carry this
 /// span sentinel and take no part in selection or search.
@@ -801,20 +801,20 @@ pub fn rects(
     rects_cached(sel, lay, doc, fonts, &mut ShapeCache::default())
 }
 
-/// Shaped buffers keyed by run index, reused across the matches of one
+/// Shaped runs keyed by run index, reused across the matches of one
 /// search sync, so a run is shaped once however many matches it holds.
 #[derive(Default)]
 pub struct ShapeCache {
-    buffers: std::collections::HashMap<usize, Buffer>,
+    shaped: std::collections::HashMap<usize, Shaped>,
 }
 
 impl ShapeCache {
     pub fn len(&self) -> usize {
-        self.buffers.len()
+        self.shaped.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.buffers.is_empty()
+        self.shaped.is_empty()
     }
 }
 
@@ -1273,11 +1273,10 @@ fn line_height_at(lay: &LayoutDoc, run: &TextRun) -> f32 {
 
 /// The advance of one space in a face.
 fn space_width(fonts: &mut FontStore, size: f32, weight: u16, italic: bool, family: &str) -> f32 {
-    let buffer = shape_text(fonts, size, weight, italic, " ", family);
-    buffer
-        .layout_runs()
-        .next()
-        .and_then(|line| line.glyphs.last().map(|g| g.x + g.w))
+    shape_text(fonts, size, weight, italic, " ", family)
+        .glyphs
+        .last()
+        .map(|g| g.x + g.w)
         .unwrap_or(size * 0.3)
 }
 
@@ -1486,15 +1485,23 @@ pub(crate) fn byte_of_char(text: &str, ch: usize) -> usize {
         .unwrap_or(text.len())
 }
 
-/// Shapes a run exactly as paint does, single line at its own metrics.
-pub(crate) fn shape_run(fonts: &mut FontStore, run: &TextRun, text: &str, family: &str) -> Buffer {
-    shape_text(fonts, run.size, run.weight, run.italic, text, family)
+/// Shapes `text` in a run's face and by its reading, as paint shapes
+/// the run. The text is the run's own, or a text that goes on from it:
+/// its tail of blanks.
+pub(crate) fn shape_run(fonts: &mut FontStore, run: &TextRun, text: &str, family: &str) -> Shaped {
+    shape(
+        fonts,
+        text,
+        family,
+        run.size,
+        run.weight,
+        run.italic,
+        run.reading,
+    )
 }
 
 /// Shapes `text` in a face named outright, where no run stands to
-/// take the attributes from. The buffer is read for its advances and
-/// its direction alone, which the height of a row does not change: it
-/// is shaped in the standard row, whatever the measures of the layout.
+/// take the attributes from. Such a text is read alone.
 pub(crate) fn shape_text(
     fonts: &mut FontStore,
     size: f32,
@@ -1502,25 +1509,8 @@ pub(crate) fn shape_text(
     italic: bool,
     text: &str,
     family: &str,
-) -> Buffer {
-    let line_height = metrics::Measures::STANDARD.row(size);
-    let mut buffer = Buffer::new(&mut fonts.font_system, Metrics::new(size, line_height));
-    buffer.set_size(&mut fonts.font_system, None, None);
-    let mut attrs = Attrs::new()
-        .family(Family::Name(family))
-        .weight(Weight(weight));
-    if italic {
-        attrs = attrs.style(Style::Italic);
-    }
-    buffer.set_text(
-        &mut fonts.font_system,
-        &crate::style::fonts::shapable(text),
-        &attrs,
-        Shaping::Advanced,
-        None,
-    );
-    buffer.shape_until_scroll(&mut fonts.font_system, false);
-    buffer
+) -> Shaped {
+    shape(fonts, text, family, size, weight, italic, Reading::Alone)
 }
 
 /// The character boundary nearest to an x offset inside a run, measured
@@ -1535,21 +1525,13 @@ pub(crate) fn char_index_at(
     family: &str,
     x_local: f32,
 ) -> usize {
-    let buffer = shape_run(fonts, run, text, family);
-    let Some(line) = buffer.layout_runs().next() else {
-        return 0;
-    };
-    let anchor = if line.rtl {
-        run.width - line.line_w
-    } else {
-        0.0
-    };
-    let x = x_local - anchor;
-    let end_x = if line.rtl { 0.0 } else { line.line_w };
+    let line = shape_run(fonts, run, text, family);
+    let x = x_local - line.anchor(run.width);
+    let end_x = if line.rtl { 0.0 } else { line.width };
     let mut chars = 0;
     let mut best = (f32::MAX, 0usize);
     for (i, (byte, _)) in text.char_indices().enumerate() {
-        if let Some(bx) = boundary_x(line.glyphs, text, byte) {
+        if let Some(bx) = boundary_x(&line.glyphs, text, byte) {
             let d = (x - bx).abs();
             if d < best.0 {
                 best = (d, i);
@@ -1580,13 +1562,10 @@ fn prefix_width(
     family: &str,
     ch: usize,
 ) -> f32 {
-    let buffer = cache
-        .buffers
+    let line = cache
+        .shaped
         .entry(index)
         .or_insert_with(|| shape_run(fonts, run, text, family));
-    let Some(line) = buffer.layout_runs().next() else {
-        return 0.0;
-    };
     let rtl = line.rtl;
     let tailed = visible < text.len();
     // Where the fragment's x = 0 lands against the run's x. Shaped alone,
@@ -1596,11 +1575,7 @@ fn prefix_width(
     // glyphs map onto the run's box and the tail falls past its logical
     // end: right of an LTR run, left of an RTL one.
     let anchor = if !tailed {
-        if rtl {
-            run.width - line.line_w
-        } else {
-            0.0
-        }
+        line.anchor(run.width)
     } else {
         let own_left = line
             .glyphs
@@ -1616,7 +1591,7 @@ fn prefix_width(
     };
     let byte = byte_of_char(text, ch);
     if byte < text.len() {
-        if let Some(x) = boundary_x(line.glyphs, text, byte) {
+        if let Some(x) = boundary_x(&line.glyphs, text, byte) {
             return anchor + x;
         }
     }
@@ -1652,11 +1627,11 @@ fn run_rtl(
     text: &str,
     family: &str,
 ) -> bool {
-    let buffer = cache
-        .buffers
+    cache
+        .shaped
         .entry(index)
-        .or_insert_with(|| shape_run(fonts, run, text, family));
-    buffer.layout_runs().next().is_some_and(|line| line.rtl)
+        .or_insert_with(|| shape_run(fonts, run, text, family))
+        .rtl
 }
 
 /// X offset of a byte boundary among shaped glyphs. An LTR glyph's
@@ -1708,7 +1683,7 @@ mod tests {
     use super::*;
     use crate::doc::images::MediaCache;
     use crate::doc::markdown;
-    use crate::layout::{layout, ViewConfig};
+    use crate::layout::{layout, metrics, ViewConfig};
     use crate::style::theme::Theme;
     use std::path::PathBuf;
 

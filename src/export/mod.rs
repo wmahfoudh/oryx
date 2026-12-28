@@ -394,6 +394,7 @@ impl ExportPass {
                     size: run.size,
                     x: run.x,
                     width: run.width,
+                    reading: run.reading,
                 })
                 .collect();
             pool.submit(Job {

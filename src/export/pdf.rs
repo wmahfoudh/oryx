@@ -21,7 +21,7 @@ use crate::export::paginate::Page;
 use crate::export::{ExportSettings, PageGeometry};
 use crate::layout::pool::{shape_text_data, SegmentData, TextJob};
 use crate::layout::{length_f32, relative_y, DecoRect, DocY, LayoutDoc, TextRun};
-use crate::style::fonts::FontStore;
+use crate::style::fonts::{FontStore, Reading};
 use crate::style::theme::{Rgba, Theme};
 
 /// Glyph space is a thousandth of the text size, in PDF as in OpenType.
@@ -1438,19 +1438,22 @@ fn write_outline(
 /// glyphs by the face the shaper resolved, so a fallback for an emoji
 /// becomes its own segment with no special case.
 fn shape(fonts: &mut FontStore, doc: &Document, lay: &LayoutDoc, run: &TextRun) -> Vec<Segment> {
-    let text = lay.run_text(doc, run).to_string();
-    let family = lay.run_family(run).to_string();
-    shape_text(
-        fonts,
-        &text,
-        &family,
-        run.weight,
-        run.italic,
+    let job = TextJob {
+        text: lay.run_text(doc, run).to_string(),
+        family: lay.run_family(run).to_string(),
+        weight: run.weight,
+        italic: run.italic,
+        size: run.size,
+        x: run.x,
+        width: run.width,
+        reading: run.reading,
+    };
+    segments_from(
+        shape_text_data(fonts, &job),
         run.size,
-        run.x,
-        run.width,
-        run.baseline,
         run.color,
+        run.baseline,
+        run.weight,
     )
 }
 
@@ -1486,8 +1489,8 @@ fn segments_from(
         .collect()
 }
 
-/// Shapes free text the way layout shaped it, for runs and for the page
-/// number, which has no run at all.
+/// Shapes a free text, which no run stands for and which is read
+/// alone: the page number.
 #[allow(clippy::too_many_arguments)]
 fn shape_text(
     fonts: &mut FontStore,
@@ -1509,6 +1512,7 @@ fn shape_text(
         size,
         x,
         width,
+        reading: Reading::Alone,
     };
     segments_from(shape_text_data(fonts, &job), size, color, baseline, weight)
 }
