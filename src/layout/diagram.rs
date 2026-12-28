@@ -18,7 +18,7 @@ use oryx_mermaid::{
     Outline, Part, Piece as LinePiece, Row, Seg, Shape, TEXT_SIZE,
 };
 
-use super::engine::glyph_groups;
+use super::engine::{line_runs, LineWork};
 use super::{DocY, LayoutDoc, TextRun, ViewConfig};
 use crate::style::diagram::Palette;
 use crate::style::fonts::{line_width, script_family, shapable, FontStore, Reading};
@@ -360,9 +360,9 @@ impl Fonts<'_> {
 }
 
 impl Fonts<'_> {
-    /// A line of several pieces at `size` units, as the shaper orders
+    /// A line of several pieces at `size` units, as the page orders
     /// it. The line is shaped whole for the order of its parts, the
-    /// runs the page cuts a line into (`glyph_groups`): a part ends
+    /// runs the page cuts a line into (`line_runs`): a part ends
     /// where the style changes and where the direction does. Each part
     /// is then as wide as it is shaped alone, which is how the painter
     /// draws it, and the parts follow each other from the left. None
@@ -443,9 +443,11 @@ impl Fonts<'_> {
             Shaping::Advanced,
             None,
         );
+        let rtl = buffer.line_shape(&mut fonts.font_system, 0)?.rtl;
         let line = buffer.line_layout(&mut fonts.font_system, 0)?.first()?;
         let mut order = Vec::new();
-        for group in glyph_groups(&line.glyphs, &joined, false, &[]) {
+        let mut work = LineWork::default();
+        for group in line_runs(&mut work, &line.glyphs, &joined, rtl, false, &[]) {
             let start = *starts.get(group.meta)?;
             order.push((
                 group.meta,
@@ -467,8 +469,8 @@ impl Measure for Fonts<'_> {
         }
     }
 
-    /// The order of a line is the shaper's. A line of several pieces
-    /// has its parts in the order of the line shaped whole, so that a
+    /// The order of a line is the page's. A line of several pieces
+    /// has its parts in the order the page gives its runs, so that a
     /// right-to-left line has its first piece at its right end, as on
     /// the page. A line of one piece is one label, which the painter
     /// shapes whole.

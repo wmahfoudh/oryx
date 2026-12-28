@@ -5349,10 +5349,9 @@ fn shape_segment_chunk(
         line_acc += line.text().len() as u32 + 1;
     }
 
-    // Inline code is drawn as written, left to right: its group keeps
-    // the gaps the bidi rules open in its bytes, while the span is one
-    // group. Justification cuts a span at its spaces, and a kept gap
-    // in one of its words would span the bytes of the others.
+    // Inline code is drawn as written: a span is one run across its
+    // changes of level. Justification cuts a span at its spaces, so a
+    // span that holds one is cut as the text around it.
     let as_written: Vec<bool> = spans
         .iter()
         .map(|s| s.code && (!base.justify || !s.text(source).contains(is_space)))
@@ -5363,6 +5362,7 @@ fn shape_segment_chunk(
         None
     };
     let mut height = 0.0_f32;
+    let mut work = LineWork::default();
     for (visual_line, run) in buffer.layout_runs().enumerate() {
         if first_line_only && visual_line > 0 {
             break;
@@ -5378,7 +5378,15 @@ fn shape_segment_chunk(
         // words of one phrase share a pill instead of overlapping at
         // their spaces, which doubles a translucent color.
         let mut open_pill: Option<(usize, Rgba)> = None;
-        for group in glyph_groups(glyphs, line_text, base.justify, &as_written) {
+        let runs = line_runs(
+            &mut work,
+            glyphs,
+            line_text,
+            run.rtl,
+            base.justify,
+            &as_written,
+        );
+        for group in runs {
             let span_index = group.meta;
             let (start_byte, end_byte) = (group.bytes.start, group.bytes.end);
             let st = &styles[span_index];
@@ -5388,9 +5396,8 @@ fn shape_segment_chunk(
             let baseline = y0 + DocY::from(run.line_y) - DocY::from(st.rise);
             match (st.pill, open_pill) {
                 (Some(pill), Some((at, color))) if color == pill => {
-                    // The groups of a right-to-left line come from the
-                    // right, and the bidi rules can put a group left of
-                    // the first one: the pill grows on both sides.
+                    // The runs of a right-to-left paragraph come from
+                    // the right: the pill grows on either side.
                     let rect = &mut out.rects[at];
                     let left = rect.x.min(x - 3.0);
                     let right = (rect.x + rect.width).max(x + width + 3.0);
@@ -8684,11 +8691,12 @@ fn shape_code_chunk(
     );
     buffer.shape_until_scroll(&mut fonts.font_system, false);
     let mut height = 0.0_f32;
+    let mut work = LineWork::default();
     for run in buffer.layout_runs() {
         height = height.max(run.line_top + line_height);
         let line_text = buffer.lines[run.line_i].text();
         let glyphs = trim_trailing_spaces(run.glyphs, line_text);
-        for group in glyph_groups(glyphs, line_text, false, &[]) {
+        for group in line_runs(&mut work, glyphs, line_text, run.rtl, false, &[]) {
             let segment_index = group.meta;
             let (start_byte, end_byte) = (group.bytes.start, group.bytes.end);
             let role = segments[segment_index].1;
@@ -8811,9 +8819,9 @@ pub(crate) fn role_color(theme: &Theme, role: SyntaxRole) -> Rgba {
     }
 }
 
-/// One run of consecutive glyphs sharing a metadata index on a shaped
-/// line: the segment they answer to, their byte span inside the line,
-/// their x extent, and how a reader shapes their text.
+/// One run of a visual line: the segment its glyphs answer to, their
+/// byte span inside the line, its box on the line, and how a reader
+/// shapes its text.
 pub(super) struct GlyphGroup {
     pub(super) meta: usize,
     pub(super) bytes: std::ops::Range<usize>,
@@ -8822,152 +8830,247 @@ pub(super) struct GlyphGroup {
     pub(super) reading: Reading,
 }
 
-/// Walks a shaped line grouping consecutive glyphs by metadata, the
-/// one walk both the prose and the code paths consume. A group also
-/// ends where the next glyph's bytes do not touch the previous one's
-/// (`glyphs_touch`), so that its byte span, the smallest and the largest
-/// byte of its glyphs, holds its glyphs and nothing else. It ends where
-/// the level of the glyphs changes too: a group has the one direction
-/// its line gave it, and a reader shapes its text in that direction,
-/// which a text with no letter cannot say alone. A span marked
-/// in `as_written` (inline code that stays one group) keeps a gap and a
-/// change of level, and is read alone,
-/// so that paint draws its text as written, left to right, whatever the
-/// line's direction; the caller leaves the mark off a span that the
-/// space cut below splits, since a kept gap in one of its words would
-/// span the bytes of the others.
-/// With `cut_spaces`, a group also ends after each space run, since a
-/// justified line must hold no stretched space inside a group: paint
-/// re-shapes runs naturally, so every word paints at its own recorded
-/// x, and the space stays with the word before it to keep byte ranges
-/// contiguous. A word that paint would draw away from its x with its
-/// space in its group is given without it, the space as a group of its
-/// own (`word_and_space`).
-pub(super) fn glyph_groups<'a>(
-    glyphs: &'a [cosmic_text::LayoutGlyph],
-    line_text: &'a str,
-    cut_spaces: bool,
-    as_written: &'a [bool],
-) -> impl Iterator<Item = GlyphGroup> + 'a {
-    let mut g = 0;
-    // The second half of a group cut in two.
-    let mut held: Option<GlyphGroup> = None;
-    std::iter::from_fn(move || {
-        if let Some(group) = held.take() {
-            return Some(group);
-        }
-        if g >= glyphs.len() {
-            return None;
-        }
-        let meta = glyphs[g].metadata;
-        let keep_gaps = as_written.get(meta).copied().unwrap_or(false);
-        let mut end = g + 1;
-        while end < glyphs.len()
-            && glyphs[end].metadata == meta
-            && (keep_gaps
-                || (glyphs_touch(&glyphs[end - 1], &glyphs[end])
-                    && glyphs[end].level == glyphs[end - 1].level))
-            && !(cut_spaces
-                && glyph_is_space(line_text, &glyphs[end - 1])
-                && !glyph_is_space(line_text, &glyphs[end]))
-        {
-            end += 1;
-        }
-        let all = &glyphs[g..end];
-        g = end;
-        let reading = if keep_gaps {
-            Reading::Alone
-        } else {
-            Reading::of_line(all[0].level.is_rtl())
-        };
-        let whole = group_of(meta, reading, all);
-        if cut_spaces {
-            if let Some((first, second)) = word_and_space(all, line_text, &whole) {
-                held = Some(second);
-                return Some(first);
-            }
-        }
-        Some(whole)
-    })
+/// A run of a line before it has a place: its glyphs, a range of the
+/// line's glyphs in the order of the text, its level, and whether a
+/// byte is missing between the run before it and this one.
+struct Cut {
+    meta: usize,
+    glyphs: Range<usize>,
+    bytes: Range<usize>,
+    level: unicode_bidi::Level,
+    reading: Reading,
+    after_gap: bool,
 }
 
-/// The group of some glyphs of one segment: their byte span, their x
-/// extent and their reading. Glyphs arrive in logical order; on an RTL
-/// line their x runs right to left, so the extent comes from min and
-/// max, never from the first and last of the walk.
-fn group_of(meta: usize, reading: Reading, glyphs: &[cosmic_text::LayoutGlyph]) -> GlyphGroup {
-    let start = glyphs.iter().map(|gl| gl.start).min().expect("a glyph");
-    let stop = glyphs.iter().map(|gl| gl.end).max().expect("a glyph");
-    let left = glyphs.iter().map(|gl| gl.x).fold(f32::MAX, f32::min);
-    GlyphGroup {
-        meta,
-        bytes: start..stop,
-        x: left,
-        width: right_edge(glyphs) - left,
-        reading,
-    }
-}
-
-/// The right edge of some glyphs: the farthest end of one of them.
-fn right_edge(glyphs: &[cosmic_text::LayoutGlyph]) -> f32 {
-    glyphs.iter().map(|gl| gl.x + gl.w).fold(f32::MIN, f32::max)
-}
-
-/// A justified group of a word and its space as two groups, in the
-/// order of the text, when a reader of the runs would draw the word
-/// away from where the line put it. None for a group to keep whole.
+/// The runs of one visual line, the one walk both the prose and the
+/// code paths consume. The page orders a line itself, by the Unicode
+/// rule, from the level the shaper resolved for each glyph: the
+/// shaper's own order sets a mark at the wrong side of a right-to-left
+/// word where the style changes inside the word.
 ///
-/// A reader (paint, the selection, the caret, the export) shapes a
-/// run's text by the run's reading and places it in the run's box by
-/// that direction: from the box's left edge, or up to its right edge.
-/// That is the line's own place when the space is written after the
-/// word and the word is at that edge. It is not for a word whose space
-/// is written before it, a Latin word inside a right-to-left line,
-/// which a reader draws after a space of the natural width. Cut in
-/// two, each group has its exact box.
-fn word_and_space(
+/// The glyphs are taken in the order of the text. A run ends where the
+/// segment changes, and where the level does: a run has the one
+/// direction its line gave it, and a reader shapes its text in that
+/// direction, which a text with no letter cannot say alone. It ends
+/// where a byte is missing too, a space the shaper left out of the
+/// line, so that its byte span holds its glyphs and nothing else. The
+/// shaper leaves a space out where it meant to end a row and went on,
+/// and only a space that opens a part of another level than the text
+/// before it. Between two runs of one level, numbers or left-to-right
+/// words inside right-to-left text, that space was of the level under
+/// theirs, and it still counts in the order: without it the rule
+/// would join the two runs it separates. The row of a word wider than
+/// the line can lack letters too, which count for nothing.
+/// With `cut_spaces`, a run also ends after each space run, since a
+/// justified line must hold no stretched space inside a run's text: a
+/// reader shapes a run at its natural widths, the word at the start of
+/// the run's box and the stretched space after it.
+///
+/// A span marked in `as_written` (inline code) stays one run across
+/// its changes of level and is read alone, so that a reader draws its
+/// text as written whatever the line's direction. No rule of Unicode
+/// places a span drawn so: it is ordered at the level of its first
+/// letter, the direction it is drawn in. The caller leaves the mark
+/// off a span that the space cut splits.
+///
+/// The runs are ordered by rule L2 (`visual_order`) and set side by
+/// side from the start edge of the paragraph, the left one or, with
+/// `rtl`, the right one, each as wide as its glyphs are in the line.
+/// They come in that order, each a neighbor on the screen of the one
+/// before. The walk adds the widths a glyph at a time from the place
+/// of the line's first glyph, which the shaper laid at the start edge,
+/// as the shaper does, so that a line the shaper ordered by the rule
+/// keeps its own figures.
+///
+/// The lists are the caller's (`LineWork`), kept from a line to the
+/// next: the layout walks each line of a page, and a line allocates
+/// nothing once they have grown.
+pub(super) fn line_runs<'w>(
+    work: &'w mut LineWork,
     glyphs: &[cosmic_text::LayoutGlyph],
     line_text: &str,
-    whole: &GlyphGroup,
-) -> Option<(GlyphGroup, GlyphGroup)> {
-    // A group ends after its spaces, so they are the last of its walk.
-    let ink = glyphs
-        .iter()
-        .take_while(|gl| !glyph_is_space(line_text, gl))
-        .count();
-    if ink == 0 || ink == glyphs.len() {
-        return None;
+    rtl: bool,
+    cut_spaces: bool,
+    as_written: &[bool],
+) -> &'w [GlyphGroup] {
+    let LineWork {
+        order,
+        cuts,
+        levels,
+        run_of,
+        runs,
+    } = work;
+    order.clear();
+    cuts.clear();
+    runs.clear();
+    // The glyphs of a line of one direction are in the order of the
+    // text already. The sort is stable: the glyphs of one cluster keep
+    // the order the shaper gave them.
+    let in_order = glyphs.windows(2).all(|pair| pair[0].start <= pair[1].start);
+    if !in_order {
+        order.extend(0..glyphs.len());
+        order.sort_by_key(|&at| glyphs[at].start);
     }
-    let word = group_of(whole.meta, whole.reading, &glyphs[..ink]);
-    let space_first = glyphs[ink].start < word.bytes.start;
-    // Each edge is one glyph's own figure on both sides, so the two
-    // compare exactly. An edge rebuilt from an extent's start and its
-    // width can differ from it in its last place.
-    let in_place = match whole.reading {
-        Reading::RightToLeft => right_edge(&glyphs[..ink]) == right_edge(glyphs),
-        // A span read alone has no space in a justified line
-        // (`as_written`), so it does not come here with one.
-        Reading::LeftToRight | Reading::Alone => word.x == whole.x,
+    let glyph = |order: &[usize], at: usize| &glyphs[if in_order { at } else { order[at] }];
+    // The shaper lays a line from the start edge of its paragraph: its
+    // first glyph is at that edge.
+    let Some(edge) = glyphs.first() else {
+        return runs;
     };
-    if in_place && !space_first {
-        return None;
+
+    let mut from = 0;
+    while from < glyphs.len() {
+        let first = glyph(order, from);
+        let meta = first.metadata;
+        let whole = as_written.get(meta).copied().unwrap_or(false);
+        let mut bytes = first.start..first.end;
+        let mut to = from + 1;
+        while to < glyphs.len() {
+            let (last, next) = (glyph(order, to - 1), glyph(order, to));
+            if next.metadata != meta
+                || next.start > bytes.end
+                || (!whole && next.level != last.level)
+                || (cut_spaces
+                    && glyph_is_space(line_text, last)
+                    && !glyph_is_space(line_text, next))
+            {
+                break;
+            }
+            bytes.end = bytes.end.max(next.end);
+            to += 1;
+        }
+        let (level, reading) = if whole {
+            let letter = line_text[bytes.clone()]
+                .char_indices()
+                .find(|(_, c)| crate::style::fonts::strong_rtl(*c).is_some())
+                .map(|(at, _)| bytes.start + at);
+            let of_letter = (from..to)
+                .map(|at| glyph(order, at))
+                .find(|gl| letter.is_some_and(|at| gl.start <= at && at < gl.end));
+            (of_letter.unwrap_or(first).level, Reading::Alone)
+        } else {
+            (first.level, Reading::of_line(first.level.is_rtl()))
+        };
+        let after_gap = cuts
+            .last()
+            .is_some_and(|before| bytes.start > before.bytes.end);
+        cuts.push(Cut {
+            meta,
+            glyphs: from..to,
+            bytes,
+            level,
+            reading,
+            after_gap,
+        });
+        from = to;
     }
-    let space = group_of(whole.meta, whole.reading, &glyphs[ink..]);
-    Some(if space_first {
-        (space, word)
+
+    let mut cursor = if rtl { edge.x + edge.w } else { edge.x };
+    let mut started = false;
+    let mut place = |at: usize| {
+        let cut = &cuts[at];
+        // Inside a run the widths are added in the shaper's order.
+        if !in_order {
+            order[cut.glyphs.clone()].sort_unstable();
+        }
+        let (mut left, mut right) = (f32::MAX, f32::MIN);
+        for at in cut.glyphs.clone() {
+            let glyph = glyph(order, at);
+            let place = if rtl {
+                // The shaper's place for the glyph at the right edge is
+                // exact: the edge less its width, counted back from the
+                // glyph's own right end, can differ in its last place.
+                if !started && std::ptr::eq(glyph, edge) {
+                    cursor = glyph.x;
+                } else {
+                    cursor -= glyph.w;
+                }
+                cursor
+            } else {
+                let place = cursor;
+                cursor += glyph.w;
+                place
+            };
+            started = true;
+            left = left.min(place);
+            right = right.max(place + glyph.w);
+        }
+        runs.push(GlyphGroup {
+            meta: cut.meta,
+            bytes: cut.bytes.clone(),
+            x: left,
+            width: right - left,
+            reading: cut.reading,
+        });
+    };
+
+    // A space left out counts between two runs of one level. Right-to-
+    // left text is of level 1, and what reads left to right inside it
+    // of level 2: no space is of a level under a run of level 1.
+    let counts = |at: usize| {
+        let (before, cut) = (&cuts[at - 1], &cuts[at]);
+        before.level == cut.level
+            && cut.level.number() >= 2
+            && line_text[before.bytes.end..cut.bytes.start]
+                .trim()
+                .is_empty()
+    };
+    let level = cuts[0].level;
+    let one_level =
+        (0..cuts.len()).all(|at| cuts[at].level == level && !(cuts[at].after_gap && counts(at)));
+    if one_level {
+        // The common line: its runs follow the text, from the start
+        // edge when they read as their paragraph does.
+        if level.is_rtl() == rtl {
+            (0..cuts.len()).for_each(&mut place);
+        } else {
+            (0..cuts.len()).rev().for_each(&mut place);
+        }
     } else {
-        (word, space)
-    })
+        // The levels in the order of the text, and the run of each:
+        // none for a space left out, which is of the level under the
+        // two runs it separates.
+        levels.clear();
+        run_of.clear();
+        for (at, cut) in cuts.iter().enumerate() {
+            if cut.after_gap && counts(at) {
+                let mut under = cut.level;
+                if under.lower(1).is_ok() {
+                    levels.push(under);
+                    run_of.push(None);
+                }
+            }
+            levels.push(cut.level);
+            run_of.push(Some(at));
+        }
+        let visual = visual_order(levels);
+        let from_left = visual.iter().filter_map(|&at| run_of[at]);
+        if rtl {
+            from_left.rev().for_each(&mut place);
+        } else {
+            from_left.for_each(&mut place);
+        }
+    }
+    runs
 }
 
-/// Whether two glyphs next to each other on the line come from bytes
-/// that touch or overlap, in either direction, since the glyphs of a
-/// right-to-left line arrive from the right. A gap means the bidi rules
-/// placed one of them away from its neighbors in the text, as the final
-/// period of a Latin run, which lands at the run's left end in a
-/// right-to-left line, next to the run's first word.
-fn glyphs_touch(a: &cosmic_text::LayoutGlyph, b: &cosmic_text::LayoutGlyph) -> bool {
-    b.start <= a.end && b.end >= a.start
+/// The working lists of `line_runs`.
+#[derive(Default)]
+pub(super) struct LineWork {
+    /// The glyphs in the order of the text, for a line that has them
+    /// in another.
+    order: Vec<usize>,
+    cuts: Vec<Cut>,
+    levels: Vec<unicode_bidi::Level>,
+    run_of: Vec<Option<usize>>,
+    runs: Vec<GlyphGroup>,
+}
+
+/// The order of the parts of a line on the screen, from the left: the
+/// index of each part, given the level of each in the order of the
+/// text. Rule L2 of the Unicode bidirectional algorithm.
+fn visual_order(levels: &[unicode_bidi::Level]) -> Vec<usize> {
+    unicode_bidi::BidiInfo::reorder_visual(levels)
 }
 
 /// Whether a glyph draws only a space, the plain one or a space
@@ -10650,14 +10753,14 @@ mod tests {
     /// The text size of the justified line tests.
     const JUSTIFIED_SIZE: f32 = 16.0;
 
-    /// A paragraph justified at a width and a text size: the text and
-    /// the glyphs of each of its visual lines.
+    /// A paragraph justified at a width and a text size: the text, the
+    /// paragraph's direction and the glyphs of each of its visual lines.
     fn justified_lines(
         fonts: &mut FontStore,
         text: &str,
         width: f32,
         size: f32,
-    ) -> Vec<(String, Vec<cosmic_text::LayoutGlyph>)> {
+    ) -> Vec<(String, bool, Vec<cosmic_text::LayoutGlyph>)> {
         let mut buffer = Buffer::new(
             &mut fonts.font_system,
             Metrics::new(size, metrics::LINE_HEIGHT * size),
@@ -10680,6 +10783,7 @@ mod tests {
             .map(|run| {
                 (
                     buffer.lines[run.line_i].text().to_string(),
+                    run.rtl,
                     run.glyphs.to_vec(),
                 )
             })
@@ -10702,18 +10806,28 @@ mod tests {
 
     /// The runs of a justified paragraph of one piece that a reader of
     /// the runs draws otherwise than the line: away from where the line
-    /// put them, each with its distance, or in other glyphs. A reader
-    /// shapes a run's text again by the run's reading and places it in
-    /// the run's box: from the left edge when it reads left to right,
-    /// up to the right edge otherwise (`draw_run` in paint, `boundary`
-    /// in the selection, `x_of` for the caret, the pool for the export).
+    /// put them in the run's box, each with its distance, or in other
+    /// glyphs. A reader shapes a run's text again by the run's reading
+    /// and places it in the run's box: from the left edge when it reads
+    /// left to right, up to the right edge otherwise (`draw_run` in
+    /// paint, `boundary` in the selection, `x_of` for the caret, the
+    /// pool for the export). The box is measured from the left edge of
+    /// the run's glyphs in the shaper's line, not from the run's place:
+    /// the place of a run on its line is the order's (`order_off`), and
+    /// the shaper's own order is wrong on a row that lacks a space. A
+    /// row with a space of a width under zero is passed over: the
+    /// shaper squeezes some justified rows so, and their words overlap.
     fn runs_drawn_off(fonts: &mut FontStore, text: &str, width: f32) -> Vec<String> {
         let size = JUSTIFIED_SIZE;
         let lines = justified_lines(fonts, text, width, size);
         let mut off = Vec::new();
-        for (line_text, glyphs) in &lines {
+        for (line_text, rtl, glyphs) in &lines {
             let glyphs = trim_trailing_spaces(glyphs, line_text);
-            for group in glyph_groups(glyphs, line_text, true, &[]) {
+            if glyphs.iter().any(|gl| gl.w < 0.0) {
+                continue;
+            }
+            let mut work = LineWork::default();
+            for group in line_runs(&mut work, glyphs, line_text, *rtl, true, &[]) {
                 let own = || {
                     glyphs
                         .iter()
@@ -10734,9 +10848,10 @@ mod tests {
                 );
                 let anchor = read.anchor(group.width);
                 let drawn = ink_extent(read.glyphs.iter(), group_text).expect("the same ink");
-                let distance = (group.x + anchor + drawn.0 - placed.0)
+                let left = own().map(|gl| gl.x).fold(f32::MAX, f32::min);
+                let distance = (left + anchor + drawn.0 - placed.0)
                     .abs()
-                    .max((group.x + anchor + drawn.1 - placed.1).abs());
+                    .max((left + anchor + drawn.1 - placed.1).abs());
                 if distance > 0.5 {
                     off.push(format!("{group_text:?} is {distance} px off"));
                 }
@@ -10775,12 +10890,11 @@ mod tests {
         }
     }
 
-    /// A word that paint draws in place stays one group with its space,
-    /// at each width: the two right edges are the same glyph's sum, where
-    /// an edge rebuilt from an extent's start and its width can differ
-    /// from it in its last place.
+    /// A word and the space after it are one run, at each width: a
+    /// justified line is cut after its spaces and nowhere else in a
+    /// text of one style and one direction.
     #[test]
-    fn a_word_in_place_is_not_cut_from_its_space() {
+    fn a_word_is_not_cut_from_the_space_after_it() {
         let mut fonts = FontStore::new();
         let text = "هذا نص عربي طويل يستخدم لاختبار محاذاة الفقرات في الكتاب عند ضبط السطور هذا نص عربي طويل يستخدم لاختبار محاذاة الفقرات في الكتاب";
         let words = text.split_whitespace().count();
@@ -10789,9 +10903,10 @@ mod tests {
             for width in 300..=900 {
                 let groups: usize = justified_lines(&mut fonts, text, width as f32, size)
                     .iter()
-                    .map(|(line_text, glyphs)| {
+                    .map(|(line_text, rtl, glyphs)| {
                         let glyphs = trim_trailing_spaces(glyphs, line_text);
-                        glyph_groups(glyphs, line_text, true, &[]).count()
+                        line_runs(&mut LineWork::default(), glyphs, line_text, *rtl, true, &[])
+                            .len()
                     })
                     .sum();
                 if groups != words {
@@ -10875,6 +10990,454 @@ mod tests {
             }
             let off = runs_drawn_off(&mut fonts.borrow_mut(), &text, width);
             prop_assert!(off.is_empty(), "{width} wide, {text:?}: {off:?}");
+        });
+    }
+
+    /// A piece of a line of several styles: its text, whether it is
+    /// bold, whether it is italic.
+    type Styled<'a> = (&'a str, bool, bool);
+
+    /// The lines of the study of the two directions (Task 598), a line
+    /// of one piece or of several styles each.
+    const MIXED_LINES: &[(&str, &[Styled])] = &[
+        ("a bracket alone", &[("\u{5e9}\u{5dc}\u{5d5}\u{5dd} ( \u{5e2}\u{5d5}\u{5dc}\u{5dd}", false, false)]),
+        ("a bold bracket", &[("\u{5e9}\u{5dc}\u{5d5}\u{5dd} ", false, false), ("(", true, false), (" \u{5e2}\u{5d5}\u{5dc}\u{5dd}", false, false)]),
+        ("a bold word and a digit", &[("\u{5e9}\u{5dc}\u{5d1}", true, false), (" 5", false, false)]),
+        ("a bold word and a letter", &[("\u{5d2}\u{5e8}\u{5e3}", true, false), (" A", false, false)]),
+        ("a bold word, a comma, an italic word", &[("\u{5e9}\u{5dc}\u{5d5}\u{5dd}", true, false), (", ", false, false), ("\u{5e2}\u{5d5}\u{5dc}\u{5dd}", false, true)]),
+        ("a bold word, a colon, a number", &[("\u{5e9}\u{5dd}", true, false), (": 12", false, false)]),
+        ("a bold Latin word, then numbers among Hebrew", &[("Note:", true, false), (" \u{5e9}\u{5dc}\u{5d5}\u{5dd} 10, 20 \u{5e2}\u{5d5}\u{5dc}\u{5dd}", false, false)]),
+        ("a letter between two names", &[("Tom", true, false), (" \u{5d5} Jerry", false, false)]),
+        ("two marks", &[("\u{5e9}\u{5dc}\u{5d5}\u{5dd} ?! \u{5e2}\u{5d5}\u{5dc}\u{5dd}", false, false)]),
+        ("a dash alone", &[("\u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{2014} \u{5e2}\u{5d5}\u{5dc}\u{5dd}", false, false)]),
+        ("Hebrew in a Latin line", &[("abc \u{5e2}\u{5d1}\u{5e8}\u{5d9}\u{5ea} def", false, false)]),
+        ("Hebrew, Latin, digits", &[("\u{5e2}\u{5d1}\u{5e8}\u{5d9}\u{5ea} abc 123 \u{5e2}\u{5d5}\u{5d3}", false, false)]),
+        ("Arabic, a bold word, a year", &[("\u{645}\u{631}\u{62d}\u{628}\u{627} ", false, false), ("\u{628}\u{627}\u{644}\u{639}\u{627}\u{644}\u{645}", true, false), (" 2024 \u{633}\u{646}\u{629}", false, false)]),
+        ("Arabic digits in brackets", &[("\u{641}\u{64a} (\u{662}\u{660}\u{662}\u{664}) \u{633}\u{646}\u{629}", false, false)]),
+        ("a price, then Hebrew", &[("price: 12.50$ \u{5e9}\u{5dc}\u{5d5}\u{5dd}", false, false)]),
+        ("guillemets and brackets", &[("\u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{ab}\u{5e2}\u{5d5}\u{5dc}\u{5dd}\u{bb} (\u{5d8}\u{5d5}\u{5d1})", false, false)]),
+        ("Latin first, then Hebrew", &[("C++ \u{5d5}-Rust \u{5d4}\u{5df} \u{5e9}\u{5e4}\u{5d5}\u{5ea}", false, false)]),
+        ("Hebrew, a thin space, Arabic", &[("\u{5e2}\u{5d1}\u{5e8}\u{5d9}\u{5ea}\u{2009}\u{639}\u{631}\u{628}\u{64a}", false, false)]),
+        ("a style inside a word", &[("\u{622}\u{6cc}\u{641}\u{648}", false, false), ("\u{646}", true, false)]),
+        ("an italic mark among Hebrew", &[("\u{5d0} ", false, false), ("<", false, true), (" \u{5d1}", false, false)]),
+    ];
+
+    /// A paragraph of both directions and three styles, for lines that
+    /// wrap: the shaper leaves a space out of some of them.
+    const MIXED_PARAGRAPH: &[Styled] = &[
+        ("\u{5d6}\u{5d4} ", false, false),
+        ("\u{5d7}\u{5e9}\u{5d5}\u{5d1}", true, false),
+        (", \u{5de}\u{5d0}\u{5d5}\u{5d3}. Oryx 1.6 ", false, false),
+        ("\u{5e9}\u{5dc}\u{5d5}\u{5dd}", false, true),
+        (
+            ": 12 (\u{5e2}\u{5d5}\u{5dc}\u{5dd}) abc def 2024 ",
+            false,
+            false,
+        ),
+        ("\u{645}\u{647}\u{645}", true, false),
+        (
+            "\u{60c} \u{62c}\u{62f}\u{627}. \u{5e2}\u{5d5}\u{5d3} \u{5de}\u{5d9}\u{5dc}\u{5d4} ",
+            false,
+            false,
+        ),
+        ("Rust", true, false),
+        (
+            " \u{5d5}-C++ \u{5d4}\u{5df} \u{5e9}\u{5e4}\u{5d5}\u{5ea}.",
+            false,
+            false,
+        ),
+    ];
+
+    /// A paragraph of several pieces at a width, each piece a segment:
+    /// its text, then the paragraph's direction and the glyphs of each
+    /// of its visual lines.
+    fn styled_lines(
+        fonts: &mut FontStore,
+        pieces: &[Styled],
+        width: Option<f32>,
+        justify: bool,
+    ) -> (String, Vec<(bool, Vec<cosmic_text::LayoutGlyph>)>) {
+        let size = JUSTIFIED_SIZE;
+        let bold = fonts.weight_for(BODY_FAMILY, Weight::BOLD);
+        let mut buffer = Buffer::new(
+            &mut fonts.font_system,
+            Metrics::new(size, metrics::LINE_HEIGHT * size),
+        );
+        buffer.set_size(&mut fonts.font_system, width, None);
+        let rich: Vec<(&str, Attrs)> = pieces
+            .iter()
+            .enumerate()
+            .map(|(index, (text, is_bold, italic))| {
+                let mut attrs = Attrs::new()
+                    .family(Family::Name(BODY_FAMILY))
+                    .metadata(index);
+                if *is_bold {
+                    attrs = attrs.weight(bold);
+                }
+                if *italic {
+                    attrs = attrs.style(Style::Italic);
+                }
+                (*text, attrs)
+            })
+            .collect();
+        let plain = Attrs::new().family(Family::Name(BODY_FAMILY));
+        buffer.set_rich_text(
+            &mut fonts.font_system,
+            rich,
+            &plain,
+            Shaping::Advanced,
+            None,
+        );
+        if justify {
+            for line in buffer.lines.iter_mut() {
+                line.set_align(Some(Align::Justified));
+            }
+        }
+        buffer.shape_until_scroll(&mut fonts.font_system, false);
+        let text = buffer.lines[0].text().to_string();
+        let lines = buffer
+            .layout_runs()
+            .map(|run| (run.rtl, run.glyphs.to_vec()))
+            .collect();
+        (text, lines)
+    }
+
+    /// The lines `order_off` does not judge whole.
+    #[derive(Default)]
+    struct Unjudged {
+        /// The lines that lack a space inside. Their order is judged.
+        holes: usize,
+        /// The justified rows with a space of a width under zero.
+        squeezed: usize,
+        /// The lines whose text ends with a blank the shaper kept and
+        /// set inside the line.
+        blank_ends: usize,
+    }
+
+    /// What the runs of a paragraph of several styles show otherwise
+    /// than the Unicode rule, a line per fault. The reference is
+    /// unicode-bidi on the whole paragraph: the levels of a line's
+    /// bytes and its level runs in the order of the screen (rules L1
+    /// and L2). The runs of a line show its characters in that order.
+    /// They follow each other from the start edge of the paragraph, as
+    /// wide together as their glyphs, and each holds the bytes of its
+    /// glyphs and no other. A line that lacks a space inside, one the
+    /// shaper left out, shows the others in the order the rule gives
+    /// them with it. The order of a line has no reference where the
+    /// shaper kept a blank at the end of the line's text and set it
+    /// inside the line: the rule has that blank at the line's end. The
+    /// places of a justified row past the margin are not judged: the
+    /// shaper gives its spaces a width under zero. `unjudged` counts
+    /// both, and the lines that lack a space.
+    fn order_off(
+        fonts: &mut FontStore,
+        pieces: &[Styled],
+        width: Option<f32>,
+        justify: bool,
+        unjudged: &mut Unjudged,
+    ) -> Vec<String> {
+        let (text, lines) = styled_lines(fonts, pieces, width, justify);
+        let bidi = unicode_bidi::BidiInfo::new(&text, None);
+        let Some(para) = bidi.paragraphs.first() else {
+            return Vec::new();
+        };
+        // The stretches of bytes some glyphs cover, in the order of the text.
+        let stretches = |glyphs: &mut dyn Iterator<Item = &cosmic_text::LayoutGlyph>| {
+            let mut spans: Vec<Range<usize>> = glyphs.map(|gl| gl.start..gl.end).collect();
+            spans.sort_by_key(|span| span.start);
+            let mut joined: Vec<Range<usize>> = Vec::new();
+            for span in spans {
+                match joined.last_mut() {
+                    Some(last) if span.start <= last.end => last.end = last.end.max(span.end),
+                    _ => joined.push(span),
+                }
+            }
+            joined
+        };
+        let starts_of = |bytes: Range<usize>, reversed: bool| {
+            let mut starts: Vec<usize> = text[bytes.clone()]
+                .char_indices()
+                .map(|(at, _)| bytes.start + at)
+                .collect();
+            if reversed {
+                starts.reverse();
+            }
+            starts
+        };
+        let mut off = Vec::new();
+        for (rtl, glyphs) in &lines {
+            let glyphs = trim_trailing_spaces(glyphs, &text);
+            // The glyphs in the order of the text.
+            let mut kept: Vec<&cosmic_text::LayoutGlyph> = glyphs.iter().collect();
+            kept.sort_by_key(|gl| gl.start);
+            let Some(last) = kept.last() else {
+                continue;
+            };
+            let blank_end = text[last.start..last.end].trim().is_empty();
+            let held = stretches(&mut kept.iter().copied());
+            let line = held[0].start..held[held.len() - 1].end;
+            let mut work = LineWork::default();
+            let runs = line_runs(&mut work, glyphs, &text, *rtl, justify, &[]);
+            // The start edge, and the way the runs go from it.
+            let (edge, way) = if *rtl {
+                let right = kept.iter().map(|gl| gl.x + gl.w).fold(f32::MIN, f32::max);
+                (right, -1.0)
+            } else {
+                (kept.iter().map(|gl| gl.x).fold(f32::MAX, f32::min), 1.0)
+            };
+            let placed = kept.iter().all(|gl| gl.w >= 0.0);
+            if !placed {
+                unjudged.squeezed += 1;
+            }
+            let mut at = edge;
+            for run in runs {
+                let run_text = &text[run.bytes.clone()];
+                let own = || {
+                    kept.iter()
+                        .copied()
+                        .filter(|gl| gl.start >= run.bytes.start && gl.end <= run.bytes.end)
+                };
+                if stretches(&mut own()) != [run.bytes.clone()] {
+                    off.push(format!("{run_text:?} holds other bytes than its glyphs"));
+                }
+                let width: f32 = own().map(|gl| gl.w).sum();
+                let start = if *rtl { run.x + run.width } else { run.x };
+                if placed && ((start - at).abs() > 0.01 || (run.width - width).abs() > 0.01) {
+                    off.push(format!(
+                        "{run_text:?} is at {} and {} wide, not at {at} and {width} wide",
+                        run.x, run.width
+                    ));
+                }
+                at += way * width;
+            }
+            let mut shown: Vec<usize> = Vec::new();
+            let mut from_left: Vec<&GlyphGroup> = runs.iter().collect();
+            if *rtl {
+                from_left.reverse();
+            }
+            for run in from_left {
+                shown.extend(starts_of(
+                    run.bytes.clone(),
+                    run.reading == Reading::RightToLeft,
+                ));
+            }
+            if blank_end {
+                unjudged.blank_ends += 1;
+                continue;
+            }
+            let (levels, level_runs) = bidi.visual_runs(para, line.clone());
+            let missing = |at: usize| !held.iter().any(|span| span.contains(&at));
+            if held.len() > 1 {
+                unjudged.holes += 1;
+            }
+            let mut ruled: Vec<usize> = Vec::new();
+            for level_run in level_runs {
+                let reversed = levels[level_run.start].is_rtl();
+                ruled.extend(starts_of(level_run, reversed));
+            }
+            ruled.retain(|at| !missing(*at));
+            if shown != ruled {
+                off.push(format!(
+                    "{:?} shows its bytes as {shown:?}, the rule as {ruled:?}",
+                    &text[line.clone()]
+                ));
+            }
+        }
+        off
+    }
+
+    #[test]
+    fn the_runs_of_a_line_are_in_the_order_of_the_unicode_rule() {
+        // The shaper's own order sets the comma of a bold word at its
+        // wrong side: the page orders the runs itself, from the levels.
+        let mut fonts = FontStore::new();
+        let mut unjudged = Unjudged::default();
+        for (name, pieces) in MIXED_LINES {
+            for justify in [false, true] {
+                let off = order_off(&mut fonts, pieces, None, justify, &mut unjudged);
+                assert!(off.is_empty(), "{name}, justified {justify}: {off:?}");
+            }
+        }
+        assert_eq!(
+            unjudged.holes + unjudged.squeezed + unjudged.blank_ends,
+            0,
+            "a line that does not wrap is judged whole and lacks no space"
+        );
+        for width in [80.0, 120.0, 160.0, 200.0, 260.0, 320.0, 400.0, 500.0, 700.0] {
+            for justify in [false, true] {
+                let off = order_off(
+                    &mut fonts,
+                    MIXED_PARAGRAPH,
+                    Some(width),
+                    justify,
+                    &mut unjudged,
+                );
+                assert!(off.is_empty(), "{width} wide, justified {justify}: {off:?}");
+            }
+        }
+        assert!(unjudged.holes > 0, "some of these rows lack a space");
+    }
+
+    #[test]
+    fn a_space_the_shaper_left_out_counts_in_the_order() {
+        // Three rows the fuzzers found. A row past the margin lacks the
+        // space between an Arabic number and a Latin word, both of
+        // level 2 in a right-to-left paragraph: the rule orders them
+        // apart, the number at the right. A row lacks the space before
+        // a Hebrew word that follows a number: the word is of the level
+        // under the number's, and the space changes nothing. The row of
+        // a word wider than the line lacks letters, which count for
+        // nothing.
+        let mut fonts = FontStore::new();
+        let rows: [(&[Styled], f32, bool); 3] = [
+            (
+                &[(
+                    "هذا يستخدم نص 2024\u{2003}2024 a في في of of هذا هذا عربي هذا\u{2003}of هذا عربي ٢٠٢٤ hello",
+                    false,
+                    false,
+                )],
+                568.0041,
+                true,
+            ),
+            (
+                &[(
+                    "This טקסט זהו טקסט\u{2003}hello זהו זהו\u{2003}המשמש 15 זהו המשמש זהו\u{2003}המשמש זהו טקסט המשמש זהו טקסט\u{2003}טקסט המשמש  ٢٠٢٤ זהו",
+                    false,
+                    false,
+                )],
+                457.41437,
+                true,
+            ),
+            (
+                &[
+                    ("טקסטזהוהמשמש", false, false),
+                    ("זהו", true, false),
+                    ("טקסטيستخدمطويلהמשמשטקסטהמשמשטקסט", false, false),
+                ],
+                120.0,
+                false,
+            ),
+        ];
+        for (pieces, width, justify) in rows {
+            let mut unjudged = Unjudged::default();
+            let off = order_off(&mut fonts, pieces, Some(width), justify, &mut unjudged);
+            assert!(off.is_empty(), "{width} wide: {off:?}");
+            assert!(unjudged.holes > 0, "{width} wide: no row lacks a byte");
+        }
+    }
+
+    /// The runs of a line of one piece once the glyphs of `out`, the
+    /// text that follows the first of the two `parts`, are taken out of
+    /// it: the left edge of the run that holds each part.
+    fn left_edges(fonts: &mut FontStore, line: &str, out: &str, parts: [&str; 2]) -> [f32; 2] {
+        let (text, lines) = styled_lines(fonts, &[(line, false, false)], None, false);
+        let (rtl, glyphs) = &lines[0];
+        let gone = text.find(parts[0]).expect("the first part") + parts[0].len();
+        let gone = gone..gone + out.len();
+        assert_eq!(&text[gone.clone()], out, "what follows {:?}", parts[0]);
+        let kept: Vec<cosmic_text::LayoutGlyph> = glyphs
+            .iter()
+            .filter(|gl| !(gl.start >= gone.start && gl.end <= gone.end))
+            .cloned()
+            .collect();
+        assert!(kept.len() < glyphs.len(), "{out:?} has glyphs in {line:?}");
+        let mut work = LineWork::default();
+        let runs = line_runs(&mut work, &kept, &text, *rtl, false, &[]);
+        parts.map(|part| {
+            let at = text.find(part).expect("the part");
+            runs.iter()
+                .find(|run| run.bytes.contains(&at))
+                .unwrap_or_else(|| panic!("no run holds {part:?} in {line:?}"))
+                .x
+        })
+    }
+
+    #[test]
+    fn a_gap_counts_in_the_order_as_a_space_under_two_runs_of_one_level() {
+        // The lines the shaper does not give, each made by hand: a line
+        // with some glyphs taken out.
+        let mut fonts = FontStore::new();
+        // The space between a number and a Latin word of a Hebrew line
+        // is of the line's level, under theirs: they stay apart, the
+        // number at the right.
+        let [number, word] = left_edges(&mut fonts, "אבג ٢٠٢٤ hello", " ", ["٢٠٢٤", "hello"]);
+        assert!(word < number, "the word at {word}, the number at {number}");
+        // The space between two Hebrew words of a Latin line is of
+        // their level: with or without it, the second is at the left.
+        let [first, second] = left_edges(&mut fonts, "abc אבג דהו", " ", ["אבג", "דהו"]);
+        assert!(
+            second < first,
+            "the second word at {second}, the first at {first}"
+        );
+        // Letters taken out of a Latin word of a Hebrew line separate
+        // nothing: the word's end stays at the right of its start.
+        let [start, end] = left_edges(&mut fonts, "אבג abcdef", "cd", ["ab", "ef"]);
+        assert!(start < end, "the start at {start}, the end at {end}");
+    }
+
+    /// Random paragraphs of several styles, of Hebrew, Arabic and Latin
+    /// words, numbers and marks, where a style can change inside a
+    /// word, wrapped or not, justified or not: the runs of each line
+    /// are in the order of the Unicode rule (`order_off`).
+    #[test]
+    #[ignore]
+    fn fuzz_line_order() {
+        use proptest::prelude::*;
+        const ATOMS: [[&str; 8]; 6] = [
+            [
+                "זהו",
+                "טקסט",
+                "עברי",
+                "ארוך",
+                "המשמש",
+                "לבדיקת",
+                "יישור",
+                "בספר",
+            ],
+            [
+                "هذا",
+                "نص",
+                "عربي",
+                "طويل",
+                "يستخدم",
+                "الفقرات",
+                "في",
+                "الكتاب",
+            ],
+            ["hello", "big", "world", "of", "text", "a", "This", "lines"],
+            ["2024", "15", "٢٠٢٤", "3.5", "10%", "1/2", "7", "1,000"],
+            [" ", " ", " ", " ", " ", "\u{2009}", "\u{a0}", "  "],
+            [", ", ". ", ": ", " - ", " (", ") ", "?!", "«"],
+        ];
+        let config = ProptestConfig {
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        };
+        // A blank after most atoms, so that most are words.
+        let kind = prop::sample::select(vec![0usize, 0, 0, 1, 1, 2, 2, 3, 4, 4, 4, 4, 4, 4, 5]);
+        let style = prop::sample::select(vec![0u8, 0, 0, 0, 0, 0, 1, 2]);
+        let fonts = std::cell::RefCell::new(FontStore::new());
+        proptest!(config, |(
+            atoms in prop::collection::vec((kind, 0usize..8, style), 3..60),
+            width in prop::option::weighted(0.7, 120.0f32..800.0),
+            justify in any::<bool>(),
+        )| {
+            // Atoms of one style in a row are one piece.
+            let mut pieces: Vec<(String, u8)> = Vec::new();
+            for (kind, at, style) in &atoms {
+                let atom = ATOMS[*kind][*at];
+                match pieces.last_mut() {
+                    Some((text, last)) if last == style => text.push_str(atom),
+                    _ => pieces.push((atom.to_string(), *style)),
+                }
+            }
+            let styled: Vec<Styled> = pieces
+                .iter()
+                .map(|(text, style)| (text.as_str(), *style == 1, *style == 2))
+                .collect();
+            let mut unjudged = Unjudged::default();
+            let off = order_off(&mut fonts.borrow_mut(), &styled, width, justify, &mut unjudged);
+            prop_assert!(off.is_empty(), "{width:?} wide, justified {justify}, {styled:?}: {off:?}");
         });
     }
 

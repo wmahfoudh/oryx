@@ -9999,6 +9999,48 @@ fn two_marks_alone_in_a_right_to_left_line_are_in_the_order_of_the_line() {
 }
 
 #[test]
+fn a_mark_after_a_bold_right_to_left_word_is_at_its_left() {
+    // The comma is written after the bold word, so a line read right to
+    // left has it at the word's left. Each run of these lines reads
+    // right to left: from the right, they are in the order of the text.
+    for (src, text) in [
+        ("זה **חשוב**, מאוד.\n", "זה חשוב, מאוד."),
+        ("هذا **مهم**، جدا.\n", "هذا مهم، جدا."),
+    ] {
+        let (doc, l) = lay2(src, 700.0);
+        let mut runs: Vec<&TextRun> = l.runs.iter().collect();
+        runs.sort_by(|a, b| b.x.total_cmp(&a.x));
+        let texts: Vec<&str> = runs.iter().map(|r| l.run_text(&doc, r)).collect();
+        assert_eq!(texts.concat(), text, "from the right: {texts:?}");
+        assert!(overlapping_runs(&l, &doc).is_empty(), "{texts:?}");
+    }
+}
+
+#[test]
+fn inline_code_beside_a_latin_word_on_a_right_to_left_line_is_one_run() {
+    // The period of the code has no direction of its own and takes the
+    // line's, where the word before the code shares the direction of
+    // the code's letters. The code is one run all the same, drawn as
+    // written after the word.
+    let (doc, l) = lay2("הקלד npm `install .` כדי\n", 700.0);
+    let code: Vec<&TextRun> = l
+        .runs
+        .iter()
+        .filter(|r| l.run_family(r) == CODE_FAMILY)
+        .collect();
+    let texts: Vec<&str> = code.iter().map(|r| l.run_text(&doc, r)).collect();
+    assert_eq!(texts, vec!["install ."]);
+    let word = find_containing(&l, &doc, "npm");
+    assert!(
+        word.x + word.width <= code[0].x + 0.01,
+        "the word ends at {}, the code starts at {}",
+        word.x + word.width,
+        code[0].x
+    );
+    assert!(overlapping_runs(&l, &doc).is_empty());
+}
+
+#[test]
 fn a_justified_line_of_one_direction_keeps_each_space_in_its_word_s_run() {
     // Where a word and its space are drawn in place as one run, they
     // stay one run: no run of spaces alone, none that opens with a space.
