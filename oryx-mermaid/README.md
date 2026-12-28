@@ -1,0 +1,160 @@
+# oryx-mermaid
+
+Mermaid diagrams as shapes.
+
+`oryx-mermaid` reads the source of a [Mermaid](https://mermaid.js.org/) diagram and lays it out as a list of shapes: rectangles, ellipses, paths and labels. It paints nothing. It has no font, no color and no dependency. The host measures each text with its own fonts, gives each part of a diagram its color, and paints the shapes as it paints the rest of its page.
+
+The crate was written for [Oryx](https://github.com/wmahfoudh/oryx), a viewer and editor for markdown, code and text. Oryx measures the text with its own text engine, and paints the shapes on a page and as vectors in a PDF.
+
+## Purpose
+
+A diagram that comes as a picture or as SVG text has its own fonts and its own colors. In a page it does not match the rest: another typeface, colors that are not the theme's, and labels whose boxes were sized from an estimate of their width.
+
+A list of shapes leaves these choices to the host:
+
+- The host measures each text, so a box fits the text that is drawn in it, in any script.
+- The host colors each part, so a diagram follows the theme, and a change of theme needs no new layout.
+- The host paints, so the same shapes go to a screen and to a PDF, where the text stays text.
+
+## Usage
+
+```rust
+use oryx_mermaid::{draw, Extent, Limits, Measure, Shape};
+
+/// A host with one font, whose characters are all half their size.
+struct Fixed;
+
+impl Measure for Fixed {
+    fn text(&self, text: &str, size: f32, _bold: bool, _italic: bool) -> Extent {
+        Extent {
+            width: text.chars().count() as f32 * size / 2.0,
+            ascent: size * 0.8,
+            descent: size * 0.2,
+        }
+    }
+}
+
+let drawing = draw("pie\n\"A\" : 1\n\"B\" : 2\n", &Fixed, &Limits::default()).unwrap();
+let parts = drawing.kind.parts();
+for shape in &drawing.shapes {
+    match shape {
+        Shape::Figure(figure) => println!("a figure: {:?}", figure.outline),
+        Shape::Label(label) => {
+            println!("{} in the color of {}", label.text, parts[label.ink.part as usize]);
+        }
+    }
+}
+```
+
+`draw` reads a source and lays it out. `parse` and `Parsed::draw` are its two steps: a host that lays the same source out again, at another text size, parses it once.
+
+## The measurer
+
+The crate asks the host one question: how large a text is.
+
+```rust
+pub trait Measure {
+    fn text(&self, text: &str, size: f32, bold: bool, italic: bool) -> Extent;
+}
+
+pub struct Extent {
+    pub width: f32,
+    pub ascent: f32,
+    pub descent: f32,
+}
+```
+
+- The text is one line in one style. It has no line break and can be empty.
+- The sizes are in the units of a drawing, where the text of a diagram is 14 units high (`TEXT_SIZE`). A host draws a diagram at the scale of its own text size over `TEXT_SIZE`, and answers in those units.
+- `ascent` and `descent` are how far the text goes above and below its baseline. The lines of a label and the box of a drawing are counted from them.
+- Each piece of text is asked once.
+- A number that is not finite, or is negative, counts as zero.
+
+## The shapes
+
+A `Drawing` has its `kind`, its `width`, its `height` and its `shapes`, in painting order. Its origin is its top left corner. Its size is the box of what is drawn, with the margin of the diagram around it.
+
+| Shape | What it is |
+|---|---|
+| `Figure` | An `Outline` with a fill, a line, or both. The fill is painted first |
+| `Outline::Rect` | A rectangle whose four corners are rounded by `radius` |
+| `Outline::Ellipse` | A center and two radii |
+| `Outline::Path` | Moves, lines, cubic curves and closes. An arc is cubic curves |
+| `Line` | An ink, a width, and a dash of two lengths. A width of zero is no line |
+| `Label` | One piece of text in one style, on one line |
+
+A `Label` has the left end of its baseline (`x`, `y`), its `width` as the measurer answered it, its `size`, and its style: `bold`, `italic`, `underline`. A line with two styles is two labels. `turn` is the angle of the baseline in degrees, clockwise: zero is a text from left to right, and -90 a text that reads upward. `over` is the fill the author wrote under the label, when there is one.
+
+### The colors
+
+A shape has no color. An `Ink` names the part of the diagram that a fill, a line or a label belongs to, as its index in `Kind::parts()`. The parts of a pie are `title`, `slice-1` to `slice-12`, `slice-line`, `slice-text`, `legend-text` and `outline`. The host has a color for each part.
+
+Two things come from the author of the diagram:
+
+- `author` is a color the author wrote. It wins over the color of the part.
+- `opacity`, from 0 to 255, multiplies the opacity of the color.
+
+### What a host draws
+
+- The shapes in their order: a figure can cover a label that comes before it.
+- The underline of a label with the label, along its baseline.
+- No line for a width of zero, or for an ink with no opacity.
+- A text at any angle: a label turns about the left end of its baseline.
+
+## The limits and the errors
+
+A diagram can be a part of a file that someone else wrote. `Limits` bounds what one diagram may cost: the bytes of its source, its count of nodes and its count of shapes. A source that passes one of them gives `Error::Limit` and no drawing.
+
+| Error | When |
+|---|---|
+| `Error::Empty` | The source has no diagram |
+| `Error::UnknownType` | The first word is no type of diagram |
+| `Error::NotDrawn` | The type is one of Mermaid's that the crate does not draw |
+| `Error::Syntax` | A fault of the source, with its kind, its line and a message of one line |
+| `Error::Limit` | A limit is passed, or the drawing has a number that no host can place |
+
+The time to read a source follows its length. The crate has no `unsafe` code. A host that must not stop catches a panic of the crate, as it does for any library that reads a file.
+
+## Design
+
+A source goes through three steps.
+
+1. **The preamble.** `parse` checks the size of the source, then reads what comes before the diagram: a front matter, `%%{init}%%` directives, `accTitle` and `accDescr`. Each is replaced by spaces, so a line keeps its number in an error.
+2. **The parser of the type.** The first word of the source chooses the type. Its parser gives the diagram as data: for a pie, a title and entries.
+3. **The layout of the type.** It draws on a canvas, which the types share.
+
+The canvas:
+
+- `block` reads a text and measures it: its line breaks, its `#quot;` codes, and its tags (`<b>`, `<i>`, `<u>`, `<span style="color:…">`) or its markdown. It answers the lines, the width and the height, so a layout sizes a box before it places the text.
+- `place` draws a block by an anchor, across and down, at an angle.
+- `figure` draws an outline with its inks.
+- `finish` gives the drawing its size. The canvas keeps the box of what is drawn, and moves the shapes so that the box starts at the margin. A layout does not count its own width.
+
+| File | What it holds |
+|---|---|
+| `src/parse/` | The entry, the preamble, and a parser per type |
+| `src/label.rs` | The text of a label, from the source to lines of styled pieces |
+| `src/shape.rs` | The shapes and the canvas |
+| `src/measure.rs` | The measurer |
+| `src/limits.rs`, `src/error.rs` | The limits and the errors |
+| `src/color.rs` | A color the author writes |
+| `src/pie.rs` | The layout of a pie |
+| `src/print.rs` | A drawing printed as text, for the tests |
+
+## The types
+
+The crate draws the pie (for the moment). A source of another type of Mermaid gives `Error::NotDrawn` with the name of the type.
+
+A pie reads `showData`, a title, its entries, and three keys of the config: `pie.textPosition`, `pie.donutHole` and `pie.legendPosition`.
+
+## Tests
+
+`cargo test -p oryx-mermaid` runs the tests of the crate. They read a drawing printed as text. The fuzzers are in Oryx's `tests/fuzz.rs`: `fuzz_mermaid`, `fuzz_mermaid_long` and `fuzz_diagram`.
+
+## Credit
+
+The crate was started from [mermaid-svg](https://crates.io/crates/mermaid-svg) by Martin Mikšaník, under the MIT license in `LICENSE`. [`UPSTREAM.md`](UPSTREAM.md) says, part by part, what was taken, what was changed and why. How a source is read follows [Mermaid](https://github.com/mermaid-js/mermaid) itself, its grammar files and its tests. No code comes from Mermaid.
+
+## License
+
+MIT, in `LICENSE`.
