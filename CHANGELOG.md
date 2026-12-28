@@ -8,6 +8,10 @@
 - A line with several prices in bold is now shown as written: in `**$300.50** vs **$245.00**` the two amounts are in bold. Before, the asterisks were shown and the bold was on the wrong words. The links, the italics and the code between two prices were shown as typed too.
 - The word count now counts a price such as `$5-$10` as one word. Before, it counted two.
 - `Ctrl+U` no longer changes the case of a code span or a link address between two prices when the second price is in bold.
+- In a justified line of Arabic or Hebrew text, a bracket or a quotation mark between two spaces is now turned towards its word. Before, it was turned away from it. Two marks in a row, such as `?!`, are now in the order of the line.
+- In Arabic or Hebrew text, a digit after a word in bold now has its space before it. Before, it touched the word.
+- In the editor, in a justified line of Arabic or Hebrew text, the caret is now at its place. Before, it was a few pixels to the left, and before a dash between two spaces it was at the wrong side of the dash.
+- In the editor, when the last row of an Arabic or Hebrew paragraph holds one Latin word, a click at the left of the row now goes after the word, and a click at its right before the word. Before, it was the opposite.
 - The Arch package now depends on `libgcc`. Before, it depended on `gcc-libs`, which Arch Linux is removing.
 
 ## v1.5.0
