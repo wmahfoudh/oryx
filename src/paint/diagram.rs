@@ -670,6 +670,64 @@ mod tests {
         assert_eq!(pixel(&pixmap, 1.0, 100.0), RED);
     }
 
+    /// A diamond around (100, 100) with a line of 4 and no fill.
+    fn diamond(width: f32, height: f32) -> Piece {
+        use oryx_mermaid::Seg;
+        let (half_w, half_h) = (width / 2.0, height / 2.0);
+        Piece::Figure(Figure {
+            outline: Outline::Path(vec![
+                Seg::Move {
+                    x: 100.0 - half_w,
+                    y: 100.0,
+                },
+                Seg::Line {
+                    x: 100.0,
+                    y: 100.0 - half_h,
+                },
+                Seg::Line {
+                    x: 100.0 + half_w,
+                    y: 100.0,
+                },
+                Seg::Line {
+                    x: 100.0,
+                    y: 100.0 + half_h,
+                },
+                Seg::Close,
+            ]),
+            fill: None,
+            line: Some(Line {
+                ink: author([255, 0, 0, 255]),
+                width: 4.0,
+                dash: None,
+            }),
+        })
+    }
+
+    #[test]
+    fn the_point_of_a_sharp_corner_is_painted_where_the_canvas_counts_it() {
+        // The canvas of `oryx-mermaid` counts the point of a corner at
+        // half the line over the sine of half the corner's angle from
+        // its vertex, under the limit of a miter, and half the line
+        // past it. 140 by 42 is under the limit and 140 by 28 past it.
+        let sharp = painted(&of(vec![diamond(140.0, 42.0)], 1.0), None);
+        let reach = 2.0 / 21.0f32.atan2(70.0).sin();
+        let (left, _, right, _) = ink_box(&sharp, CLEAR);
+        assert!(
+            (left as f32 - (30.0 - reach)).abs() <= 1.0,
+            "left {left}, the point at {}",
+            30.0 - reach
+        );
+        assert!(
+            (right as f32 - (170.0 + reach)).abs() <= 1.0,
+            "right {right}, the point at {}",
+            170.0 + reach
+        );
+        let flat = painted(&of(vec![diamond(140.0, 28.0)], 1.0), None);
+        let (left, _, right, _) = ink_box(&flat, CLEAR);
+        assert!((28..=30).contains(&left), "left {left}");
+        assert!((170..=172).contains(&right), "right {right}");
+    }
+
     #[test]
     fn the_opacity_of_a_line_is_a_mix_with_the_page() {
         let theme = Theme::default_dark();

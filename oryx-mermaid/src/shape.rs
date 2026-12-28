@@ -158,6 +158,12 @@ pub struct Label {
 const LARGEST_SIDE: f64 = 100_000.0;
 const LARGEST_NUMBER: f32 = 1_000_000.0;
 
+/// Past this many widths of a line, a host cuts the point of a sharp
+/// corner flat: the limit of SVG. The canvas counts the point of a
+/// corner under it in the size of a drawing, so a host joins the sides
+/// of a path with a miter under this limit.
+pub const MITER: f32 = 4.0;
+
 /// Which point of a line of text an x names. The pie names two of
 /// them. The end is the anchor of the labels at the left of an axis,
 /// kept here so that a type which needs it leaves the canvas as it is.
@@ -351,7 +357,8 @@ impl<'a> Canvas<'a> {
 
     /// Adds a shape with the box it covers. A shape too many is the
     /// error of the limit, and so is a number that is not finite or is
-    /// too large to place: a layout passes the error on and stops.
+    /// too large to place, and a text with no size: a layout passes
+    /// the error on and stops.
     fn push(&mut self, shape: Shape, covers: Option<[f64; 4]>) -> Result<(), Error> {
         if self.shapes.len() >= self.room {
             return Err(Error::Limit(Limit::Shapes));
@@ -557,17 +564,106 @@ impl<'a> Canvas<'a> {
     }
 }
 
-/// The box a figure covers: its outline, and half its line around it.
-/// None for a path with no point.
+/// Whether an ink can show: its opacity, and the author's color when
+/// there is one. The color of a part is the host's.
+fn shows(ink: Ink) -> bool {
+    ink.opacity > 0 && ink.author.map_or(true, |color| color[3] > 0)
+}
+
+/// A box grown to hold a point.
+fn grown(covers: Option<[f64; 4]>, x: f64, y: f64) -> Option<[f64; 4]> {
+    Some(match covers {
+        None => [x, y, x, y],
+        Some([left, top, right, bottom]) => [left.min(x), top.min(y), right.max(x), bottom.max(y)],
+    })
+}
+
+/// A direction as a vector of length one. None for no direction.
+fn unit(dx: f64, dy: f64) -> Option<(f64, f64)> {
+    let length = dx.hypot(dy);
+    (length.is_finite() && length > 0.0).then_some((dx / length, dy / length))
+}
+
+/// The point of the corner at `vertex`, where a line comes along `came`
+/// and leaves along `leaves`, `half` its width on each side. A miter is
+/// as long as the line is wide over the sine of half the corner's
+/// angle, and its point is half of that from the vertex. None where a
+/// host cuts the corner flat, past [`MITER`], and where the path goes
+/// straight on.
+fn corner_point(
+    vertex: (f64, f64),
+    came: (f64, f64),
+    leaves: (f64, f64),
+    half: f64,
+) -> Option<(f64, f64)> {
+    let dot = came.0 * leaves.0 + came.1 * leaves.1;
+    let sine = ((1.0 + dot) / 2.0).max(0.0).sqrt();
+    if sine * f64::from(MITER) < 1.0 {
+        return None;
+    }
+    let (out_x, out_y) = unit(came.0 - leaves.0, came.1 - leaves.1)?;
+    let reach = half / sine;
+    Some((vertex.0 + out_x * reach, vertex.1 + out_y * reach))
+}
+
+/// The corners of a path being walked: the direction it left its start
+/// with, and the one it came to its last point with.
+#[derive(Default)]
+struct Corners {
+    first: Option<(f64, f64)>,
+    last: Option<(f64, f64)>,
+}
+
+impl Corners {
+    /// A side that leaves `at` along `leaves` and ends along `comes`:
+    /// the point of the corner it makes at `at` with the side before
+    /// it. A side with no length is no side.
+    fn side(
+        &mut self,
+        at: (f64, f64),
+        leaves: Option<(f64, f64)>,
+        comes: Option<(f64, f64)>,
+        half: f64,
+    ) -> Option<(f64, f64)> {
+        let (leaves, comes) = (leaves?, comes?);
+        let point = self
+            .last
+            .and_then(|came| corner_point(at, came, leaves, half));
+        self.first.get_or_insert(leaves);
+        self.last = Some(comes);
+        point
+    }
+
+    /// The corner where a closed path meets its start. The ends of an
+    /// open path have none: a host cuts them square.
+    fn closed(&mut self, start: (f64, f64), half: f64) -> Option<(f64, f64)> {
+        let point = match (self.last, self.first) {
+            (Some(came), Some(leaves)) => corner_point(start, came, leaves, half),
+            _ => None,
+        };
+        *self = Corners::default();
+        point
+    }
+}
+
+/// The box a figure covers: its outline, half its line around it, and
+/// the points of the corners of a path, which reach further. A line
+/// that a host does not draw, with no width or no opacity, adds
+/// nothing. None for a path with no point.
 fn figure_box(figure: &Figure) -> Option<[f64; 4]> {
+    let half = figure
+        .line
+        .filter(|line| line.width > 0.0 && shows(line.ink))
+        .map_or(0.0, |line| f64::from(line.width) / 2.0);
     let mut covers: Option<[f64; 4]> = None;
-    let mut add = |x: f64, y: f64| {
-        covers = Some(match covers {
-            None => [x, y, x, y],
-            Some([left, top, right, bottom]) => {
-                [left.min(x), top.min(y), right.max(x), bottom.max(y)]
-            }
-        });
+    let mut add = |x: f64, y: f64| covers = grown(covers, x, y);
+    // The points of the corners are where the ink ends: no half line
+    // is counted around them.
+    let mut points: Option<[f64; 4]> = None;
+    let mut point = |corner: Option<(f64, f64)>| {
+        if let Some((x, y)) = corner {
+            points = grown(points, x, y);
+        }
     };
     match &figure.outline {
         &Outline::Rect {
@@ -592,15 +688,20 @@ fn figure_box(figure: &Figure) -> Option<[f64; 4]> {
             // Where the path is, and where its last move went.
             let mut at = (0.0f64, 0.0f64);
             let mut start = at;
+            let mut corners = Corners::default();
             for seg in segs {
                 match *seg {
                     Seg::Move { x, y } => {
                         at = (f64::from(x), f64::from(y));
                         start = at;
+                        corners = Corners::default();
                         add(at.0, at.1);
                     }
                     Seg::Line { x, y } => {
-                        at = (f64::from(x), f64::from(y));
+                        let to = (f64::from(x), f64::from(y));
+                        let way = unit(to.0 - at.0, to.1 - at.1);
+                        point(corners.side(at, way, way, half));
+                        at = to;
                         add(at.0, at.1);
                     }
                     Seg::Cubic {
@@ -618,18 +719,42 @@ fn figure_box(figure: &Figure) -> Option<[f64; 4]> {
                         for t in turns(xs).into_iter().chain(turns(ys)).flatten() {
                             add(along(xs, t), along(ys, t));
                         }
+                        // A curve leaves and comes along its control
+                        // points, or along the next point when one is
+                        // on its end.
+                        let leaves = unit(xs[1] - xs[0], ys[1] - ys[0])
+                            .or_else(|| unit(xs[2] - xs[0], ys[2] - ys[0]))
+                            .or_else(|| unit(xs[3] - xs[0], ys[3] - ys[0]));
+                        let comes = unit(xs[3] - xs[2], ys[3] - ys[2])
+                            .or_else(|| unit(xs[3] - xs[1], ys[3] - ys[1]))
+                            .or_else(|| unit(xs[3] - xs[0], ys[3] - ys[0]));
+                        point(corners.side(at, leaves, comes, half));
                         at = (xs[3], ys[3]);
                         add(at.0, at.1);
                     }
-                    Seg::Close => at = start,
+                    Seg::Close => {
+                        // The line back to the start, then the corner
+                        // the path makes there.
+                        let back = unit(start.0 - at.0, start.1 - at.1);
+                        point(corners.side(at, back, back, half));
+                        point(corners.closed(start, half));
+                        at = start;
+                    }
                 }
             }
         }
     }
-    let half = figure
-        .line
-        .map_or(0.0, |line| f64::from(line.width.max(0.0)) / 2.0);
-    covers.map(|[left, top, right, bottom]| [left - half, top - half, right + half, bottom + half])
+    let lined = covers
+        .map(|[left, top, right, bottom]| [left - half, top - half, right + half, bottom + half]);
+    match (lined, points) {
+        (Some(lined), Some(points)) => Some([
+            lined[0].min(points[0]),
+            lined[1].min(points[1]),
+            lined[2].max(points[2]),
+            lined[3].max(points[3]),
+        ]),
+        (lined, _) => lined,
+    }
 }
 
 /// Where a cubic curve through four numbers turns back, between its
@@ -707,13 +832,18 @@ fn shift(shape: &mut Shape, dx: f32, dy: f32) {
     }
 }
 
-/// Whether each number of a shape is one a host can place.
+/// Whether each number of a shape is one a host can place: finite and
+/// not too large, and for a text a size above zero, which a shaper
+/// asks.
 fn sound(shape: &Shape) -> bool {
     let real = |v: f32| v.is_finite() && v.abs() <= LARGEST_NUMBER;
     match shape {
-        Shape::Label(label) => [label.x, label.y, label.width, label.size, label.turn]
-            .into_iter()
-            .all(real),
+        Shape::Label(label) => {
+            [label.x, label.y, label.width, label.size, label.turn]
+                .into_iter()
+                .all(real)
+                && label.size > 0.0
+        }
         Shape::Figure(figure) => {
             let line = figure.line.map_or(true, |line| {
                 real(line.width) && line.dash.map_or(true, |[on, off]| real(on) && real(off))
@@ -1151,6 +1281,112 @@ mod tests {
         let drawing = canvas.finish(Kind::Pie, 0.0).unwrap();
         assert_eq!((drawing.width, drawing.height), (34.0, 44.0));
         assert!(print(&drawing).contains("<rect x=\"2\" y=\"2\""));
+    }
+
+    /// A diamond around (0, 0), `width` across and `height` down.
+    fn diamond(width: f64, height: f64) -> Outline {
+        let mut path = Path::new();
+        path.move_to(-width / 2.0, 0.0);
+        path.line_to(0.0, -height / 2.0);
+        path.line_to(width / 2.0, 0.0);
+        path.line_to(0.0, height / 2.0);
+        path.close();
+        path.outline()
+    }
+
+    #[test]
+    fn the_point_of_a_sharp_corner_counts_in_the_box_of_a_path() {
+        let measure = ByCount;
+        let mut canvas = canvas(&measure);
+        canvas
+            .figure(diamond(200.0, 60.0), None, Some(Line::of(0, 4.0)))
+            .unwrap();
+        let drawing = canvas.finish(Kind::Pie, 0.0).unwrap();
+        // The point of a corner is half the line over the sine of half
+        // the corner's angle from its vertex: 6.96 at the sides and
+        // 2.09 at the top, where half the line is 2.
+        let side = 2.0 / 30.0f64.atan2(100.0).sin();
+        let top = 2.0 / 100.0f64.atan2(30.0).sin();
+        assert!(
+            close(drawing.width, (200.0 + 2.0 * side) as f32),
+            "width {}",
+            drawing.width
+        );
+        assert!(
+            close(drawing.height, (60.0 + 2.0 * top) as f32),
+            "height {}",
+            drawing.height
+        );
+    }
+
+    #[test]
+    fn a_corner_past_the_limit_of_a_miter_is_cut_flat() {
+        let measure = ByCount;
+        let mut canvas = canvas(&measure);
+        canvas
+            .figure(diamond(200.0, 40.0), None, Some(Line::of(0, 4.0)))
+            .unwrap();
+        let drawing = canvas.finish(Kind::Pie, 0.0).unwrap();
+        // The miter of the side corners is 5.1 widths, past the limit of
+        // 4: a host cuts them flat, inside half the line.
+        let top = 2.0 / 100.0f64.atan2(20.0).sin();
+        assert!(close(drawing.width, 204.0), "width {}", drawing.width);
+        assert!(
+            close(drawing.height, (40.0 + 2.0 * top) as f32),
+            "height {}",
+            drawing.height
+        );
+    }
+
+    #[test]
+    fn a_line_that_is_not_drawn_takes_no_room() {
+        let measure = ByCount;
+        let hidden = [
+            Line {
+                ink: Ink {
+                    opacity: 0,
+                    ..Ink::of(0)
+                },
+                ..Line::of(0, 40.0)
+            },
+            Line {
+                ink: Ink {
+                    author: Some([255, 0, 0, 0]),
+                    ..Ink::of(0)
+                },
+                ..Line::of(0, 40.0)
+            },
+            Line::of(0, 0.0),
+        ];
+        for line in hidden {
+            let mut canvas = canvas(&measure);
+            canvas
+                .figure(
+                    rect(0.0, 0.0, 10.0, 10.0, 0.0),
+                    Some(Ink::of(0)),
+                    Some(line),
+                )
+                .unwrap();
+            canvas
+                .figure(diamond(10.0, 4.0), Some(Ink::of(0)), Some(line))
+                .unwrap();
+            let drawing = canvas.finish(Kind::Pie, 0.0).unwrap();
+            assert_eq!((drawing.width, drawing.height), (15.0, 12.0), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn a_label_of_no_size_is_refused() {
+        let measure = ByCount;
+        for size in [0.0, -14.0] {
+            let mut canvas = canvas(&measure);
+            let block = canvas.block("a", &style(size));
+            assert_eq!(
+                canvas.place(&block, (0.0, 0.0), Across::Start, Down::Top),
+                Err(Error::Limit(Limit::Size)),
+                "size {size}"
+            );
+        }
     }
 
     #[test]

@@ -33,8 +33,10 @@ const TEXT_SHARE: f32 = 0.875;
 pub const KAPPA: f32 = 0.5523;
 
 /// Past this many widths of a line, the point of a sharp corner is cut
-/// flat: the limit of SVG, for the painter and for the PDF writer.
-pub const MITER: f32 = 4.0;
+/// flat: the limit of SVG, for the painter and for the PDF writer. It
+/// is the crate's, which counts the point of a corner under it in the
+/// size of a drawing.
+pub use oryx_mermaid::MITER;
 
 /// A diagram laid out for a page.
 #[derive(Debug, Clone, PartialEq)]
@@ -155,6 +157,9 @@ pub fn layout(
         .map(|shape| match shape {
             Shape::Figure(figure) => Piece::Figure(figure),
             Shape::Label(label) => {
+                // The canvas of `oryx-mermaid` refuses a text with no
+                // size: the shaper stops on one.
+                debug_assert!(label.size * scale > 0.0, "a label has a size");
                 // The label as the measurer shaped it, at the size it
                 // has when the diagram is not scaled down.
                 let shaped = measure.shaped(&label.text, label.size, label.bold, label.italic);
