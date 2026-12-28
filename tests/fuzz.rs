@@ -2299,6 +2299,130 @@ fn fuzz_mermaid() {
     }
 }
 
+/// The pieces that a long mermaid source repeats: the marks of a
+/// preamble. None makes a long label or a long title, which the reader
+/// of a label takes one by one.
+const MERMAID_LONG: &[&str] = &[
+    "%%{",
+    "%%{init: {",
+    "%%{a ",
+    "}%%",
+    "{a:",
+    "a:1,",
+    "\"k\":{",
+    "'k': 'v', ",
+    "k",
+    "---\n",
+    "k:\n",
+    " a: 1\n",
+    "  a:\n",
+    "accDescr {\n",
+    "accTitle: t\n",
+    "%% c\n",
+    "# c\n",
+    "}\n",
+    "\n",
+];
+
+/// A frame of a long mermaid source: what it opens with, the pieces of
+/// its first run, what is between its two runs, the pieces of its
+/// second run, and what it ends with.
+type MermaidFrame = (
+    &'static str,
+    &'static [&'static str],
+    &'static str,
+    &'static [&'static str],
+    &'static str,
+);
+
+/// The frames of a long mermaid source: none, a pie, a directive and a
+/// front matter whose key is the first run over the values of the
+/// second, a config, and a description.
+const MERMAID_FRAMES: &[MermaidFrame] = &[
+    ("", MERMAID_LONG, "", MERMAID_LONG, ""),
+    ("pie\n", MERMAID_LONG, "\n", MERMAID_LONG, "\n\"a\" : 1\n"),
+    (
+        "%%{init: {\"",
+        &["k", "a ", "%%{"],
+        "\": {",
+        &["a:1,", "'k': 'v', ", "{a:"],
+        "}}}%%\npie\n\"a\" : 1\n",
+    ),
+    (
+        "---\n",
+        &["k", "a "],
+        ":\n",
+        &[" a: 1\n", "  a:\n", " a: {b: 1}\n"],
+        "\n---\npie\n\"a\" : 1\n",
+    ),
+    (
+        "---\nconfig:\n",
+        MERMAID_LONG,
+        "\n",
+        MERMAID_LONG,
+        "\n---\npie\n\"a\" : 1\n",
+    ),
+    (
+        "pie\naccDescr {",
+        MERMAID_LONG,
+        "",
+        MERMAID_LONG,
+        "}\n\"a\" : 1\n",
+    ),
+];
+
+/// The longest time the crate may take for one source of
+/// `fuzz_mermaid_long`. A source of 128 KB is answered in 30 ms in the
+/// debug build, and the faults this fuzzer looks for took seconds.
+const MERMAID_LONG_MOST: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// A long mermaid source: a frame and its two runs of one piece, each
+/// of up to 64 KB, and long in one case of two.
+fn mermaid_long() -> impl Strategy<Value = String> {
+    let run = |pieces: &'static [&'static str]| {
+        (
+            prop::sample::select(pieces),
+            prop_oneof![0..2_000usize, 2_000..64_000usize],
+        )
+            .prop_map(|(piece, count)| piece.repeat(count.min(64 * 1024 / piece.len())))
+    };
+    prop::sample::select(MERMAID_FRAMES).prop_flat_map(
+        move |(open, first, middle, second, close)| {
+            (run(first), run(second))
+                .prop_map(move |(first, second)| format!("{open}{first}{middle}{second}{close}"))
+        },
+    )
+}
+
+/// The fuzzer of `oryx-mermaid` on long sources (Task 595): the
+/// properties of `fuzz_mermaid` on sources of up to 128 KB made of one
+/// or two pieces repeated, and an answer in a time that does not grow
+/// with the square of the source. A directive whose long key was
+/// copied for each value under it took 1 GB and half a second for
+/// 131 KB.
+#[test]
+#[ignore]
+fn fuzz_mermaid_long() {
+    let config = ProptestConfig {
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    };
+    proptest!(config, |(
+        source in mermaid_long(),
+        wild in prop::option::weighted(0.3, any::<u64>()),
+    )| {
+        let start = std::time::Instant::now();
+        check_mermaid(&source, &oryx_mermaid::Limits::default(), wild)?;
+        let took = start.elapsed();
+        prop_assert!(
+            took < MERMAID_LONG_MOST,
+            "{took:?} for {} bytes that open with {:?}",
+            source.len(),
+            source.chars().take(48).collect::<String>()
+        );
+    });
+}
+
 /// The fuzzer of a diagram in Oryx (Task 593): the sources of
 /// `fuzz_mermaid`, without the characters drawn at random, through the
 /// layout with Oryx's fonts, the painter and, for one case in eight,
