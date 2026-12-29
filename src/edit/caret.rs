@@ -1438,12 +1438,11 @@ fn line_prefix_advance(
     };
     let text_run = &lay.runs[run.index];
     let family = lay.run_family(text_run);
-    Some(
-        selection::shape_run(fonts, text_run, prefix, family)
-            .glyphs
-            .last()
-            .map_or(0.0, |g| g.x + g.w),
-    )
+    // The blanks are shaped by the reading of the anchor's run. Read
+    // right to left, the last glyph is the leftmost one: the advance
+    // is the farthest right edge, not the last glyph's.
+    let shaped = selection::shape_run(fonts, text_run, prefix, family);
+    Some(crate::style::fonts::line_width(&shaped.glyphs))
 }
 
 /// Places the caret from a click, in document coordinates. A click on
@@ -3747,5 +3746,49 @@ mod tests {
             (end, word),
             "left the end of the line, right its start"
         );
+    }
+
+    /// On a blank line under a right-to-left line, each blank moves the
+    /// caret on by its width, as under a left-to-right line. A click
+    /// lands after the blanks only when it is past them all.
+    #[test]
+    fn each_blank_of_a_blank_line_under_a_right_to_left_line_moves_the_caret() {
+        for blanks in ["    ", "\t\t"] {
+            let advances = |first: &str| {
+                let source = format!("{first}\n{blanks}\nabc\n");
+                let doc = text_doc(&source);
+                let (l, mut fonts) = lay_at(&doc, 600.0, false);
+                let start = first.len() + 1;
+                let mut x = |offset: usize| {
+                    Caret::at(offset)
+                        .geometry(&l, &doc, &mut fonts)
+                        .expect("a seat on the blank line")
+                        .x
+                };
+                let from = x(start);
+                let advances: Vec<f32> = (1..=blanks.len()).map(|n| x(start + n) - from).collect();
+                (advances, from, start, doc, l, fonts)
+            };
+            let (under_ltr, ..) = advances("hello");
+            let (under_rtl, from, start, doc, l, mut fonts) = advances("שלום");
+            for (n, (rtl, ltr)) in under_rtl.iter().zip(&under_ltr).enumerate() {
+                assert!(
+                    (rtl - ltr).abs() < 0.5,
+                    "{blanks:?}, blank {n}: {rtl} under the right-to-left line, {ltr} under the other"
+                );
+            }
+            if blanks == "    " {
+                let row = &lines_of(&l, &doc)[0];
+                let y = row.y + DocY::from(row.h) * 1.5;
+                let space = under_ltr[0];
+                let inside = place(&l, &doc, &mut fonts, from + 2.5 * space, y).unwrap();
+                let past = place(&l, &doc, &mut fonts, from + 4.5 * space, y).unwrap();
+                assert_eq!(
+                    (inside.offset, past.offset),
+                    (start, start + 4),
+                    "a click inside the blanks, then past them"
+                );
+            }
+        }
     }
 }
