@@ -83,6 +83,7 @@ pub struct Part {
     pub bytes: Range<usize>,
     pub x: f32,
     pub width: f32,
+    pub tag: u32,
 }
 ```
 
@@ -97,7 +98,9 @@ A line with several styles is several pieces, and `line` sets them:
 - A host whose texts all read from left to right does not write `line`. The pieces follow each other, each as `text` measures it.
 - A host that shapes right-to-left text answers with the order of its shaper. In `<b>שלום</b> עולם` the bold word is at the right end of the line.
 - A `Part` is a piece, or a part of one when the piece holds both directions: the bytes of the piece's text, its left edge from the start of the line, and its width.
-- Each byte of each piece is in one part, and a part starts and ends between two characters. The crate takes any other answer as none, and sets the line from left to right.
+- `tag` is a number of the host's for how it set the part, such as its direction and its font. The crate gives it back in the label of the part, so the host draws the part as it measured it. A host that needs none writes zero.
+- Each byte of each piece is in one part, and a part starts and ends between two characters. The crate takes any other answer as none, and sets the line from left to right. A part with no byte is left out.
+- The line is as wide as its extent says, or as far as its parts reach when that is further.
 
 ## The shapes
 
@@ -112,7 +115,7 @@ A `Drawing` has its `kind`, its `width`, its `height` and its `shapes`, in paint
 | `Line` | An ink, a width, and a dash of two lengths. A width of zero is no line |
 | `Label` | One piece of text in one style, on one line |
 
-A `Label` has the left end of its baseline (`x`, `y`), its `width` as the measurer answered it, its `size`, and its style: `bold`, `italic`, `underline`. A line with two styles is two labels or more: one for each part that the measurer answers. `turn` is the angle of the baseline in degrees, clockwise: zero is a text from left to right, and -90 a text that reads upward. `over` is the fill the author wrote under the label, when there is one.
+A `Label` has the left end of its baseline (`x`, `y`), its `width` as the measurer answered it, its `size`, and its style: `bold`, `italic`, `underline`. A line with two styles is two labels or more: one for each part that the measurer answers. `turn` is the angle of the baseline in degrees, clockwise: zero is a text from left to right, and -90 a text that reads upward. `over` is the fill the author wrote under the label, when there is one. `tag` is the tag the measurer gave the part, and zero for a line that the crate set.
 
 A host joins the sides of a path with a miter, cut flat past `MITER` widths of the line, as in SVG. The size of a drawing counts the point of a sharp corner by that rule. A path has no straight side shorter than a thousandth of a unit.
 

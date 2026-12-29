@@ -151,6 +151,10 @@ pub struct Label {
     /// The fill the author wrote under the label. A host can choose
     /// the color of the text that reads on it.
     pub over: Option<Color>,
+    /// What the host's measurer said of this part of its line
+    /// ([`Part::tag`](crate::Part::tag)): the host draws the label as
+    /// it measured it. Zero when the measurer said nothing.
+    pub tag: u32,
 }
 
 /// The largest side of a drawing, and the largest number in one. A host
@@ -248,12 +252,13 @@ struct BlockLine {
 }
 
 /// A part of a line: its text in the style of its piece, its left edge
-/// from the left end of the line, and its width.
+/// from the left end of the line, its width, and the host's tag.
 #[derive(Debug, Clone, PartialEq)]
 struct BlockPart {
     span: Span,
     x: f64,
     width: f64,
+    tag: u32,
 }
 
 /// A rectangle, as an outline.
@@ -491,6 +496,7 @@ impl<'a> Canvas<'a> {
                             },
                             x: f64::from(part.x),
                             width: f64::from(part.width),
+                            tag: part.tag,
                         }
                     })
                     .collect();
@@ -596,6 +602,7 @@ impl<'a> Canvas<'a> {
                             ..style.ink
                         },
                         over: style.over,
+                        tag: part.tag,
                     }),
                     Some(covers),
                 )?;
@@ -1167,6 +1174,7 @@ mod tests {
                         bytes,
                         x: row.extent.width,
                         width,
+                        tag: 0,
                     });
                     row.extent.width += width;
                 }
@@ -1206,7 +1214,7 @@ mod tests {
         let text = "\u{e9}<b>cd</b>";
         let wanted = set(text, &ByCount);
         assert_eq!(wanted.len(), 2);
-        let spoils: [fn(&mut Row); 8] = [
+        let spoils: [fn(&mut Row); 7] = [
             // A piece the line does not have.
             |row| row.parts[0].piece = 2,
             // Bytes past the end of the text.
@@ -1219,6 +1227,7 @@ mod tests {
                     bytes: 1..2,
                     x: 0.0,
                     width: 1.0,
+                    tag: 0,
                 });
             },
             // A piece left out.
@@ -1233,15 +1242,6 @@ mod tests {
             // A place and a width that are no sizes.
             |row| row.parts[0].x = f32::NAN,
             |row| row.parts[1].width = -1.0,
-            // A part with no byte.
-            |row| {
-                row.parts.push(Part {
-                    piece: 1,
-                    bytes: 1..1,
-                    x: 0.0,
-                    width: 0.0,
-                });
-            },
         ];
         for (index, spoil) in spoils.iter().enumerate() {
             let measure = Answers(|pieces: &[Piece<'_>]| {
@@ -1251,6 +1251,69 @@ mod tests {
             });
             assert_eq!(set(text, &measure), wanted, "answer {index}");
         }
+    }
+
+    #[test]
+    fn the_tag_of_a_part_is_in_its_label() {
+        let tagged = Answers(|pieces: &[Piece<'_>]| {
+            let mut row = left_to_right(&ByCount, pieces, 10.0);
+            for (index, part) in row.parts.iter_mut().enumerate() {
+                part.tag = 7 + index as u32;
+            }
+            row
+        });
+        let found: Vec<(String, u32)> = set("ab<b>cd</b>", &tagged)
+            .into_iter()
+            .map(|label| (label.text, label.tag))
+            .collect();
+        assert_eq!(found, [("ab".to_string(), 7), ("cd".to_string(), 8)]);
+        // A line that the crate sets has no tag.
+        assert!(set("ab<b>cd</b>", &ByCount)
+            .iter()
+            .all(|label| label.tag == 0));
+    }
+
+    #[test]
+    fn a_part_with_no_byte_is_no_part() {
+        // A host that reads from right to left, and answers a part for
+        // each piece it was given, one with no byte among them: its
+        // order is kept.
+        let reversed = Answers(|pieces: &[Piece<'_>]| {
+            let mut row = left_to_right(&ByCount, pieces, 10.0);
+            row.parts.reverse();
+            row.parts[0].x = 0.0;
+            row.parts[1].x = 11.0;
+            row.parts.push(Part {
+                piece: 1,
+                bytes: 2..2,
+                x: 21.0,
+                width: 0.0,
+                tag: 0,
+            });
+            row
+        });
+        let found: Vec<(String, f32)> = set("ab<b>cd</b>", &reversed)
+            .into_iter()
+            .map(|label| (label.text, label.x))
+            .collect();
+        assert_eq!(found, [("cd".to_string(), 0.0), ("ab".to_string(), 11.0)]);
+    }
+
+    #[test]
+    fn a_line_is_as_wide_as_its_parts_reach() {
+        let width = |extent: f32| {
+            let measure = Answers(move |pieces: &[Piece<'_>]| {
+                let mut row = left_to_right(&ByCount, pieces, 10.0);
+                row.extent.width = extent;
+                row
+            });
+            let width = framed(&measure).block("ab<b>cd</b>", &style(10.0)).width;
+            width as f32
+        };
+        // A host that sets the parts and leaves the width at zero.
+        assert!(close(width(0.0), 21.0), "{}", width(0.0));
+        // A width past the parts is the host's.
+        assert!(close(width(30.0), 30.0), "{}", width(30.0));
     }
 
     #[test]

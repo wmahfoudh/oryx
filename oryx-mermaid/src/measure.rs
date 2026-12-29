@@ -49,6 +49,12 @@ pub struct Part {
     pub bytes: Range<usize>,
     pub x: f32,
     pub width: f32,
+    /// A number of the host's for how it set the part, such as its
+    /// direction and its font. The crate gives it back in the label of
+    /// the part ([`Label::tag`](crate::Label::tag)), so that a host
+    /// draws the part as it measured it. Zero for a host that needs
+    /// none.
+    pub tag: u32,
 }
 
 /// A line of pieces as a host sets it: its extent, and its parts.
@@ -72,7 +78,12 @@ pub trait Measure {
     /// that holds both directions is in several parts. Each byte of
     /// each piece is in one part, and a part starts and ends between
     /// two characters: the crate takes any other answer as none, and
-    /// sets the line as [`left_to_right`] does.
+    /// sets the line as [`left_to_right`] does. A part with no byte is
+    /// left out.
+    ///
+    /// The ascent and the descent of the line are those of the extent.
+    /// The line is as wide as its extent says, or as far as its parts
+    /// reach when that is further.
     ///
     /// A host whose texts all read from left to right keeps this
     /// answer: the pieces one after the other, each as `text` measures
@@ -97,6 +108,7 @@ pub fn left_to_right<M: Measure + ?Sized>(measure: &M, pieces: &[Piece<'_>], siz
                 bytes: 0..piece.text.len(),
                 x: row.extent.width,
                 width: extent.width,
+                tag: 0,
             });
         }
         row.extent.width += extent.width;
@@ -110,11 +122,16 @@ impl Row {
     /// The row when a layout can place it: each place a number, each
     /// width a size, and each byte of each piece in one part that
     /// starts and ends between two characters. None for any other
-    /// answer of a host.
+    /// answer of a host. A part with no byte is left out: a host can
+    /// answer one for an empty piece. The row is as wide as its parts
+    /// reach at least: a host can leave the width of its extent at
+    /// zero.
     pub(crate) fn placed(mut self, pieces: &[Piece<'_>]) -> Option<Row> {
         self.extent = self.extent.clean();
+        self.parts.retain(|part| part.bytes.start != part.bytes.end);
         // The bytes of each piece that the parts hold, in their order.
         let mut held: Vec<Vec<&Range<usize>>> = vec![Vec::new(); pieces.len()];
+        let mut reach = 0.0f32;
         for part in &self.parts {
             let text = pieces.get(part.piece)?.text;
             let whole = part.bytes.start < part.bytes.end
@@ -127,7 +144,11 @@ impl Row {
             if !whole || !sized {
                 return None;
             }
+            reach = reach.max(part.x + part.width);
             held[part.piece].push(&part.bytes);
+        }
+        if !reach.is_finite() {
+            return None;
         }
         for (piece, ranges) in pieces.iter().zip(&mut held) {
             ranges.sort_by_key(|range| range.start);
@@ -142,6 +163,7 @@ impl Row {
                 return None;
             }
         }
+        self.extent.width = self.extent.width.max(reach);
         Some(self)
     }
 }

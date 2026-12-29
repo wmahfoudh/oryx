@@ -12,16 +12,18 @@ use std::collections::HashMap;
 use std::fmt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
-use cosmic_text::{Attrs, Buffer, Family, Metrics, Shaping, Style, Weight};
+use cosmic_text::Weight;
 use oryx_mermaid::{
     left_to_right, Color, Drawing, Error, Extent, Figure, Ink, Kind, Limits, Line, Measure,
     Outline, Part, Piece as LinePiece, Row, Seg, Shape, TEXT_SIZE,
 };
 
-use super::engine::{line_runs, LineWork};
+use super::engine::visual_order;
 use super::{DocY, LayoutDoc, TextRun, ViewConfig};
 use crate::style::diagram::Palette;
-use crate::style::fonts::{line_width, script_family, shapable, FontStore, Reading};
+use crate::style::fonts::{
+    line_width, script_family, script_segments, shapable, FontStore, Reading,
+};
 use crate::style::theme::Rgba;
 
 /// The size of a diagram's text as a share of the page's: mermaid sets
@@ -72,8 +74,9 @@ pub struct Text {
     /// How far the face goes above and below the baseline.
     pub ascent: f32,
     pub descent: f32,
-    /// The face of a script that has its own (`script_family`). None is
-    /// the body family.
+    /// The face of a script that has its own, as the page gives one to
+    /// a stretch of a text (`script_segments`). None is the body
+    /// family.
     pub family: Option<&'static str>,
     pub weight: u16,
     pub italic: bool,
@@ -85,6 +88,9 @@ pub struct Text {
     pub ink: Ink,
     /// The fill the author wrote under the label.
     pub over: Option<Color>,
+    /// How a painter shapes the text: by the direction its line gave
+    /// it for a part of a line, alone for a line that is one label.
+    pub reading: Reading,
 }
 
 impl Text {
@@ -141,6 +147,7 @@ pub fn layout(
         cfg,
         unit,
         shaped: RefCell::default(),
+        tags: RefCell::default(),
     };
     let drawing = drawn(source, &measure)?;
     // A column narrower than a pixel is taken as one: a label then has
@@ -163,7 +170,9 @@ pub fn layout(
                 debug_assert!(label.size * scale > 0.0, "a label has a size");
                 // The label as the measurer shaped it, at the size it
                 // has when the diagram is not scaled down.
-                let shaped = measure.shaped(&label.text, label.size, label.bold, label.italic);
+                let how = measure.how(label.tag, &label.text);
+                let (reading, family) = how;
+                let shaped = measure.shaped(&label.text, label.size, label.bold, label.italic, how);
                 Piece::Label(Text {
                     x: label.x * scale,
                     baseline: label.y * scale,
@@ -171,14 +180,15 @@ pub fn layout(
                     size: label.size * scale,
                     ascent: shaped.ascent * shrink,
                     descent: shaped.descent * shrink,
-                    family: shaped.family,
+                    family,
                     weight: shaped.weight,
-                    italic: label.italic,
+                    italic: slanted(label.italic, family),
                     underline: label.underline,
                     turn: label.turn,
                     text: label.text,
                     ink: label.ink,
                     over: label.over,
+                    reading,
                 })
             }
         })
@@ -297,7 +307,7 @@ impl Diagram {
                 color,
                 block,
                 span: usize::MAX,
-                reading: Reading::Alone,
+                reading: label.reading,
                 line_rtl: false,
             });
         }
@@ -310,9 +320,12 @@ struct Shaped {
     width: f32,
     ascent: f32,
     descent: f32,
-    family: Option<&'static str>,
     weight: u16,
 }
+
+/// How a text is shaped: its reading, and the face of a script that
+/// has its own, None for the body family.
+type How = (Reading, Option<&'static str>);
 
 /// The measurer `oryx-mermaid` asks: Oryx's fonts at the page's text
 /// size. A text is shaped at the size it has on the page when the
@@ -324,62 +337,138 @@ struct Fonts<'a> {
     cfg: &'a ViewConfig,
     /// The pixels of one unit of the drawing, before any scaling down.
     unit: f32,
-    /// What was shaped, by text, size in units and style. A layout
-    /// asks the size of one text several times.
+    /// What was shaped, by text, size in units, style and how. A
+    /// layout asks the size of one text several times.
     shaped: RefCell<HashMap<Key, Shaped>>,
+    /// How the parts of the lines were shaped. The tag of a part is
+    /// its place here plus one, and `oryx-mermaid` gives it back in
+    /// the part's label.
+    tags: RefCell<Vec<How>>,
 }
 
-type Key = (String, u32, bool, bool);
+type Key = (String, u32, bool, bool, How);
 
 impl Fonts<'_> {
     /// The text at `size` units as the shaper places it, in pixels.
-    fn shaped(&self, text: &str, size: f32, bold: bool, italic: bool) -> Shaped {
+    fn shaped(&self, text: &str, size: f32, bold: bool, italic: bool, how: How) -> Shaped {
         let px = size * self.unit;
         // The shaper refuses a size of zero.
         if !(px.is_finite() && px > 0.0) {
             return Shaped::default();
         }
+        let italic = slanted(italic, how.1);
         *self
             .shaped
             .borrow_mut()
-            .entry((text.to_string(), size.to_bits(), bold, italic))
+            .entry((text.to_string(), size.to_bits(), bold, italic, how))
             .or_insert_with(|| {
                 let mut fonts = self.fonts.borrow_mut();
-                let family = script_family(text);
-                shape(
-                    &mut fonts,
-                    family,
-                    family.unwrap_or(&self.cfg.body_family),
-                    text,
-                    px,
-                    bold,
-                    italic,
-                )
+                let (reading, family) = how;
+                let family = family.unwrap_or(&self.cfg.body_family);
+                shape(&mut fonts, family, text, px, bold, italic, reading)
             })
     }
-}
 
-impl Fonts<'_> {
-    /// A line of several pieces at `size` units, as the page orders
-    /// it. The line is shaped whole for the order of its parts, the
-    /// runs the page cuts a line into (`line_runs`): a part ends
-    /// where the style changes and where the direction does. Each part
-    /// is then as wide as it is shaped alone, which is how the painter
-    /// draws it, and the parts follow each other from the left. None
-    /// when the shaper gives no line.
-    fn shaped_line(&self, pieces: &[LinePiece<'_>], size: f32) -> Option<Row> {
-        let mut order = self.line_order(pieces, size * self.unit)?;
-        order.sort_by(|a, b| a.2.total_cmp(&b.2));
+    /// The tag of a part shaped so.
+    fn tag(&self, how: How) -> u32 {
+        let mut tags = self.tags.borrow_mut();
+        let at = tags.iter().position(|known| *known == how);
+        let at = at.unwrap_or_else(|| {
+            tags.push(how);
+            tags.len() - 1
+        });
+        at as u32 + 1
+    }
+
+    /// How the text of a label is shaped, by its tag. A label with no
+    /// tag is a line of one piece in one script: read alone, in the
+    /// face of that script.
+    fn how(&self, tag: u32, text: &str) -> How {
+        let tagged = tag.checked_sub(1).map(|at| at as usize);
+        tagged
+            .and_then(|at| self.tags.borrow().get(at).copied())
+            .unwrap_or((Reading::Alone, script_family(text)))
+    }
+
+    /// A line at `size` units, cut and ordered as the page cuts and
+    /// orders a line. None for a line that is one label: a line of one
+    /// piece in one script, which the painter shapes whole.
+    ///
+    /// A piece is cut at its scripts as the page cuts a text
+    /// (`script_segments`): a stretch of Arabic or of Hebrew is in the
+    /// face of its script, with the numbers and the marks after it,
+    /// and a Latin word is in the body's face. The levels are those of
+    /// the Unicode rule on the whole line, the text of the pieces one
+    /// after the other, with the blanks at its end at the level of the
+    /// line (rule L1). A part ends where its stretch does and where
+    /// the level changes, so it has one style, one face and one
+    /// direction. The parts are ordered by `visual_order` and follow
+    /// each other from the left, each as wide as it is shaped alone in
+    /// the direction of its level, which is how the painter draws it.
+    ///
+    /// No text is shaped as a line of several styles: the shaper sets
+    /// a mark at the wrong side of a right-to-left word of another
+    /// style, and walks the styles of the line for each word.
+    fn ordered(&self, pieces: &[LinePiece<'_>], size: f32) -> Option<Row> {
+        // The stretches of the line that one face draws: the piece,
+        // the bytes of its text, the face.
+        let mut stretches = Vec::new();
+        for (index, piece) in pieces.iter().enumerate() {
+            for (bytes, family) in script_segments(piece.text) {
+                if !bytes.is_empty() {
+                    stretches.push((index, bytes, family));
+                }
+            }
+        }
+        if stretches.len() < 2 {
+            return None;
+        }
+
+        // The shapable text has the bytes of the piece's: a place in
+        // the line is a place in a piece. It has no character that
+        // ends a paragraph, so the line is one paragraph.
+        let mut starts = Vec::with_capacity(pieces.len());
+        let mut joined = String::new();
+        for piece in pieces {
+            starts.push(joined.len());
+            joined.push_str(&shapable(piece.text));
+        }
+        let bidi = unicode_bidi::BidiInfo::new(&joined, None);
+        let [paragraph] = bidi.paragraphs.as_slice() else {
+            return None;
+        };
+        let levels = bidi.reordered_levels(paragraph, paragraph.range.clone());
+
+        // The parts in the order of the text: the piece, the bytes of
+        // its text, the level, the face.
+        let mut cuts = Vec::new();
+        for (index, bytes, family) in stretches {
+            let (text, start) = (pieces[index].text, starts[index]);
+            let mut from = bytes.start;
+            for (at, _) in text[bytes.clone()].char_indices().skip(1) {
+                let at = bytes.start + at;
+                if levels[start + at] != levels[start + from] {
+                    cuts.push((index, from..at, levels[start + from], family));
+                    from = at;
+                }
+            }
+            cuts.push((index, from..bytes.end, levels[start + from], family));
+        }
+        let part_levels: Vec<_> = cuts.iter().map(|cut| cut.2).collect();
         let mut row = Row::default();
-        for (piece, bytes, _) in order {
-            let of = pieces.get(piece)?;
-            let shaped = self.shaped(of.text.get(bytes.clone())?, size, of.bold, of.italic);
+        for at in visual_order(&part_levels) {
+            let (index, bytes, level, family) = &cuts[at];
+            let piece = &pieces[*index];
+            let how = (Reading::of_line(level.is_rtl()), *family);
+            let text = &piece.text[bytes.clone()];
+            let shaped = self.shaped(text, size, piece.bold, piece.italic, how);
             let width = shaped.width / self.unit;
             row.parts.push(Part {
-                piece,
-                bytes,
+                piece: *index,
+                bytes: bytes.clone(),
                 x: row.extent.width,
                 width,
+                tag: self.tag(how),
             });
             row.extent.width += width;
             row.extent.ascent = row.extent.ascent.max(shaped.ascent / self.unit);
@@ -387,81 +476,12 @@ impl Fonts<'_> {
         }
         Some(row)
     }
-
-    /// The parts of a line shaped whole at `px`: for each, its piece,
-    /// its bytes in the piece's text, and its left edge on the line.
-    fn line_order(
-        &self,
-        pieces: &[LinePiece<'_>],
-        px: f32,
-    ) -> Option<Vec<(usize, std::ops::Range<usize>, f32)>> {
-        let mut fonts = self.fonts.borrow_mut();
-        // The shapable text has the bytes of the piece's: a place in
-        // the line is a place in a piece.
-        let texts: Vec<_> = pieces.iter().map(|piece| shapable(piece.text)).collect();
-        let mut starts = Vec::with_capacity(pieces.len());
-        let mut joined = String::new();
-        for text in &texts {
-            starts.push(joined.len());
-            joined.push_str(text);
-        }
-        let faces: Vec<(&str, Weight)> = pieces
-            .iter()
-            .map(|piece| {
-                let family = script_family(piece.text).unwrap_or(&self.cfg.body_family);
-                let asked = if piece.bold {
-                    Weight::BOLD
-                } else {
-                    Weight::NORMAL
-                };
-                (family, fonts.weight_for(family, asked))
-            })
-            .collect();
-        let rich: Vec<(&str, Attrs)> = pieces
-            .iter()
-            .enumerate()
-            .filter(|(_, piece)| !piece.text.is_empty())
-            .map(|(index, piece)| {
-                let (family, weight) = faces[index];
-                let mut attrs = Attrs::new()
-                    .family(Family::Name(family))
-                    .weight(weight)
-                    .metadata(index);
-                if piece.italic {
-                    attrs = attrs.style(Style::Italic);
-                }
-                (&*texts[index], attrs)
-            })
-            .collect();
-        let mut buffer = Buffer::new(&mut fonts.font_system, Metrics::new(px, px));
-        buffer.set_size(&mut fonts.font_system, None, None);
-        let plain = Attrs::new().family(Family::Name(&self.cfg.body_family));
-        buffer.set_rich_text(
-            &mut fonts.font_system,
-            rich,
-            &plain,
-            Shaping::Advanced,
-            None,
-        );
-        let rtl = buffer.line_shape(&mut fonts.font_system, 0)?.rtl;
-        let line = buffer.line_layout(&mut fonts.font_system, 0)?.first()?;
-        let mut order = Vec::new();
-        let mut work = LineWork::default();
-        for group in line_runs(&mut work, &line.glyphs, &joined, rtl, false, &[]) {
-            let start = *starts.get(group.meta)?;
-            order.push((
-                group.meta,
-                group.bytes.start.checked_sub(start)?..group.bytes.end.checked_sub(start)?,
-                group.x,
-            ));
-        }
-        Some(order)
-    }
 }
 
 impl Measure for Fonts<'_> {
     fn text(&self, text: &str, size: f32, bold: bool, italic: bool) -> Extent {
-        let shaped = self.shaped(text, size, bold, italic);
+        let how = (Reading::Alone, script_family(text));
+        let shaped = self.shaped(text, size, bold, italic, how);
         Extent {
             width: shaped.width / self.unit,
             ascent: shaped.ascent / self.unit,
@@ -469,43 +489,47 @@ impl Measure for Fonts<'_> {
         }
     }
 
-    /// The order of a line is the page's. A line of several pieces
-    /// has its parts in the order the page gives its runs, so that a
-    /// right-to-left line has its first piece at its right end, as on
-    /// the page. A line of one piece is one label, which the painter
-    /// shapes whole.
+    /// The order of a line is the page's, and so is the face of each
+    /// of its parts. A right-to-left line has its first piece at its
+    /// right end, and a Latin word among Hebrew words is in the body's
+    /// face, as on the page. A line of one piece in one script is one
+    /// label, which the painter shapes whole.
     fn line(&self, pieces: &[LinePiece<'_>], size: f32) -> Row {
         let px = size * self.unit;
-        let shaped = if pieces.len() > 1 && px.is_finite() && px > 0.0 {
-            self.shaped_line(pieces, size)
+        let ordered = if px.is_finite() && px > 0.0 {
+            self.ordered(pieces, size)
         } else {
             None
         };
-        shaped.unwrap_or_else(|| left_to_right(self, pieces, size))
+        ordered.unwrap_or_else(|| left_to_right(self, pieces, size))
     }
 }
 
+/// Whether a text in a face is slanted. The faces of Arabic and of
+/// Hebrew have no italic, and the page draws a word in one upright.
+fn slanted(italic: bool, family: Option<&'static str>) -> bool {
+    italic && family.is_none()
+}
+
 /// Shapes one line of text as the page's painter shapes a label
-/// (`draw_run`): read alone, the family by name, the weight the family
-/// has for a bold or a regular text.
+/// (`draw_run`): by its reading, the family by name, the weight the
+/// family has for a bold or a regular text.
 fn shape(
     fonts: &mut FontStore,
-    script: Option<&'static str>,
     family: &str,
     text: &str,
     size: f32,
     bold: bool,
     italic: bool,
+    reading: Reading,
 ) -> Shaped {
     let asked = if bold { Weight::BOLD } else { Weight::NORMAL };
     let weight = fonts.weight_for(family, asked);
-    let line =
-        crate::style::fonts::shape(fonts, text, family, size, weight.0, italic, Reading::Alone);
+    let line = crate::style::fonts::shape(fonts, text, family, size, weight.0, italic, reading);
     Shaped {
         width: line_width(&line.glyphs),
         ascent: line.ascent,
         descent: line.descent,
-        family: script,
         weight: weight.0,
     }
 }
@@ -535,11 +559,11 @@ mod tests {
             ("\u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{5e2}\u{5d5}\u{5dc}\u{5dd}", true, false),
             ("42%", false, false),
         ] {
-            let family = script_family(text);
-            let name = family.unwrap_or(&cfg.body_family);
-            let large = shape(&mut fonts, family, name, text, 19.25, bold, italic);
+            let name = script_family(text).unwrap_or(&cfg.body_family);
+            let alone = Reading::Alone;
+            let large = shape(&mut fonts, name, text, 19.25, bold, italic, alone);
             for size in [3.1, 7.0, 11.37, 40.0] {
-                let small = shape(&mut fonts, family, name, text, size, bold, italic);
+                let small = shape(&mut fonts, name, text, size, bold, italic, alone);
                 let scaled = large.width * size / 19.25;
                 assert!(
                     (small.width - scaled).abs() <= 0.001 * scaled,
@@ -681,12 +705,12 @@ mod tests {
             for label in diagram.labels() {
                 let drawn = shape(
                     &mut fonts,
-                    None,
                     &cfg.body_family,
                     &label.text,
                     label.size,
                     false,
                     false,
+                    label.reading,
                 );
                 assert!(
                     (drawn.width - label.width).abs() <= 0.01,
@@ -785,7 +809,7 @@ mod tests {
     }
 
     #[test]
-    fn a_line_of_both_directions_has_the_order_of_its_shaper() {
+    fn a_line_of_both_directions_has_the_order_of_the_page() {
         let mut fonts = FontStore::new();
         let cfg = ViewConfig::default();
         // A bold word, then a right-to-left stretch with a comma and a
@@ -817,17 +841,18 @@ mod tests {
                 pair[1].text
             );
         }
-        // Each part is as wide as the painter draws it, alone and in
-        // its own face: the number and the last word in the body's.
+        // Each part is as wide as the painter draws it, in the
+        // direction its line gave it and in the face of its script: the
+        // number in the Hebrew face, the last word in the body's.
         for label in &line {
             let drawn = shape(
                 &mut fonts,
-                label.family,
                 label.family.unwrap_or(&cfg.body_family),
                 &label.text,
                 label.size,
                 label.weight == 700,
                 label.italic,
+                label.reading,
             );
             assert!(
                 (drawn.width - label.width).abs() <= 0.01,
@@ -843,6 +868,58 @@ mod tests {
         assert!(diagram
             .labels()
             .any(|l| l.text.contains("\u{1f44d}\u{1f3fd}")));
+    }
+
+    #[test]
+    fn a_part_is_in_the_face_of_its_script_as_on_the_page() {
+        let mut fonts = FontStore::new();
+        let cfg = ViewConfig::default();
+        let hebrew = Some(crate::style::fonts::HEBREW_FAMILY);
+        let (shalom, olam) = (
+            "\u{5e9}\u{5dc}\u{5d5}\u{5dd}",
+            "\u{5e2}\u{5d5}\u{5dc}\u{5dd}",
+        );
+        let source = format!("pie title <b>Note:</b> {shalom} 10, 20 {olam} def\n\"A\" : 1\n");
+        let diagram = layout(&mut fonts, &cfg, &source, 4_000.0).unwrap();
+        let label = |text: &str| diagram.labels().find(|l| l.text == text).unwrap();
+        // A number and a comma among Hebrew words are in the Hebrew
+        // face, and a Latin word in the body's.
+        assert_eq!(label("10").family, hebrew);
+        assert_eq!(label(", ").family, hebrew);
+        assert_eq!(label("def").family, None);
+        assert_eq!(label("Note:").family, None);
+        // Each has the direction its line gave it.
+        assert_eq!(label("10").reading, Reading::LeftToRight);
+        assert_eq!(label(", ").reading, Reading::RightToLeft);
+        assert_eq!(label("def").reading, Reading::LeftToRight);
+
+        // A line of one piece in one script is one label, read alone.
+        let source = format!("pie title {shalom} 10, 20 {olam}\n\"A\" : 1\n");
+        let diagram = layout(&mut fonts, &cfg, &source, 4_000.0).unwrap();
+        let whole = diagram.labels().find(|l| l.text.contains(shalom)).unwrap();
+        assert!(whole.text.ends_with(olam));
+        assert_eq!((whole.family, whole.reading), (hebrew, Reading::Alone));
+
+        // A line of one piece in two scripts is cut at its scripts.
+        let source = "pie title Tom \u{5d5} Jerry\n\"A\" : 1\n";
+        let diagram = layout(&mut fonts, &cfg, source, 4_000.0).unwrap();
+        let label = |text: &str| diagram.labels().find(|l| l.text == text).unwrap();
+        assert_eq!(label("Tom ").family, None);
+        assert_eq!(label("Jerry").family, None);
+        let and = label("\u{5d5}");
+        assert_eq!((and.family, and.reading), (hebrew, Reading::RightToLeft));
+        assert!(label("Tom ").x < and.x && and.x < label("Jerry").x);
+
+        // The faces of Hebrew and of Arabic have no italic: a word in
+        // one is upright, as on the page, and a Latin word is slanted.
+        let source = format!("pie title <i>{shalom}</i> <i>abc</i>\n\"A\" : 1\n");
+        let diagram = layout(&mut fonts, &cfg, &source, 4_000.0).unwrap();
+        let label = |text: &str| diagram.labels().find(|l| l.text == text).unwrap();
+        assert!(!label(shalom).italic);
+        assert!(label("abc").italic);
+        let source = format!("pie title <i>{shalom}</i>\n\"A\" : 1\n");
+        let diagram = layout(&mut fonts, &cfg, &source, 4_000.0).unwrap();
+        assert!(!diagram.labels().find(|l| l.text == shalom).unwrap().italic);
     }
 
     #[test]
@@ -912,5 +989,120 @@ mod tests {
             .labels()
             .skip(1)
             .all(|label| label.underline().is_none()));
+    }
+
+    /// The lines of finding 1 of the second read of Task 597: a name,
+    /// a source, a word of the line to find its labels by, and the
+    /// text of the line.
+    const TWO_WAY_LINES: &[(&str, &str, &str, &str)] = &[
+        (
+            "a bold word and a digit",
+            "pie title <b>\u{5e9}\u{5dc}\u{5d1}</b> 5\n\"A\" : 1\n",
+            "\u{5e9}\u{5dc}\u{5d1}",
+            "\u{5e9}\u{5dc}\u{5d1} 5",
+        ),
+        (
+            "a bold word and a letter",
+            "pie title <b>\u{5d2}\u{5e8}\u{5e3}</b> A\n\"A\" : 1\n",
+            "\u{5d2}\u{5e8}\u{5e3}",
+            "\u{5d2}\u{5e8}\u{5e3} A",
+        ),
+        (
+            "a bold word, a comma, an italic word",
+            "pie title <b>\u{5e9}\u{5dc}\u{5d5}\u{5dd}</b>, <i>\u{5e2}\u{5d5}\u{5dc}\u{5dd}</i>\n\"A\" : 1\n",
+            "\u{5e9}\u{5dc}\u{5d5}\u{5dd}",
+            "\u{5e9}\u{5dc}\u{5d5}\u{5dd}, \u{5e2}\u{5d5}\u{5dc}\u{5dd}",
+        ),
+        (
+            "a bold word, a colon, a number",
+            "pie title <b>\u{5e9}\u{5dd}</b>: 12\n\"A\" : 1\n",
+            "\u{5e9}\u{5dd}",
+            "\u{5e9}\u{5dd}: 12",
+        ),
+        (
+            "a bold Latin word, then numbers among Hebrew",
+            "pie title <b>Note:</b> \u{5e9}\u{5dc}\u{5d5}\u{5dd} 10, 20 \u{5e2}\u{5d5}\u{5dc}\u{5dd}\n\"A\" : 1\n",
+            "Note:",
+            "Note: \u{5e9}\u{5dc}\u{5d5}\u{5dd} 10, 20 \u{5e2}\u{5d5}\u{5dc}\u{5dd}",
+        ),
+        (
+            "a letter between two names",
+            "pie title <b>Tom</b> \u{5d5} Jerry\n\"A\" : 1\n",
+            "Tom",
+            "Tom \u{5d5} Jerry",
+        ),
+        (
+            "the value of a pie in brackets",
+            "pie showData\n\"<b>\u{5e9}\u{5dc}\u{5d5}\u{5dd}</b>\" : 12\n",
+            "\u{5e9}\u{5dc}\u{5d5}\u{5dd}",
+            "\u{5e9}\u{5dc}\u{5d5}\u{5dd} [12]",
+        ),
+    ];
+
+    #[test]
+    fn a_line_of_two_directions_shows_its_characters_in_the_order_of_the_unicode_rule() {
+        let mut fonts = FontStore::new();
+        let cfg = ViewConfig::default();
+        let mut off = Vec::new();
+        for (name, source, word, text) in TWO_WAY_LINES {
+            let diagram = layout(&mut fonts, &cfg, source, 4_000.0).unwrap();
+            let baseline = diagram
+                .labels()
+                .find(|l| l.text.contains(word))
+                .unwrap()
+                .baseline;
+            let mut line: Vec<&Text> = diagram
+                .labels()
+                .filter(|l| l.baseline == baseline)
+                .collect();
+            line.sort_by(|a, b| a.x.total_cmp(&b.x));
+            // The characters as the painter shows them from the left:
+            // the glyphs of each label, by their place.
+            let mut shown = String::new();
+            for label in &line {
+                let shaped = crate::style::fonts::shape(
+                    &mut fonts,
+                    &label.text,
+                    label.family.unwrap_or(&cfg.body_family),
+                    label.size,
+                    label.weight,
+                    label.italic,
+                    label.reading,
+                );
+                let mut glyphs: Vec<_> = shaped.glyphs.iter().collect();
+                glyphs.sort_by(|a, b| a.x.total_cmp(&b.x));
+                for glyph in glyphs {
+                    let cluster = &label.text[glyph.start..glyph.end];
+                    assert_eq!(cluster.chars().count(), 1, "{name}: {cluster:?}");
+                    shown.push_str(cluster);
+                }
+                let drawn = line_width(&shaped.glyphs);
+                if (drawn - label.width).abs() > 0.01 {
+                    off.push(format!(
+                        "{name}: {:?} is {} wide and drawn {drawn} wide",
+                        label.text, label.width
+                    ));
+                }
+            }
+            // The order the Unicode rule gives the whole line.
+            let bidi = unicode_bidi::BidiInfo::new(text, None);
+            let paragraph = &bidi.paragraphs[0];
+            let ruled = bidi.reorder_line(paragraph, paragraph.range.clone());
+            if shown != ruled {
+                off.push(format!("{name}: shows {shown:?}, the rule {ruled:?}"));
+            }
+            for pair in line.windows(2) {
+                if (pair[1].x - pair[0].x - pair[0].width).abs() > 0.01 {
+                    off.push(format!(
+                        "{name}: {:?} ends at {} and {:?} starts at {}",
+                        pair[0].text,
+                        pair[0].x + pair[0].width,
+                        pair[1].text,
+                        pair[1].x
+                    ));
+                }
+            }
+        }
+        assert!(off.is_empty(), "{off:#?}");
     }
 }

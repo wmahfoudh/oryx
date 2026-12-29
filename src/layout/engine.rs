@@ -9074,7 +9074,7 @@ pub(super) struct LineWork {
 /// The order of the parts of a line on the screen, from the left: the
 /// index of each part, given the level of each in the order of the
 /// text. Rule L2 of the Unicode bidirectional algorithm.
-fn visual_order(levels: &[unicode_bidi::Level]) -> Vec<usize> {
+pub(super) fn visual_order(levels: &[unicode_bidi::Level]) -> Vec<usize> {
     unicode_bidi::BidiInfo::reorder_visual(levels)
 }
 

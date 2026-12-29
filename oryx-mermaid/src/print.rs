@@ -153,6 +153,9 @@ pub(crate) fn print(drawing: &Drawing) -> String {
                 if label.turn != 0.0 {
                     let _ = write!(out, " turn=\"{}\"", fnum(label.turn));
                 }
+                if label.tag != 0 {
+                    let _ = write!(out, " tag=\"{}\"", label.tag);
+                }
                 let _ = writeln!(out, " fill=\"{}\">{}</text>", name(&label.ink), label.text);
             }
         }
