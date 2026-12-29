@@ -16,6 +16,7 @@
 - In the editor, in a justified line of Arabic or Hebrew text, the caret is now at its place. Before, it was a few pixels to the left, and before a dash between two spaces it was at the wrong side of the dash.
 - In the editor, when the last row of an Arabic or Hebrew paragraph holds one Latin word, a click at the left of the row now goes after the word, and a click at its right before the word. Before, it was the opposite.
 - A page with a link, an underline or a strikethrough that starts inside a word, as in `of[fice](https://example.com)`, now opens. Before, Oryx crashed when the font drew the letters around the start as one character, such as `ffi`. It also crashed on a letter in bold followed by a combining accent.
+- In Arabic text, the letters of a word are now joined when a link, an underline or a strikethrough starts inside the word. Before, the letter before the link was drawn in its isolated form and overlapped the link.
 - The Arch package now depends on `libgcc`. Before, it depended on `gcc-libs`, which Arch Linux is removing.
 
 ## v1.5.0
