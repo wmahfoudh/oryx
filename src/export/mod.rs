@@ -386,15 +386,19 @@ impl ExportPass {
             let (page, key) = (&self.queue[index].0, self.queue[index].1);
             let runs = self.layout.runs[page.runs.clone()]
                 .iter()
-                .map(|run| TextJob {
-                    text: self.layout.run_text(doc, run).to_string(),
-                    family: self.layout.run_family(run).to_string(),
-                    weight: run.weight,
-                    italic: run.italic,
-                    size: run.size,
-                    x: run.x,
-                    width: run.width,
-                    reading: run.reading,
+                .map(|run| {
+                    let (word, own) = self.layout.run_word(doc, run);
+                    TextJob {
+                        text: word.into_owned(),
+                        own,
+                        family: self.layout.run_family(run).to_string(),
+                        weight: run.weight,
+                        italic: run.italic,
+                        size: run.size,
+                        x: run.x,
+                        width: run.width,
+                        reading: run.reading,
+                    }
                 })
                 .collect();
             pool.submit(Job {

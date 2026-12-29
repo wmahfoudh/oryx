@@ -259,6 +259,8 @@ impl Page<'_> {
             span: usize::MAX,
             reading: Reading::Alone,
             line_rtl: false,
+            before: 0,
+            after: 0,
         });
 
         let mut content = Content::new();

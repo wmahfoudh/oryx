@@ -336,6 +336,53 @@ pub fn shape(
     }
 }
 
+/// Shapes the bytes `own` of `text` as a part of it: `text` holds the
+/// letters of the part's word that are around it, and the shaper joins
+/// an Arabic letter to its neighbors, in the part or not. The answer is
+/// the part alone, as a text shaped by itself: the glyphs that start in
+/// `own`, their bytes counted from its start and their places from the
+/// left edge of the part, which is as wide as these glyphs reach.
+///
+/// A glyph that starts in the part and ends past it is of the part, and
+/// its bytes end with the part's. The layout gives a reader no text
+/// with such a glyph (`join_runs`).
+#[allow(clippy::too_many_arguments)]
+pub fn shape_part(
+    fonts: &mut FontStore,
+    text: &str,
+    own: std::ops::Range<usize>,
+    family: &str,
+    size: f32,
+    weight: u16,
+    italic: bool,
+    reading: Reading,
+) -> Shaped {
+    let mut shaped = shape(fonts, text, family, size, weight, italic, reading);
+    if own == (0..text.len()) {
+        return shaped;
+    }
+    shaped
+        .glyphs
+        .retain(|glyph| own.start <= glyph.start && glyph.start < own.end);
+    let left = shaped.glyphs.iter().map(|g| g.x).fold(f32::MAX, f32::min);
+    let right = shaped
+        .glyphs
+        .iter()
+        .map(|g| g.x + g.w)
+        .fold(f32::MIN, f32::max);
+    for glyph in &mut shaped.glyphs {
+        glyph.x -= left;
+        glyph.start -= own.start;
+        glyph.end = glyph.end.min(own.end) - own.start;
+    }
+    shaped.width = if shaped.glyphs.is_empty() {
+        0.0
+    } else {
+        right - left
+    };
+    shaped
+}
+
 /// Ends each tab of a span at the next tab stop, counted from the
 /// start of the text. The shaper does it for a line it builds
 /// (`ShapeLine::build`), which a span built alone does not go through.

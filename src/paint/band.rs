@@ -8,7 +8,7 @@ use tiny_skia::{Pixmap, Rect, Transform};
 use crate::doc::images::MediaCache;
 use crate::doc::model::Document;
 use crate::layout::{relative_y, DecoRect, DocY, LayoutDoc, MathGlyph, TextRun};
-use crate::style::fonts::{shape, FontStore};
+use crate::style::fonts::{shape_part, FontStore};
 use crate::style::theme::{Rgba, Theme};
 
 /// The color of the page itself. A code file's page is code: the theme's
@@ -124,11 +124,12 @@ pub fn band_numbered(
         if run.y + DocY::from(line_height) < y_top || run.y > band_bottom {
             continue;
         }
+        let (word, own) = layout.run_word(doc, run);
         draw_run(
             &mut pixmap,
             fonts,
             run,
-            layout.run_text(doc, run),
+            (&word, own),
             layout.run_family(run),
             line_height,
             y_top,
@@ -268,22 +269,25 @@ fn rect_path(rect: &crate::layout::DecoRect, y_top: DocY, band_h: DocY) -> Optio
     pb.finish()
 }
 
-/// Shapes one run alone, by its reading, and blends its glyphs onto
-/// the pixmap. The face is the one the layout shaped the run in, so the
-/// glyphs are those of its line. `line_height` is the row of the run's
-/// size in its layout.
+/// Shapes one run, by its reading, and blends its glyphs onto the
+/// pixmap. `word` is the text to shape and the run's bytes in it
+/// (`LayoutDoc::run_word`): the run's text, with the letters of its
+/// word that are in the runs beside it. The face is the one the layout
+/// shaped the run in, so the glyphs are those of its line.
+/// `line_height` is the row of the run's size in its layout.
 pub(super) fn draw_run(
     pixmap: &mut Pixmap,
     fonts: &mut FontStore,
     run: &TextRun,
-    text: &str,
+    word: (&str, std::ops::Range<usize>),
     family: &str,
     line_height: f32,
     y_top: DocY,
 ) {
-    let shaped = shape(
+    let shaped = shape_part(
         fonts,
-        text,
+        word.0,
+        word.1,
         family,
         run.size,
         run.weight,
@@ -1161,7 +1165,10 @@ mod tests {
         for (text, family, weight, italic, reading) in cases {
             for (size, y_top) in [(16.0_f32, 0.0), (21.3, 3.4)] {
                 let row = metrics::LINE_HEIGHT * size;
-                let natural = shape(&mut fonts, text, family, size, weight, italic, reading).width;
+                let natural = crate::style::fonts::shape(
+                    &mut fonts, text, family, size, weight, italic, reading,
+                )
+                .width;
                 for reading in [reading, Reading::Alone] {
                     let run = TextRun {
                         text: out.side_ref(text),
@@ -1185,13 +1192,16 @@ mod tests {
                         span: usize::MAX,
                         reading,
                         line_rtl: false,
+                        before: 0,
+                        after: 0,
                     };
                     let ground = tiny_skia::Color::from_rgba8(20, 30, 40, 255);
                     let mut new = Pixmap::new(420, 80).expect("a pixmap");
                     new.fill(ground);
                     let blank = new.data().to_vec();
                     let mut old = new.clone();
-                    draw_run(&mut new, &mut fonts, &run, text, family, row, y_top);
+                    let whole = (text, 0..text.len());
+                    draw_run(&mut new, &mut fonts, &run, whole, family, row, y_top);
                     draw_from_a_buffer(&mut old, &mut fonts, &run, text, family, row, y_top);
                     assert!(
                         new.data() != blank.as_slice(),

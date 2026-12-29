@@ -1438,8 +1438,10 @@ fn write_outline(
 /// glyphs by the face the shaper resolved, so a fallback for an emoji
 /// becomes its own segment with no special case.
 fn shape(fonts: &mut FontStore, doc: &Document, lay: &LayoutDoc, run: &TextRun) -> Vec<Segment> {
+    let (word, own) = lay.run_word(doc, run);
     let job = TextJob {
-        text: lay.run_text(doc, run).to_string(),
+        text: word.into_owned(),
+        own,
         family: lay.run_family(run).to_string(),
         weight: run.weight,
         italic: run.italic,
@@ -1506,6 +1508,7 @@ fn shape_text(
 ) -> Vec<Segment> {
     let job = TextJob {
         text: text.to_string(),
+        own: 0..text.len(),
         family: family.to_string(),
         weight,
         italic,

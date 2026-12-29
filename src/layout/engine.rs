@@ -237,6 +237,12 @@ pub struct TextRun {
     /// The run's paragraph reads right to left. False for a text that
     /// is no part of a paragraph: a marker, a label, a caption.
     pub line_rtl: bool,
+    /// The bytes of the run's word before its text and after it, in the
+    /// runs beside it, that its line shaped with it: a reader shapes
+    /// them with the run (`LayoutDoc::run_word`). Zero for a run that
+    /// holds its word, or the part of it in its face.
+    pub before: u8,
+    pub after: u8,
 }
 
 // A layout holds a run for each word of a justified page.
@@ -1058,6 +1064,81 @@ impl LayoutDoc {
             TextRef::Side { .. } => "",
             TextRef::Model { .. } => model_text(doc, run.block, run.span),
         }
+    }
+
+    /// The text a reader shapes for a run, and the run's bytes in it:
+    /// the run's text with the letters of its word that are in the runs
+    /// beside it, `before` bytes and `after` bytes. The shaper then
+    /// gives the run's letters the forms they have in the line, where
+    /// an Arabic letter joins the letter of the next span.
+    ///
+    /// A side run has these letters around its own in the side buffer.
+    /// A model run has them in its span's text, then in the spans
+    /// before and after: the layout joins two pieces of the model only
+    /// when they are of one span or of two spans that follow each
+    /// other. A text that the model lacks is left out.
+    pub fn run_word<'a>(
+        &'a self,
+        doc: &'a Document,
+        run: &TextRun,
+    ) -> (std::borrow::Cow<'a, str>, Range<usize>) {
+        use std::borrow::Cow;
+        let (before, after) = (run.before as usize, run.after as usize);
+        let (start, len) = match run.text {
+            TextRef::Side { start, len } => {
+                let (start, len) = (start as usize, len as usize);
+                let text = &self.side[start - before..start + len + after];
+                return (Cow::Borrowed(text), before..before + len);
+            }
+            TextRef::Model { start, len } => (start as usize, len as usize),
+        };
+        let base = model_text(doc, run.block, run.span);
+        let end = start + len;
+        if before <= start && end + after <= base.len() {
+            return (
+                Cow::Borrowed(&base[start - before..end + after]),
+                before..before + len,
+            );
+        }
+        // The letters go on in the spans beside this one.
+        let mut head: Vec<&str> = Vec::new();
+        let mut need = before.saturating_sub(start);
+        let mut span = run.span;
+        while need > 0 && span > 0 {
+            span -= 1;
+            let text = model_span(doc, run.block, span).map_or("", |s| s.text(&doc.source));
+            let Some(tail) = text.get(text.len().saturating_sub(need)..) else {
+                break;
+            };
+            if tail.is_empty() {
+                break;
+            }
+            head.push(tail);
+            need -= tail.len();
+        }
+        let mut word = String::with_capacity(before + len + after);
+        word.extend(head.iter().rev().copied());
+        let inside = before.min(start);
+        word.push_str(base.get(start - inside..start).unwrap_or(""));
+        let own = word.len()..word.len() + len;
+        let reach = (end + after).min(base.len());
+        word.push_str(&base[start..end]);
+        word.push_str(base.get(end..reach).unwrap_or(""));
+        let mut need = end + after - reach;
+        let mut span = run.span;
+        while need > 0 {
+            span += 1;
+            let text = model_span(doc, run.block, span).map_or("", |s| s.text(&doc.source));
+            let Some(lead) = text.get(..need.min(text.len())) else {
+                break;
+            };
+            if lead.is_empty() {
+                break;
+            }
+            word.push_str(lead);
+            need -= lead.len();
+        }
+        (Cow::Owned(word), own)
     }
 
     /// The resolved family a run shaped with.
@@ -3898,7 +3979,9 @@ impl LayoutDoc {
             .runs
             .iter()
             .filter_map(|r| match r.text {
-                TextRef::Side { len, .. } => Some(len as usize),
+                TextRef::Side { len, .. } => {
+                    Some(len as usize + usize::from(r.before) + usize::from(r.after))
+                }
                 TextRef::Model { .. } => None,
             })
             .sum();
@@ -3908,8 +3991,11 @@ impl LayoutDoc {
         let mut side = String::with_capacity(live);
         for run in &mut self.runs {
             if let TextRef::Side { start, len } = &mut run.text {
-                let text = &self.side[*start as usize..(*start + *len) as usize];
-                *start = side.len() as u32;
+                // With the letters of the run's word around it, which a
+                // reader takes beside the run's own.
+                let (before, after) = (u32::from(run.before), u32::from(run.after));
+                let text = &self.side[(*start - before) as usize..(*start + *len + after) as usize];
+                *start = side.len() as u32 + before;
                 side.push_str(text);
             }
         }
@@ -5377,9 +5463,26 @@ fn shape_segment_chunk(
             })
             .collect()
     };
+    // Two pieces that a reader finds side by side: two pieces of the
+    // model that are of one span or of two spans that follow each
+    // other, or two pieces of text made here. The shaper shapes them
+    // together when their face is the same.
+    let beside = |a: usize, b: usize| {
+        let (one, two) = (&styles[a], &styles[b]);
+        let found = if model[a] && model[b] {
+            origins[b] == origins[a] || origins[b] == origins[a] + 1
+        } else {
+            !model[a] && !model[b]
+        };
+        found && one.family == two.family && one.weight == two.weight && one.italic == two.italic
+    };
     let mut height = 0.0_f32;
     let mut work = LineWork::default();
     let mut parted = Vec::new();
+    let mut cut_at = Vec::new();
+    // Where each word of a buffer line starts, read when two runs of
+    // the line touch.
+    let mut word_starts: (usize, Vec<usize>) = (usize::MAX, Vec::new());
     for (visual_line, run) in buffer.layout_runs().enumerate() {
         if first_line_only && visual_line > 0 {
             break;
@@ -5392,12 +5495,20 @@ fn shape_segment_chunk(
         let line_base = line_offsets[run.line_i];
         let line_start = (line_base - chunk_base) as usize;
         let glyphs = trim_trailing_spaces(run.glyphs, line_text);
-        let glyphs = spans_apart(&mut parted, glyphs, line_text, line_start, &pieces, run.rtl);
+        let glyphs = spans_apart(
+            &mut parted,
+            &mut cut_at,
+            glyphs,
+            line_text,
+            line_start,
+            &pieces,
+            run.rtl,
+        );
         // The pill open under the previous group of this line, so the
         // words of one phrase share a pill instead of overlapping at
         // their spaces, which doubles a translucent color.
         let mut open_pill: Option<(usize, Rgba)> = None;
-        let runs = line_runs(
+        line_runs(
             &mut work,
             glyphs,
             line_text,
@@ -5405,6 +5516,26 @@ fn shape_segment_chunk(
             base.justify,
             &as_written,
         );
+        let runs = join_runs(&mut work, line_text, |a, b, edge| {
+            if !beside(a, b) || cut_at.contains(&edge) {
+                return None;
+            }
+            if word_starts.0 != run.line_i {
+                word_starts.0 = run.line_i;
+                word_starts.1.clear();
+                if let Some(shape) = buffer.lines[run.line_i].shape_opt() {
+                    let words = shape.spans.iter().flat_map(|span| &span.words);
+                    word_starts
+                        .1
+                        .extend(words.filter_map(|word| word.glyphs.iter().map(|g| g.start).min()));
+                    word_starts.1.sort_unstable();
+                }
+            }
+            let starts = &word_starts.1;
+            let next = starts.binary_search(&edge).err()?;
+            let start = *starts.get(next.checked_sub(1)?)?;
+            Some(start..starts.get(next).copied().unwrap_or(line_text.len()))
+        });
         for group in runs {
             let span_index = group.meta;
             let (start_byte, end_byte) = (group.bytes.start, group.bytes.end);
@@ -5457,6 +5588,14 @@ fn shape_segment_chunk(
                 // the lookup, later ones only add entries.
                 out.anchors.push((format!("fnref:{label}"), y));
             }
+            let (before, after) = (usize::from(group.before), usize::from(group.after));
+            // A word of the shaper can hold a blank: no line breaks
+            // before a comma, so `a ,` is one word.
+            debug_assert!(
+                line_text.is_char_boundary(start_byte - before)
+                    && line_text.is_char_boundary(end_byte + after),
+                "the letters around a run are whole: {before} and {after} bytes around {start_byte}..{end_byte} of {line_text:?}"
+            );
             let text = if model[span_index] {
                 let origin_start = origin_start_of(origins[span_index]);
                 TextRef::Model {
@@ -5464,7 +5603,16 @@ fn shape_segment_chunk(
                     len: (end_byte - start_byte) as u32,
                 }
             } else {
-                out.side_ref(&line_text[start_byte..end_byte])
+                // The letters around a side run are beside it in the
+                // side buffer.
+                let around = out.side_ref(&line_text[start_byte - before..end_byte + after]);
+                match around {
+                    TextRef::Side { start, .. } => TextRef::Side {
+                        start: start + before as u32,
+                        len: (end_byte - start_byte) as u32,
+                    },
+                    model => model,
+                }
             };
             let family = out.family_id(&st.family);
             debug_assert!(
@@ -5489,6 +5637,8 @@ fn shape_segment_chunk(
                 span: origins[span_index],
                 reading: group.reading,
                 line_rtl: run.rtl,
+                before: group.before,
+                after: group.after,
             });
             if st.strike {
                 out.rects.push(DecoRect::fill(
@@ -6639,6 +6789,11 @@ fn front_cell(
         fonts, theme, cfg, source, &spans, true, base, x, y, width, out,
     );
     for index in mark..out.runs.len() {
+        // A run is pointed at its line of the front matter, or at a
+        // text of the side buffer: the letters around it are not beside
+        // it there, and a reader shapes it alone.
+        out.runs[index].before = 0;
+        out.runs[index].after = 0;
         let span = out.runs[index].span;
         let TextRef::Model { start, len } = out.runs[index].text else {
             continue;
@@ -8070,6 +8225,8 @@ fn side_text_runs(
             span: usize::MAX,
             reading: Reading::Alone,
             line_rtl: false,
+            before: 0,
+            after: 0,
         });
     }
     (runs, widest(lines))
@@ -8762,6 +8919,8 @@ fn shape_code_chunk(
                 span: line_index,
                 reading: group.reading,
                 line_rtl: run.rtl,
+                before: 0,
+                after: 0,
             });
         }
     }
@@ -8856,6 +9015,10 @@ pub(super) struct GlyphGroup {
     pub(super) x: f32,
     pub(super) width: f32,
     pub(super) reading: Reading,
+    /// The bytes of the run's word before and after its own, in the
+    /// runs beside it (`join_runs`). Zero as `line_runs` makes it.
+    pub(super) before: u8,
+    pub(super) after: u8,
 }
 
 /// A run of a line before it has a place: its glyphs, a range of the
@@ -8931,10 +9094,13 @@ pub(super) fn line_runs<'w>(
         levels,
         run_of,
         runs,
+        seats,
+        ..
     } = work;
     order.clear();
     cuts.clear();
     runs.clear();
+    seats.clear();
     // The glyphs of a line of one direction are in the order of the
     // text already. The sort is stable: the glyphs of one cluster keep
     // the order the shaper gave them.
@@ -8998,10 +9164,12 @@ pub(super) fn line_runs<'w>(
         from = to;
     }
 
+    seats.resize(cuts.len(), 0);
     let mut cursor = if rtl { edge.x + edge.w } else { edge.x };
     let mut started = false;
     let mut place = |at: usize| {
         let cut = &cuts[at];
+        seats[at] = runs.len();
         // Inside a run the widths are added in the shaper's order.
         if !in_order {
             order[cut.glyphs.clone()].sort_unstable();
@@ -9034,6 +9202,8 @@ pub(super) fn line_runs<'w>(
             x: left,
             width: right - left,
             reading: cut.reading,
+            before: 0,
+            after: 0,
         });
     };
 
@@ -9097,6 +9267,89 @@ pub(super) struct LineWork {
     levels: Vec<unicode_bidi::Level>,
     run_of: Vec<Option<usize>>,
     runs: Vec<GlyphGroup>,
+    /// Where the run of each cut is in `runs`.
+    seats: Vec<usize>,
+    /// The word that goes across the start of each cut, for the cuts
+    /// joined to the one before (`join_runs`).
+    words: Vec<Option<Range<usize>>>,
+}
+
+/// Gives each run of the line that `line_runs` just cut the bytes of
+/// its word that are in the runs beside it, and answers the runs.
+///
+/// The shaper shapes the letters of a word together where the face
+/// does not change, whatever their spans: an Arabic prefix before a
+/// link joins the link's first letter, and a reader that shapes the
+/// prefix alone draws its form alone, wider than its box. With the
+/// counts a reader shapes a run with these letters (`LayoutDoc::
+/// run_word`) and has the glyphs of the line.
+///
+/// Two runs are joined when their bytes touch, they are of two segments
+/// and of one level, the line gave each its direction, and `word`
+/// answers the word that goes across the place where they touch.
+/// `word` takes the two segments and that place, a byte of the line. It
+/// answers None for two faces, since the shaper shapes each face alone,
+/// and where a word starts. The letters a run gets are those of that
+/// word, in the runs joined one to the next, 255 bytes at most on each
+/// side.
+fn join_runs<'w>(
+    work: &'w mut LineWork,
+    line_text: &str,
+    mut word: impl FnMut(usize, usize, usize) -> Option<Range<usize>>,
+) -> &'w [GlyphGroup] {
+    let LineWork {
+        cuts,
+        runs,
+        seats,
+        words,
+        ..
+    } = work;
+    words.clear();
+    words.resize(cuts.len(), None);
+    let mut joined = false;
+    for at in 1..cuts.len() {
+        let (before, cut) = (&cuts[at - 1], &cuts[at]);
+        if before.bytes.end == cut.bytes.start
+            && before.meta != cut.meta
+            && before.level == cut.level
+            && before.reading != Reading::Alone
+            && cut.reading != Reading::Alone
+        {
+            words[at] = word(before.meta, cut.meta, cut.bytes.start);
+            joined |= words[at].is_some();
+        }
+    }
+    if !joined {
+        return runs;
+    }
+    for at in 1..cuts.len() {
+        let Some(word) = &words[at] else {
+            continue;
+        };
+        let edge = cuts[at].bytes.start;
+        let mut first = at - 1;
+        while first > 0 && words[first].is_some() && cuts[first].bytes.start > word.start {
+            first -= 1;
+        }
+        let mut last = at;
+        while last + 1 < cuts.len() && words[last + 1].is_some() && cuts[last].bytes.end < word.end
+        {
+            last += 1;
+        }
+        let from = word.start.max(cuts[first].bytes.start);
+        let to = word.end.min(cuts[last].bytes.end);
+        let mut before = (edge - from).min(usize::from(u8::MAX));
+        while !line_text.is_char_boundary(edge - before) {
+            before -= 1;
+        }
+        let mut after = (to - edge).min(usize::from(u8::MAX));
+        while !line_text.is_char_boundary(edge + after) {
+            after -= 1;
+        }
+        runs[seats[at]].before = before as u8;
+        runs[seats[at - 1]].after = after as u8;
+    }
+    runs
 }
 
 /// The order of the parts of a line on the screen, from the left: the
@@ -9135,15 +9388,19 @@ fn is_space(c: char) -> bool {
 /// `pieces` has the end of each piece in the buffer's text and its
 /// index in the spans, in the order of the text, and `line_start` is
 /// where the line starts in that text. The parts come as the line's
-/// glyphs do, from the start edge of the paragraph.
+/// glyphs do, from the start edge of the paragraph. `cut_at` gets the
+/// bytes of the line where a glyph was cut: the runs on the two sides
+/// of one are read apart (`join_runs`).
 fn spans_apart<'a>(
     scratch: &'a mut Vec<cosmic_text::LayoutGlyph>,
+    cut_at: &mut Vec<usize>,
     glyphs: &'a [cosmic_text::LayoutGlyph],
     line_text: &str,
     line_start: usize,
     pieces: &[(usize, usize)],
     rtl: bool,
 ) -> &'a [cosmic_text::LayoutGlyph] {
+    cut_at.clear();
     // The piece a glyph starts in, when the glyph ends past it. A glyph
     // of one character is of one piece, and most glyphs are of one byte.
     let first_piece = |glyph: &cosmic_text::LayoutGlyph| {
@@ -9205,6 +9462,7 @@ fn spans_apart<'a>(
             if stop == glyph.end {
                 break;
             }
+            cut_at.push(stop);
         }
         // The parts follow the text. On the line they follow it from the
         // glyph's own start edge, which is the paragraph's or not.
@@ -9250,6 +9508,60 @@ mod tests {
     use crate::style::fonts::FontStore;
     use crate::style::theme::Theme;
     use std::path::PathBuf;
+
+    /// A side run has the letters of its word around its own in the
+    /// side buffer, where a reader takes them. The buffer made again
+    /// over its live texts keeps them.
+    #[test]
+    fn the_side_buffer_keeps_the_letters_around_a_run() {
+        let doc = markdown::parse("");
+        let mut lay = LayoutDoc::default();
+        lay.side.push_str(&"x".repeat(70_000));
+        let TextRef::Side { start, .. } = lay.side_ref("abcdef") else {
+            panic!("a side reference");
+        };
+        lay.runs.push(TextRun {
+            text: TextRef::Side {
+                start: start + 2,
+                len: 2,
+            },
+            x: 0.0,
+            y: 0.0,
+            baseline: 0.0,
+            width: 0.0,
+            size: 16.0,
+            rise: 0.0,
+            line_height: 20.0,
+            family: 0,
+            weight: 400,
+            italic: false,
+            color: Rgba {
+                r: 0,
+                g: 0,
+                b: 0,
+                a: 255,
+            },
+            block: 0,
+            span: usize::MAX,
+            reading: Reading::LeftToRight,
+            line_rtl: false,
+            before: 2,
+            after: 2,
+        });
+        let word = |lay: &LayoutDoc| {
+            let (text, own) = lay.run_word(&doc, &lay.runs[0]);
+            (
+                text.into_owned(),
+                own,
+                lay.run_text(&doc, &lay.runs[0]).to_string(),
+            )
+        };
+        let want = ("abcdef".to_string(), 2..4, "cd".to_string());
+        assert_eq!(word(&lay), want);
+        lay.compact_side();
+        assert_eq!(lay.side, "abcdef", "the buffer holds its live text alone");
+        assert_eq!(word(&lay), want);
+    }
 
     /// A big page has an entry per block: the pad under a quote's panel
     /// is kept in the room the entry already had, and a page of 200,000

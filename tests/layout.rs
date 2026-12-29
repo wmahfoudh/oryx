@@ -9899,16 +9899,19 @@ fn a_run_has_the_direction_its_line_gave_it() {
     assert_eq!(reading("plain"), (Reading::LeftToRight, false));
 }
 
-/// A run as a reader shapes it: its text in its face, by its reading.
+/// A run as a reader shapes it: its text in its face, by its reading,
+/// with the letters of its word that are in the runs beside it.
 fn read_run(
     l: &LayoutDoc,
     doc: &Document,
     fonts: &mut FontStore,
     run: &TextRun,
 ) -> oryx::style::fonts::Shaped {
-    oryx::style::fonts::shape(
+    let (word, own) = l.run_word(doc, run);
+    oryx::style::fonts::shape_part(
         fonts,
-        l.run_text(doc, run),
+        &word,
+        own,
         l.run_family(run),
         run.size,
         run.weight,
@@ -10134,11 +10137,83 @@ fn a_glyph_of_two_spans_gives_each_run_the_letters_of_its_span() {
     }
 }
 
+#[test]
+fn a_word_in_two_spans_is_read_as_its_line_shaped_it() {
+    // The shaper shapes the letters of a word together where the face
+    // does not change: an Arabic prefix before a link joins the link's
+    // first letter. A reader shapes a run with the letters of its word
+    // that are in the runs beside it, so the run has the glyphs of its
+    // line and the width of its box.
+    let mut fonts = fonts();
+    for src in [
+        "\u{628}[\u{648}\u{64a}\u{643}\u{64a}](u)\n",
+        "\u{643}<u>\u{62a}\u{627}\u{628}</u>\n",
+        "\u{643}\u{62a}[\u{627}](u)\u{628}\n",
+        "\u{628}[\u{62a}](u)\u{628}\n",
+        "\u{644}[\u{623}\u{62d}\u{645}\u{62f}](u)\n",
+        "\u{628}~~\u{62a}~~\u{628}\n",
+        "\u{628}<sup>\u{62a}</sup>\u{628}\n",
+        "see [link](u), and a word[^1].\n\n[^1]: note\n",
+    ] {
+        let doc = markdown::parse(src);
+        let l = lay_doc(&doc, 800.0, &mut fonts);
+        for run in &l.runs {
+            let read = read_run(&l, &doc, &mut fonts, run);
+            assert!(
+                (read.width - run.width).abs() < 0.01,
+                "{:?} of {src:?} is {} wide for a reader and {} in its line",
+                l.run_text(&doc, run),
+                read.width,
+                run.width
+            );
+        }
+    }
+    // A run has the count of the bytes of its word in the runs beside
+    // it, and a reader finds them in the spans before and after.
+    let mut words = |src: &str| -> Vec<(String, std::ops::Range<usize>)> {
+        let doc = markdown::parse(src);
+        let l = lay_doc(&doc, 800.0, &mut fonts);
+        let mut runs: Vec<&TextRun> = l.runs.iter().collect();
+        runs.sort_by_key(|run| run.span);
+        runs.iter()
+            .map(|run| {
+                let (word, own) = l.run_word(&doc, run);
+                assert_eq!(&word[own.clone()], l.run_text(&doc, run));
+                assert_eq!(
+                    (run.before as usize, run.after as usize),
+                    (own.start, word.len() - own.end)
+                );
+                (word.into_owned(), own)
+            })
+            .collect()
+    };
+    let three = "\u{628}\u{62a}\u{628}".to_string();
+    assert_eq!(
+        words("\u{628}[\u{62a}](u)\u{628}\n"),
+        [(three.clone(), 0..2), (three.clone(), 2..4), (three, 4..6)]
+    );
+    // A word is not joined to the next one, and a glyph of two spans
+    // is still cut: its two runs are read apart.
+    assert_eq!(
+        words("a[b](u) c\n"),
+        [
+            ("ab".to_string(), 0..1),
+            ("ab".to_string(), 1..2),
+            (" c".to_string(), 0..2)
+        ]
+    );
+    assert_eq!(
+        words("f[i](u)\n"),
+        [("f".to_string(), 0..1), ("i".to_string(), 0..1)]
+    );
+}
+
 /// Random paragraphs where a style starts and ends inside a word, among
 /// letters that the shaper joins in one glyph: ligatures, a letter and
 /// its mark, an emoji sequence, Arabic letters. The layout takes each,
 /// each run reads its text, and the runs of a span hold each of its
-/// letters once.
+/// letters once. A reader finds the letters of a run's word in the runs
+/// beside it.
 #[test]
 #[ignore]
 fn fuzz_glyphs_of_two_spans() {
@@ -10171,6 +10246,14 @@ fn fuzz_glyphs_of_two_spans() {
         "\\\n",
         "x",
     ];
+    // The same places with no letter that the shaper joins to the next
+    // one in one glyph: each joined run of such a paragraph has its
+    // width checked.
+    const PLAIN: [&str; 26] = [
+        "m", "i", "n", "o", "l", "on", "ice", "e", ",", "a", ".", "\u{5e9}", "\u{5d0}", "\u{644}",
+        "\u{627}", "\u{623}", "\u{628}", "\u{62a}", "\u{643}", "\u{64a}", "\u{648}", "\u{646}",
+        " ", " ", "\\\n", "x",
+    ];
     let config = ProptestConfig {
         failure_persistence: None,
         ..ProptestConfig::default()
@@ -10180,13 +10263,15 @@ fn fuzz_glyphs_of_two_spans() {
         pieces in prop::collection::vec((prop::collection::vec(0usize..26, 1..4), 0u8..6), 2..14),
         width in 500.0f32..1600.0,
         justify in any::<bool>(),
+        plain in any::<bool>(),
     )| {
+        let atoms_of = if plain { &PLAIN } else { &ATOMS };
         // A word stays shorter than its line: the row of a word wider
         // than the line lacks letters, whatever its spans.
         let mut src = String::new();
         let mut word = 0;
         for (atoms, style) in &pieces {
-            let text: String = atoms.iter().map(|at| ATOMS[*at]).collect();
+            let text: String = atoms.iter().map(|at| atoms_of[*at]).collect();
             word = match text.rfind(char::is_whitespace) {
                 Some(at) => text[at..].chars().count(),
                 None => word + text.chars().count(),
@@ -10214,6 +10299,49 @@ fn fuzz_glyphs_of_two_spans() {
             let l = lay_doc(&doc, width, &mut fonts.borrow_mut());
             (doc, l)
         };
+        // A reader finds the letters of a run's word that the layout
+        // counted, in the spans beside the run's own. Read with them, a
+        // run is as wide as its box. A run is left out of the widths
+        // when it is justified, since its box holds a stretched space,
+        // and when its word has a letter that the shaper can join to
+        // the next one in one glyph: a glyph of two spans is cut, and
+        // the runs on its two sides are read apart.
+        for run in &l.runs {
+            let (word, own) = l.run_word(&doc, run);
+            prop_assert_eq!(&word[own.clone()], l.run_text(&doc, run));
+            prop_assert_eq!(
+                (usize::from(run.before), usize::from(run.after)),
+                (own.start, word.len() - own.end),
+                "the letters around {:?} in {:?}", &word, &src
+            );
+            let (BlockKind::Paragraph { spans }, TextRef::Model { start, .. }) =
+                (&doc.blocks[run.block].kind, run.text)
+            else {
+                continue;
+            };
+            if justify || (run.before == 0 && run.after == 0) {
+                continue;
+            }
+            let text: String = spans.iter().map(|span| span.text(&doc.source)).collect();
+            let before: usize = spans[..run.span].iter().map(|span| span.text(&doc.source).len()).sum();
+            let at = before + start as usize;
+            let from = text[..at].rfind(char::is_whitespace).map_or(0, |blank| blank + 1);
+            let to = text[at..].find(char::is_whitespace).map_or(text.len(), |blank| at + blank);
+            let joins_in_a_glyph = |c: char| {
+                matches!(c, 'f' | '\u{301}' | '\u{fe0f}' | '\u{5b8}' | '\u{200d}' | '\u{1f468}' | '\u{1f469}')
+            };
+            if text[from..to].contains(joins_in_a_glyph) || word.contains(joins_in_a_glyph) {
+                continue;
+            }
+            let read = read_run(&l, &doc, &mut fonts.borrow_mut(), run);
+            prop_assert!(
+                (read.width - run.width).abs() < 0.01,
+                "{:?} in {word:?} is {} wide for a reader and {} in its line, in {src:?}",
+                l.run_text(&doc, run),
+                read.width,
+                run.width
+            );
+        }
         for (block_at, block) in doc.blocks.iter().enumerate() {
             let BlockKind::Paragraph { spans } = &block.kind else {
                 continue;

@@ -12,7 +12,7 @@ use cosmic_text::LayoutGlyph;
 use crate::doc::model::{BlockKind, Document, Span};
 use crate::edit::caret;
 use crate::layout::{DocY, LayoutDoc, TextRef, TextRun};
-use crate::style::fonts::{shape, FontStore, Reading, Shaped};
+use crate::style::fonts::{shape, shape_part, FontStore, Reading, Shaped};
 
 /// Marker runs (bullets, numbers, checkmarks, alert titles) carry this
 /// span sentinel and take no part in selection or search.
@@ -770,8 +770,7 @@ pub fn pos_at(
     match run.text {
         TextRef::Model { start, .. } => {
             let text = lay.run_text(doc, run);
-            let family = lay.run_family(run);
-            let ch = char_index_at(fonts, run, text, family, x - run.x);
+            let ch = char_index_at(fonts, lay, doc, run, x - run.x);
             Some(ModelPos {
                 block: run.block,
                 span: run.span,
@@ -1316,7 +1315,7 @@ fn break_boxes(
                 }
             } else {
                 let ch = shaped.chars().count();
-                run.x + prefix_width(cache, fonts, index, run, &shaped, text.len(), family, ch)
+                run.x + prefix_width(cache, fonts, lay, doc, index, &shaped, text.len(), ch)
             };
             let space = space_width(fonts, run.size, run.weight, run.italic, family);
             let height = line_height_at(lay, run);
@@ -1421,13 +1420,13 @@ fn rects_for(
                     }
                 } else {
                     let ch = shaped.chars().count();
-                    run.x + prefix_width(cache, fonts, index, run, shaped, visible, family, ch)
+                    run.x + prefix_width(cache, fonts, lay, doc, index, shaped, visible, ch)
                 }
             };
             let boundary = |cache: &mut ShapeCache, fonts: &mut FontStore, pos: &ModelPos| {
                 let byte = pos.byte.saturating_sub(run_base).min(shaped.len());
                 let ch = shaped[..floor_boundary(shaped, byte)].chars().count();
-                run.x + prefix_width(cache, fonts, index, run, shaped, visible, family, ch)
+                run.x + prefix_width(cache, fonts, lay, doc, index, shaped, visible, ch)
             };
             let bx_a = if cut_start {
                 boundary(cache, fonts, &a)
@@ -1485,9 +1484,33 @@ pub(crate) fn byte_of_char(text: &str, ch: usize) -> usize {
         .unwrap_or(text.len())
 }
 
-/// Shapes `text` in a run's face and by its reading, as paint shapes
-/// the run. The text is the run's own, or a text that goes on from it:
-/// its tail of blanks.
+/// Shapes a run as paint shapes it: its text with the letters of its
+/// word that are in the runs beside it (`LayoutDoc::run_word`), in its
+/// face and by its reading. The answer is the run's part alone, its
+/// bytes counted from the start of the run's text. `tail` is the blanks
+/// that go on from the run's text in its span: they are shaped with
+/// it, and no letter of another run follows them.
+pub(crate) fn read_run(
+    fonts: &mut FontStore,
+    lay: &LayoutDoc,
+    doc: &Document,
+    run: &TextRun,
+    tail: &str,
+) -> Shaped {
+    let (word, own) = lay.run_word(doc, run);
+    let family = lay.run_family(run);
+    let (size, weight, italic) = (run.size, run.weight, run.italic);
+    if tail.is_empty() {
+        return shape_part(fonts, &word, own, family, size, weight, italic, run.reading);
+    }
+    let text = format!("{}{tail}", &word[..own.end]);
+    let own = own.start..text.len();
+    shape_part(fonts, &text, own, family, size, weight, italic, run.reading)
+}
+
+/// Shapes `text` in a run's face and by its reading. The text is not
+/// the run's own: a text that the run's face measures, or the text of a
+/// run read alone, which has no letter of its word in another run.
 pub(crate) fn shape_run(fonts: &mut FontStore, run: &TextRun, text: &str, family: &str) -> Shaped {
     shape(
         fonts,
@@ -1520,12 +1543,13 @@ pub(crate) fn shape_text(
 /// also answers clicks outside the run with the correct logical end.
 pub(crate) fn char_index_at(
     fonts: &mut FontStore,
+    lay: &LayoutDoc,
+    doc: &Document,
     run: &TextRun,
-    text: &str,
-    family: &str,
     x_local: f32,
 ) -> usize {
-    let line = shape_run(fonts, run, text, family);
+    let text = lay.run_text(doc, run);
+    let line = read_run(fonts, lay, doc, run, "");
     let x = x_local - line.anchor(run.width);
     let end_x = if line.rtl { 0.0 } else { line.width };
     let mut chars = 0;
@@ -1555,17 +1579,18 @@ pub(crate) fn char_index_at(
 fn prefix_width(
     cache: &mut ShapeCache,
     fonts: &mut FontStore,
+    lay: &LayoutDoc,
+    doc: &Document,
     index: usize,
-    run: &TextRun,
     text: &str,
     visible: usize,
-    family: &str,
     ch: usize,
 ) -> f32 {
+    let run = &lay.runs[index];
     let line = cache
         .shaped
         .entry(index)
-        .or_insert_with(|| shape_run(fonts, run, text, family));
+        .or_insert_with(|| read_run(fonts, lay, doc, run, &text[visible..]));
     let rtl = line.rtl;
     let tailed = visible < text.len();
     // Where the fragment's x = 0 lands against the run's x. Shaped alone,

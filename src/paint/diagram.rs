@@ -54,7 +54,8 @@ pub fn paint(
                 let (text, family) = (out.run_text(&doc, run), out.run_family(run));
                 if label.turn == 0.0 {
                     underline(pixmap, label, run);
-                    super::band::draw_run(pixmap, fonts, run, text, family, row, 0.0);
+                    let whole = (text, 0..text.len());
+                    super::band::draw_run(pixmap, fonts, run, whole, family, row, 0.0);
                 } else {
                     draw_turned(pixmap, fonts, run, text, family, row, label);
                 }
@@ -341,12 +342,14 @@ pub fn picture(
             span: usize::MAX,
             reading: Reading::Alone,
             line_rtl: false,
+            before: 0,
+            after: 0,
         };
         super::band::draw_run(
             &mut pixmap,
             fonts,
             &run,
-            caption,
+            (caption, 0..caption.len()),
             &cfg.body_family,
             row,
             0.0,

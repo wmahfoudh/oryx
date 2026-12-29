@@ -867,7 +867,10 @@ fn x_of(
     let family = lay.run_family(text_run);
     if byte > text.len() {
         if let Some(slice) = doc.source.get(run.start..offset) {
-            let line = selection::shape_run(fonts, text_run, slice, family);
+            let line = match slice.strip_prefix(text) {
+                Some(tail) => selection::read_run(fonts, lay, doc, text_run, tail),
+                None => selection::shape_run(fonts, text_run, slice, family),
+            };
             let advance = crate::style::fonts::line_width(&line.glyphs);
             return if line.rtl {
                 text_run.width - advance
@@ -877,7 +880,7 @@ fn x_of(
         }
         return text_run.width;
     }
-    let line = selection::shape_run(fonts, text_run, text, family);
+    let line = selection::read_run(fonts, lay, doc, text_run, "");
     if byte == text.len() {
         return if line.rtl { 0.0 } else { text_run.width };
     }
@@ -920,8 +923,7 @@ fn offset_at_x(
     }
     let text_run = &lay.runs[run.index];
     let text = lay.run_text(doc, text_run);
-    let family = lay.run_family(text_run);
-    let ch = selection::char_index_at(fonts, text_run, text, family, x - run.x);
+    let ch = selection::char_index_at(fonts, lay, doc, text_run, x - run.x);
     run.start + selection::byte_of_char(text, ch)
 }
 

@@ -309,6 +309,8 @@ impl Diagram {
                 span: usize::MAX,
                 reading: label.reading,
                 line_rtl: false,
+                before: 0,
+                after: 0,
             });
         }
     }

@@ -90,7 +90,11 @@ pub(crate) enum Work {
 /// One run of free text to shape for emission, self-contained so a
 /// worker touches no layout.
 pub(crate) struct TextJob {
+    /// The text to shape, and the run's bytes in it: a run's text with
+    /// the letters of its word that are in the runs beside it
+    /// (`LayoutDoc::run_word`). A free text is its own whole.
     pub text: String,
+    pub own: Range<usize>,
     pub family: String,
     pub weight: u16,
     pub italic: bool,
@@ -130,9 +134,10 @@ pub(crate) fn shape_text_data(
     fonts: &mut crate::style::fonts::FontStore,
     job: &TextJob,
 ) -> Vec<SegmentData> {
-    let shaped = crate::style::fonts::shape(
+    let shaped = crate::style::fonts::shape_part(
         fonts,
         &job.text,
+        job.own.clone(),
         &job.family,
         job.size,
         job.weight,
