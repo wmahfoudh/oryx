@@ -5361,8 +5361,25 @@ fn shape_segment_chunk(
     } else {
         None
     };
+    // Where each piece ends in the buffer's text, with its index in the
+    // spans: a glyph of two pieces is cut there. A text of one piece
+    // has no such glyph, and no list.
+    let mut piece_end = 0;
+    let pieces: Vec<(usize, usize)> = if segment.len() < 2 {
+        Vec::new()
+    } else {
+        segment
+            .iter()
+            .zip(&texts)
+            .map(|(&si, text)| {
+                piece_end += text.len();
+                (piece_end, si)
+            })
+            .collect()
+    };
     let mut height = 0.0_f32;
     let mut work = LineWork::default();
+    let mut parted = Vec::new();
     for (visual_line, run) in buffer.layout_runs().enumerate() {
         if first_line_only && visual_line > 0 {
             break;
@@ -5373,7 +5390,9 @@ fn shape_segment_chunk(
         height = height.max(run.line_top + line_height);
         let line_text = buffer.lines[run.line_i].text();
         let line_base = line_offsets[run.line_i];
+        let line_start = (line_base - chunk_base) as usize;
         let glyphs = trim_trailing_spaces(run.glyphs, line_text);
+        let glyphs = spans_apart(&mut parted, glyphs, line_text, line_start, &pieces, run.rtl);
         // The pill open under the previous group of this line, so the
         // words of one phrase share a pill instead of overlapping at
         // their spaces, which doubles a translucent color.
@@ -5389,6 +5408,15 @@ fn shape_segment_chunk(
         for group in runs {
             let span_index = group.meta;
             let (start_byte, end_byte) = (group.bytes.start, group.bytes.end);
+            debug_assert!(
+                pieces.is_empty() || {
+                    let at = pieces.partition_point(|&(end, _)| end <= line_start + start_byte);
+                    pieces
+                        .get(at)
+                        .is_some_and(|&(end, si)| si == span_index && line_start + end_byte <= end)
+                },
+                "a run holds the bytes of its own piece: {start_byte}..{end_byte} of piece {span_index}"
+            );
             let st = &styles[span_index];
             let x = x0 + group.x;
             let width = group.width;
@@ -9090,6 +9118,111 @@ fn glyph_is_space(line_text: &str, glyph: &cosmic_text::LayoutGlyph) -> bool {
 /// The plain space or a space separator.
 fn is_space(c: char) -> bool {
     c == ' ' || space_separator(c)
+}
+
+/// The glyphs of a line, each glyph of several pieces cut at the
+/// pieces' boundaries. The shaper makes one glyph of letters of two
+/// spans: a ligature where the face does not change (a link, an
+/// underline, a strike), a letter and its mark across any two. It gives
+/// the whole glyph to the span of its first letter, and a run would
+/// count bytes past the text of its span. Each piece gets a part with
+/// its own bytes. The glyph's width is shared evenly per letter, a mark
+/// taking none, mirrored for a glyph read right to left, as a caret
+/// inside a ligature is placed (`selection::boundary_x`). A reader
+/// shapes each run alone, so the letters of each span are drawn in its
+/// own style, and no ligature joins them.
+///
+/// `pieces` has the end of each piece in the buffer's text and its
+/// index in the spans, in the order of the text, and `line_start` is
+/// where the line starts in that text. The parts come as the line's
+/// glyphs do, from the start edge of the paragraph.
+fn spans_apart<'a>(
+    scratch: &'a mut Vec<cosmic_text::LayoutGlyph>,
+    glyphs: &'a [cosmic_text::LayoutGlyph],
+    line_text: &str,
+    line_start: usize,
+    pieces: &[(usize, usize)],
+    rtl: bool,
+) -> &'a [cosmic_text::LayoutGlyph] {
+    // The piece a glyph starts in, when the glyph ends past it. A glyph
+    // of one character is of one piece, and most glyphs are of one byte.
+    let first_piece = |glyph: &cosmic_text::LayoutGlyph| {
+        let bytes = glyph.end - glyph.start;
+        if bytes <= 1 || bytes <= utf8_len(line_text.as_bytes()[glyph.start]) {
+            return None;
+        }
+        let at = pieces.partition_point(|&(end, _)| end <= line_start + glyph.start);
+        pieces
+            .get(at)
+            .is_some_and(|&(end, _)| end < line_start + glyph.end)
+            .then_some(at)
+    };
+    if pieces.is_empty() || !glyphs.iter().any(|glyph| first_piece(glyph).is_some()) {
+        return glyphs;
+    }
+    let letters = |bytes: std::ops::Range<usize>| {
+        line_text[bytes]
+            .chars()
+            .filter(|c| {
+                !matches!(
+                    unicode_bidi::bidi_class(*c),
+                    unicode_bidi::BidiClass::NSM | unicode_bidi::BidiClass::BN
+                )
+            })
+            .count()
+    };
+    scratch.clear();
+    for glyph in glyphs {
+        let Some(first) = first_piece(glyph) else {
+            scratch.push(glyph.clone());
+            continue;
+        };
+        // A glyph of marks alone gives its width to its first part.
+        let total = letters(glyph.start..glyph.end);
+        let glyph_rtl = glyph.level.is_rtl();
+        let from = scratch.len();
+        let (mut start, mut before) = (glyph.start, 0);
+        for &(end, meta) in &pieces[first..] {
+            let stop = (end - line_start).min(glyph.end);
+            if stop <= start {
+                continue;
+            }
+            let count = if total == 0 {
+                usize::from(start == glyph.start)
+            } else {
+                letters(start..stop)
+            };
+            let all = total.max(1) as f32;
+            let after = all - (before + count) as f32;
+            let mut part = glyph.clone();
+            part.start = start;
+            part.end = stop;
+            part.metadata = meta;
+            part.w = glyph.w * count as f32 / all;
+            part.x = glyph.x + glyph.w * if glyph_rtl { after } else { before as f32 } / all;
+            scratch.push(part);
+            (start, before) = (stop, before + count);
+            if stop == glyph.end {
+                break;
+            }
+        }
+        // The parts follow the text. On the line they follow it from the
+        // glyph's own start edge, which is the paragraph's or not.
+        if glyph_rtl != rtl {
+            scratch[from..].reverse();
+        }
+    }
+    scratch
+}
+
+/// The length of a UTF-8 character, from its first byte.
+fn utf8_len(first: u8) -> usize {
+    match first {
+        0..=0x7f => 1,
+        0x80..=0xdf => 2,
+        0xe0..=0xef => 3,
+        _ => 4,
+    }
 }
 
 /// Drops line-trailing whitespace glyphs so run widths match visible text.

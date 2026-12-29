@@ -10074,6 +10074,182 @@ fn a_text_after_a_tab_is_drawn_where_its_line_put_it() {
 }
 
 #[test]
+fn a_glyph_of_two_spans_gives_each_run_the_letters_of_its_span() {
+    // The shaper makes one glyph of letters of two spans: a ligature
+    // where the face does not change (a link, an underline, a strike),
+    // and a letter with its mark across any two spans. A run holds the
+    // bytes of its own span alone, so a reader can take its text, and
+    // the glyph's width is shared between the runs.
+    let mut fonts = fonts();
+    for (src, want) in [
+        ("see if[first](u)\n", "see iffirst"),
+        ("<u>f</u>irst\n", "first"),
+        ("~~f~~irst\n", "first"),
+        ("f[i](u)\n", "fi"),
+        ("of[f](u)ice\n", "office"),
+        ("caf**e**\u{301}\n", "cafe\u{301}"),
+        ("**\u{5e9}**\u{5b8}\n", "\u{5e9}\u{5b8}"),
+        ("x **a**\u{fe0f}\n", "x a\u{fe0f}"),
+        (
+            "\u{644}[\u{623}\u{62d}\u{645}\u{62f}](u)\n",
+            "\u{644}\u{623}\u{62d}\u{645}\u{62f}",
+        ),
+    ] {
+        let doc = markdown::parse(src);
+        let l = lay_doc(&doc, 800.0, &mut fonts);
+        let mut runs: Vec<&TextRun> = l.runs.iter().collect();
+        runs.sort_by_key(|run| match run.text {
+            TextRef::Model { start, .. } => (run.span, start),
+            TextRef::Side { start, .. } => (usize::MAX, start),
+        });
+        let text: String = runs.iter().map(|run| l.run_text(&doc, run)).collect();
+        assert_eq!(text, want, "the letters of {src:?}");
+        let found = overlapping_runs(&l, &doc);
+        assert!(found.is_empty(), "the runs of {src:?} overlap: {found:?}");
+        // The runs tile their line: each starts where one ends. The box
+        // of a mark alone has no width, and comes before the box that
+        // starts at its place.
+        let mut boxes: Vec<(f32, f32)> = l.runs.iter().map(|run| (run.x, run.width)).collect();
+        boxes.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        for pair in boxes.windows(2) {
+            let gap = pair[1].0 - (pair[0].0 + pair[0].1);
+            assert!(gap.abs() < 0.01, "a gap of {gap} in {src:?}: {boxes:?}");
+        }
+        // A reader draws the letters of each run within a pixel of
+        // their box: a ligature's width is near the sum of its letters.
+        // Arabic letters are left out: alone they take other forms.
+        if src.contains('\u{644}') {
+            continue;
+        }
+        for run in &l.runs {
+            let read = read_run(&l, &doc, &mut fonts, run);
+            assert!(
+                (read.width - run.width).abs() < 1.5,
+                "{:?} is {} wide alone and {} in its line",
+                l.run_text(&doc, run),
+                read.width,
+                run.width
+            );
+        }
+    }
+}
+
+/// Random paragraphs where a style starts and ends inside a word, among
+/// letters that the shaper joins in one glyph: ligatures, a letter and
+/// its mark, an emoji sequence, Arabic letters. The layout takes each,
+/// each run reads its text, and the runs of a span hold each of its
+/// letters once.
+#[test]
+#[ignore]
+fn fuzz_glyphs_of_two_spans() {
+    use proptest::prelude::*;
+    const ATOMS: [&str; 26] = [
+        "f",
+        "i",
+        "fi",
+        "ff",
+        "l",
+        "of",
+        "ice",
+        "e",
+        "\u{301}",
+        "a",
+        "\u{fe0f}",
+        "\u{5e9}",
+        "\u{5b8}",
+        "\u{644}",
+        "\u{627}",
+        "\u{623}",
+        "\u{628}",
+        "\u{62a}",
+        "\u{643}",
+        "\u{1f468}",
+        "\u{200d}",
+        "\u{1f469}",
+        " ",
+        " ",
+        "\\\n",
+        "x",
+    ];
+    let config = ProptestConfig {
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    };
+    let fonts = std::cell::RefCell::new(fonts());
+    proptest!(config, |(
+        pieces in prop::collection::vec((prop::collection::vec(0usize..26, 1..4), 0u8..6), 2..14),
+        width in 500.0f32..1600.0,
+        justify in any::<bool>(),
+    )| {
+        // A word stays shorter than its line: the row of a word wider
+        // than the line lacks letters, whatever its spans.
+        let mut src = String::new();
+        let mut word = 0;
+        for (atoms, style) in &pieces {
+            let text: String = atoms.iter().map(|at| ATOMS[*at]).collect();
+            word = match text.rfind(char::is_whitespace) {
+                Some(at) => text[at..].chars().count(),
+                None => word + text.chars().count(),
+            };
+            if word > 8 {
+                src.push(' ');
+                word = text.chars().count();
+            }
+            // A style around blanks alone is not one for markdown.
+            let style = if text.trim().is_empty() || text != text.trim() { 0 } else { *style };
+            match style {
+                1 => src.push_str(&format!("[{text}](u)")),
+                2 => src.push_str(&format!("<u>{text}</u>")),
+                3 => src.push_str(&format!("~~{text}~~")),
+                4 => src.push_str(&format!("**{text}**")),
+                5 => src.push_str(&format!("*{text}*")),
+                _ => src.push_str(&text),
+            }
+        }
+        src.push('\n');
+        let (doc, l) = if justify {
+            lay_justified(&src, width)
+        } else {
+            let doc = markdown::parse(src.as_str());
+            let l = lay_doc(&doc, width, &mut fonts.borrow_mut());
+            (doc, l)
+        };
+        for (block_at, block) in doc.blocks.iter().enumerate() {
+            let BlockKind::Paragraph { spans } = &block.kind else {
+                continue;
+            };
+            for (span_at, span) in spans.iter().enumerate() {
+                let text = span.text(&doc.source);
+                let mut held = vec![0u8; text.len()];
+                for run in l.runs.iter().filter(|run| run.block == block_at && run.span == span_at) {
+                    let TextRef::Model { start, len } = run.text else {
+                        continue;
+                    };
+                    prop_assert!(
+                        (start + len) as usize <= text.len(),
+                        "a run reads past its span in {src:?}"
+                    );
+                    prop_assert!(!l.run_text(&doc, run).is_empty() || len == 0);
+                    for byte in &mut held[start as usize..(start + len) as usize] {
+                        *byte += 1;
+                    }
+                }
+                for (at, c) in text.char_indices() {
+                    if c.is_whitespace() {
+                        continue;
+                    }
+                    prop_assert!(
+                        held[at..at + c.len_utf8()].iter().all(|n| *n == 1),
+                        "{c:?} at {at} of the span {text:?} is in {} runs, in {src:?}",
+                        held[at]
+                    );
+                }
+            }
+        }
+    });
+}
+
+#[test]
 fn a_justified_line_of_one_direction_keeps_each_space_in_its_word_s_run() {
     // Where a word and its space are drawn in place as one run, they
     // stay one run: no run of spaces alone, none that opens with a space.
