@@ -10208,6 +10208,44 @@ fn a_word_in_two_spans_is_read_as_its_line_shaped_it() {
     );
 }
 
+#[test]
+fn a_word_with_a_cut_glyph_is_read_run_by_run() {
+    // The letters after a cut glyph were shaped with the letter before
+    // it. Read with the next run and without that letter, the middle
+    // `f` of `Schifffahrt` makes an `ff` that its line does not have,
+    // and the next run loses its first letter. No run of a word with a
+    // cut glyph is joined, on either side of the cut.
+    let mut fonts = fonts();
+    for src in [
+        "Schif<u>f</u>fahrt end\n",
+        "Schif[f](u)fahrt end\n",
+        "a[b](u)f<u>i</u>\n",
+    ] {
+        let doc = markdown::parse(src);
+        let l = lay_doc(&doc, 800.0, &mut fonts);
+        for run in &l.runs {
+            let text = l.run_text(&doc, run);
+            let read = read_run(&l, &doc, &mut fonts, run);
+            assert!(
+                (read.width - run.width).abs() < 1.0,
+                "{text:?} of {src:?} is {} wide for a reader and {} in its line",
+                read.width,
+                run.width
+            );
+            assert_eq!(
+                read.glyphs.len(),
+                text.chars().count(),
+                "the glyphs of {text:?} in {src:?}"
+            );
+            assert_eq!(
+                (run.before, run.after),
+                (0, 0),
+                "{text:?} of {src:?} is read alone"
+            );
+        }
+    }
+}
+
 /// Random paragraphs where a style starts and ends inside a word, among
 /// letters that the shaper joins in one glyph: ligatures, a letter and
 /// its mark, an emoji sequence, Arabic letters. The layout takes each,
@@ -10305,7 +10343,7 @@ fn fuzz_glyphs_of_two_spans() {
         // when it is justified, since its box holds a stretched space,
         // and when its word has a letter that the shaper can join to
         // the next one in one glyph: a glyph of two spans is cut, and
-        // the runs on its two sides are read apart.
+        // the runs of its word are read apart.
         for run in &l.runs {
             let (word, own) = l.run_word(&doc, run);
             prop_assert_eq!(&word[own.clone()], l.run_text(&doc, run));
@@ -10319,6 +10357,15 @@ fn fuzz_glyphs_of_two_spans() {
             else {
                 continue;
             };
+            // The first letter of a run has its glyph. Read with the
+            // next run and without the letter before a cut glyph, a
+            // run makes another glyph, and the next run loses a letter.
+            let read = read_run(&l, &doc, &mut fonts.borrow_mut(), run);
+            prop_assert!(
+                own.is_empty() || read.glyphs.iter().any(|glyph| glyph.start == 0),
+                "{:?} in {word:?} has no glyph at its first letter, in {src:?}",
+                l.run_text(&doc, run)
+            );
             if justify || (run.before == 0 && run.after == 0) {
                 continue;
             }
@@ -10333,7 +10380,6 @@ fn fuzz_glyphs_of_two_spans() {
             if text[from..to].contains(joins_in_a_glyph) || word.contains(joins_in_a_glyph) {
                 continue;
             }
-            let read = read_run(&l, &doc, &mut fonts.borrow_mut(), run);
             prop_assert!(
                 (read.width - run.width).abs() < 0.01,
                 "{:?} in {word:?} is {} wide for a reader and {} in its line, in {src:?}",

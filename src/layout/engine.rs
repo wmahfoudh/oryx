@@ -5534,7 +5534,14 @@ fn shape_segment_chunk(
             let starts = &word_starts.1;
             let next = starts.binary_search(&edge).err()?;
             let start = *starts.get(next.checked_sub(1)?)?;
-            Some(start..starts.get(next).copied().unwrap_or(line_text.len()))
+            let end = starts.get(next).copied().unwrap_or(line_text.len());
+            // The letters after a cut glyph were shaped with the letter
+            // before it. Read without it, they can make another glyph
+            // with the next run: no run of such a word is joined.
+            if cut_at.iter().any(|&cut| start < cut && cut < end) {
+                return None;
+            }
+            Some(start..end)
         });
         for group in runs {
             let span_index = group.meta;
@@ -9289,9 +9296,9 @@ pub(super) struct LineWork {
 /// answers the word that goes across the place where they touch.
 /// `word` takes the two segments and that place, a byte of the line. It
 /// answers None for two faces, since the shaper shapes each face alone,
-/// and where a word starts. The letters a run gets are those of that
-/// word, in the runs joined one to the next, 255 bytes at most on each
-/// side.
+/// where a word starts, and for a word with a cut glyph. The letters a
+/// run gets are those of that word, in the runs joined one to the next,
+/// 255 bytes at most on each side.
 fn join_runs<'w>(
     work: &'w mut LineWork,
     line_text: &str,
