@@ -277,11 +277,28 @@ pub(crate) fn circle(cx: f64, cy: f64, r: f64) -> Outline {
     }
 }
 
+/// The shortest straight side of a path, in units. One painter passes
+/// over a side far shorter than a pixel and joins its two neighbors,
+/// where another draws it as a side: the corner then has another
+/// point, up to two widths of the line away. A path has no such side,
+/// so each host draws the corner the canvas counted.
+const SHORTEST_SIDE: f32 = 0.001;
+
+/// Whether two points are too near to be the ends of a side.
+fn near(a: (f32, f32), b: (f32, f32)) -> bool {
+    (a.0 - b.0).hypot(a.1 - b.1) < SHORTEST_SIDE
+}
+
 /// A path under construction. The layouts count in f64, as mermaid-svg
-/// does, and a shape keeps f32.
+/// does, and a shape keeps f32. A layout that reaches one corner by two
+/// computations writes it twice, a hair apart: the path keeps one
+/// point, since no straight side is shorter than [`SHORTEST_SIDE`].
 #[derive(Debug, Default)]
 pub(crate) struct Path {
     segs: Vec<Seg>,
+    /// Where the path is, and where its last move went.
+    at: (f32, f32),
+    start: (f32, f32),
 }
 
 impl Path {
@@ -290,17 +307,23 @@ impl Path {
     }
 
     pub(crate) fn move_to(&mut self, x: f64, y: f64) {
+        self.at = (x as f32, y as f32);
+        self.start = self.at;
         self.segs.push(Seg::Move {
-            x: x as f32,
-            y: y as f32,
+            x: self.at.0,
+            y: self.at.1,
         });
     }
 
+    /// A line to a point. A point nearer than [`SHORTEST_SIDE`] to
+    /// where the path is adds no side.
     pub(crate) fn line_to(&mut self, x: f64, y: f64) {
-        self.segs.push(Seg::Line {
-            x: x as f32,
-            y: y as f32,
-        });
+        let to = (x as f32, y as f32);
+        if near(self.at, to) {
+            return;
+        }
+        self.at = to;
+        self.segs.push(Seg::Line { x: to.0, y: to.1 });
     }
 
     /// Appends the arc of the circle of radius `r` around `(cx, cy)`
@@ -332,11 +355,29 @@ impl Path {
                 x: (cx + r * cb) as f32,
                 y: (cy + r * sb) as f32,
             });
+            self.at = ((cx + r * cb) as f32, (cy + r * sb) as f32);
             a = b;
         }
     }
 
+    /// Closes the path with a side back to its start. A line that ends
+    /// nearer than [`SHORTEST_SIDE`] to the start is taken away, and
+    /// the closing side replaces it. A curve that ends there ends on
+    /// the start.
     pub(crate) fn close(&mut self) {
+        loop {
+            match self.segs.last_mut() {
+                Some(&mut Seg::Line { x, y }) if near((x, y), self.start) => {
+                    self.segs.pop();
+                }
+                Some(Seg::Cubic { x, y, .. }) if near((*x, *y), self.start) => {
+                    (*x, *y) = self.start;
+                    break;
+                }
+                _ => break,
+            }
+        }
+        self.at = self.start;
         self.segs.push(Seg::Close);
     }
 
@@ -1488,6 +1529,81 @@ mod tests {
             "height {}",
             drawing.height
         );
+    }
+
+    #[test]
+    fn a_corner_written_twice_a_hair_apart_is_one_corner() {
+        let measure = ByCount;
+        let sized = |outline: Outline| {
+            let mut canvas = canvas(&measure);
+            canvas
+                .figure(outline, None, Some(Line::of(0, 4.0)))
+                .unwrap();
+            let drawing = canvas.finish(Kind::Pie, 0.0).unwrap();
+            (drawing.width, drawing.height)
+        };
+        let wanted = sized(diamond(200.0, 60.0));
+        // A painter passes over the side between the two points and
+        // joins their neighbors with a miter, whose point counts.
+        let mut ends_beside_its_start = Path::new();
+        ends_beside_its_start.move_to(-100.0, 0.0);
+        ends_beside_its_start.line_to(0.0, -30.0);
+        ends_beside_its_start.line_to(100.0, 0.0);
+        ends_beside_its_start.line_to(0.0, 30.0);
+        ends_beside_its_start.line_to(-100.0, 0.00001);
+        ends_beside_its_start.close();
+        let mut twice_on_its_way = Path::new();
+        twice_on_its_way.move_to(-100.0, 0.0);
+        twice_on_its_way.line_to(0.0, -30.0);
+        twice_on_its_way.line_to(100.0, 0.0);
+        twice_on_its_way.line_to(100.0, 0.00001);
+        twice_on_its_way.line_to(0.0, 30.0);
+        twice_on_its_way.close();
+        // The same point twice, and a path that comes back to its
+        // start before it closes.
+        let mut twice_exactly = Path::new();
+        twice_exactly.move_to(-100.0, 0.0);
+        twice_exactly.line_to(0.0, -30.0);
+        twice_exactly.line_to(0.0, -30.0);
+        twice_exactly.line_to(100.0, 0.0);
+        twice_exactly.line_to(0.0, 30.0);
+        twice_exactly.line_to(-100.0, 0.0);
+        twice_exactly.close();
+        for (name, path) in [
+            ("ends beside its start", ends_beside_its_start),
+            ("twice on its way", twice_on_its_way),
+            ("twice exactly", twice_exactly),
+        ] {
+            let (width, height) = sized(path.outline());
+            assert!(
+                close(width, wanted.0) && close(height, wanted.1),
+                "{name}: {width} by {height} for {} by {}",
+                wanted.0,
+                wanted.1
+            );
+        }
+        // A side of a thousandth of a unit or more is a side.
+        let mut short = Path::new();
+        short.move_to(0.0, 0.0);
+        short.line_to(0.002, 0.0);
+        short.line_to(0.002, 10.0);
+        short.close();
+        let Outline::Path(segs) = short.outline() else {
+            unreachable!()
+        };
+        assert_eq!(segs.len(), 4);
+        // A curve that ends a hair from the start ends on it.
+        let mut turn = Path::new();
+        turn.move_to(103.7, 0.3);
+        turn.arc(0.3, 0.3, 103.4, 0.0, TAU - 1.0e-6);
+        turn.close();
+        let Outline::Path(segs) = turn.outline() else {
+            unreachable!()
+        };
+        let (Seg::Move { x, y }, Seg::Cubic { x: ex, y: ey, .. }) = (segs[0], segs[4]) else {
+            unreachable!()
+        };
+        assert_eq!((x, y), (ex, ey));
     }
 
     #[test]
