@@ -848,7 +848,30 @@ fn run_at(line: &Line, offset: usize) -> Option<&MappedRun> {
         .or_else(|| line.runs.iter().max_by_key(|r| r.start + r.len))
 }
 
+/// The left and right edges of a line's text: of the boxes of its runs.
+fn text_edges(line: &Line) -> (f32, f32) {
+    let left = line.runs.iter().map(|r| r.x).fold(f32::MAX, f32::min);
+    let right = line
+        .runs
+        .iter()
+        .map(|r| r.x + r.width)
+        .fold(f32::MIN, f32::max);
+    (left, right)
+}
+
 /// The x of an offset on its line.
+///
+/// Where two directions meet, the caret is beside the text that reads
+/// as the line, where a letter of the line's direction would be drawn:
+/// after the character before it when that one reads as the line and
+/// the next one does not, before the next character otherwise. The
+/// start of a line and its end count as characters that read as the
+/// line, and they are the line's two edges: a number that starts or
+/// ends a row inside a stretch of the other direction is not at an
+/// edge. After `שלום 5` the caret is at the line's end, left of the 5,
+/// and before the 5 it is after the space, right of the 5. Pango calls
+/// it the strong caret. Its rule also reads the levels of the two
+/// characters, which a run does not have.
 ///
 /// The blanks that end a line are at the end of the line by its
 /// paragraph's direction, whatever the run before them reads (the
@@ -857,9 +880,8 @@ fn run_at(line: &Line, offset: usize) -> Option<&MappedRun> {
 /// a line read left to right, the left edge of the other. After
 /// `1. שלום ` it is left of the text, not right of the number.
 ///
-/// Where the run before the blanks reads as its line and ends at that
-/// edge, as on a line of one direction, `x_of` answers the same place
-/// from the run alone.
+/// On a line of one direction each of these places is the one `x_of`
+/// answers from the run alone, and `x_of` answers it.
 fn caret_x(
     fonts: &mut FontStore,
     lay: &LayoutDoc,
@@ -868,27 +890,52 @@ fn caret_x(
     offset: usize,
 ) -> Option<f32> {
     let run = run_at(line, offset)?;
-    let blanks = (offset > run.start + run.len)
-        .then(|| doc.source.get(run.start + run.len..offset))
-        .flatten();
-    if let Some(blanks) = blanks {
-        let rtl = line_reads_rtl(lay, line);
-        let run_rtl = run_reads_rtl(fonts, lay, doc, run);
-        let edge = if rtl {
-            line.runs.iter().map(|r| r.x).fold(f32::MAX, f32::min)
-        } else {
-            line.runs
+    let end = run.start + run.len;
+    if offset > run.start && offset < end {
+        return Some(run.x + x_of(fonts, lay, doc, run, offset));
+    }
+    let rtl = line_reads_rtl(lay, line);
+    let run_rtl = run_reads_rtl(fonts, lay, doc, run);
+    let (left, right) = text_edges(line);
+    if offset < end {
+        // Before the run's first character.
+        if offset == line.start {
+            let edge = if rtl { right } else { left };
+            let run_edge = if run_rtl { run.x + run.width } else { run.x };
+            if run_rtl != rtl || run_edge != edge {
+                return Some(edge);
+            }
+        } else if run_rtl != rtl {
+            let before = line
+                .runs
                 .iter()
-                .map(|r| r.x + r.width)
-                .fold(f32::MIN, f32::max)
-        };
-        let run_edge = if run_rtl { run.x } else { run.x + run.width };
-        if run_rtl != rtl || run_edge != edge {
-            let text_run = &lay.runs[run.index];
-            let family = lay.run_family(text_run);
-            let shaped = selection::shape_run(fonts, text_run, blanks, family);
-            let width = crate::style::fonts::line_width(&shaped.glyphs);
-            return Some(if rtl { edge - width } else { edge + width });
+                .find(|r| r.start < offset && offset <= r.start + r.len);
+            if let Some(before) = before {
+                if run_reads_rtl(fonts, lay, doc, before) == rtl {
+                    return Some(if rtl {
+                        before.x
+                    } else {
+                        before.x + before.width
+                    });
+                }
+            }
+        }
+    } else if line.runs.iter().all(|r| r.start + r.len <= end) {
+        // At the end of the line's text, or in the blanks after it.
+        if let Some(blanks) = doc.source.get(end..offset) {
+            let edge = if rtl { left } else { right };
+            let run_edge = if run_rtl { run.x } else { run.x + run.width };
+            if run_rtl != rtl || run_edge != edge {
+                let width = if blanks.is_empty() {
+                    0.0
+                } else {
+                    let text_run = &lay.runs[run.index];
+                    let family = lay.run_family(text_run);
+                    let shaped = selection::shape_run(fonts, text_run, blanks, family);
+                    crate::style::fonts::line_width(&shaped.glyphs)
+                };
+                return Some(if rtl { edge - width } else { edge + width });
+            }
         }
     }
     Some(run.x + x_of(fonts, lay, doc, run, offset))
@@ -944,7 +991,9 @@ fn x_of(
 /// reverse for a line reading right to left. In a gap between two runs
 /// the answer is the edge of the run on the right of the gap, by that
 /// run's reading. The line's end extends over the trailing whitespace
-/// the layout trimmed, the place End reaches.
+/// the layout trimmed, the place End reaches. On a line of two
+/// directions an answer at a run's edge is the offset whose caret is
+/// drawn nearest (`drawn_nearest`).
 fn offset_at_x(
     fonts: &mut FontStore,
     lay: &LayoutDoc,
@@ -963,16 +1012,74 @@ fn offset_at_x(
         if run.start == line.runs[0].start {
             return if rtl { line.end } else { line.start };
         }
-        return if run_reads_rtl(fonts, lay, doc, run) {
+        let edge = if run_reads_rtl(fonts, lay, doc, run) {
             run_end(line, run)
         } else {
             run.start
         };
+        return drawn_nearest(fonts, lay, doc, line, x, edge);
     }
     let text_run = &lay.runs[run.index];
     let text = lay.run_text(doc, text_run);
     let ch = selection::char_index_at(fonts, lay, doc, text_run, x - run.x);
-    run.start + selection::byte_of_char(text, ch)
+    let offset = run.start + selection::byte_of_char(text, ch);
+    if offset == run.start || offset == run.start + run.len {
+        return drawn_nearest(fonts, lay, doc, line, x, offset);
+    }
+    offset
+}
+
+/// The offset whose caret is drawn nearest a click that falls at a
+/// run's edge, on a line of two directions. There the caret of a run's
+/// first or last offset can be drawn at another edge (`caret_x`), the
+/// offset drawn at this edge can belong to another run, and an edge
+/// between a number and the stretch it is drawn in has no offset. The
+/// candidates are the ends of each run of the line and the offsets one
+/// character inside them. `first`, the answer of the run's own
+/// boundaries, stays unless another is nearer, and it is the answer on
+/// a line of one direction.
+fn drawn_nearest(
+    fonts: &mut FontStore,
+    lay: &LayoutDoc,
+    doc: &Document,
+    line: &Line,
+    x: f32,
+    first: usize,
+) -> usize {
+    let rtl = line_reads_rtl(lay, line);
+    if line
+        .runs
+        .iter()
+        .all(|r| run_reads_rtl(fonts, lay, doc, r) == rtl)
+    {
+        return first;
+    }
+    let mut candidates = vec![first];
+    for run in &line.runs {
+        let Some(text) = doc.source.get(run.start..run.start + run.len) else {
+            continue;
+        };
+        let head = text.chars().next().map_or(0, char::len_utf8);
+        let tail = text.chars().next_back().map_or(0, char::len_utf8);
+        candidates.extend([
+            run.start,
+            run.start + head,
+            run.start + run.len - tail,
+            run.start + run.len,
+        ]);
+    }
+    candidates[1..].sort_unstable();
+    candidates.dedup();
+    let mut best = (f32::MAX, first);
+    for offset in candidates {
+        if let Some(drawn) = caret_x(fonts, lay, doc, line, offset) {
+            let far = (x - drawn).abs();
+            if far < best.0 {
+                best = (far, offset);
+            }
+        }
+    }
+    best.1
 }
 
 /// The byte after a run's last: the line's end for the run that holds
@@ -3906,6 +4013,151 @@ mod tests {
                     let by_run = run.x + x_of(&mut fonts, &l, &doc, run, offset);
                     let caret = Caret::at(offset).geometry(&l, &doc, &mut fonts).unwrap().x;
                     assert_eq!(caret, by_run, "{blanks:?} at {offset}");
+                }
+            }
+        }
+    }
+
+    /// Lines of two directions, each with a stretch that is drawn as
+    /// one box in the other direction. A number after a Hebrew word is
+    /// drawn with the word.
+    const MEETINGS: [(&str, &str); 12] = [
+        ("שלום 5", "5"),
+        ("שלום 55", "55"),
+        ("שלום abc", "abc"),
+        ("שלום abc 55", "abc 55"),
+        ("שלום 55 עולם", "55"),
+        ("שלום 55.", "55"),
+        ("55 שלום", "55"),
+        ("مرحبا 55", "55"),
+        ("hello שלום", "שלום"),
+        ("hello שלום!", "שלום"),
+        ("abc אבג def", "אבג"),
+        ("hello שלום 55", "שלום 55"),
+    ];
+
+    /// A line of the meetings as a text file, a markdown source and a
+    /// code file.
+    fn meeting_docs(line: &str) -> [Document; 3] {
+        let source = format!("{line}\nnext\n");
+        [
+            text_doc(&source),
+            load::code_document(Some("md"), source.as_str()),
+            code_doc(&source),
+        ]
+    }
+
+    /// Where two directions meet, the caret is beside the text that
+    /// reads as the line. A stretch of the other direction is passed as
+    /// one box: the caret before it is on the side where the line
+    /// starts, the caret after it on the side where the line ends, at
+    /// the ends of the line too.
+    #[test]
+    fn the_caret_beside_a_stretch_of_the_other_direction_is_at_the_edge_of_the_line_s_text() {
+        for (line, stretch) in MEETINGS {
+            let from = line.find(stretch).expect("the stretch");
+            let to = from + stretch.len();
+            for doc in meeting_docs(line) {
+                let (l, mut fonts) = lay_at(&doc, 600.0, false);
+                let row = &lines_of(&l, &doc)[0];
+                let inside: Vec<&MappedRun> = row
+                    .runs
+                    .iter()
+                    .filter(|r| r.start >= from && r.start + r.len <= to)
+                    .collect();
+                assert_eq!(
+                    (
+                        inside.iter().map(|r| r.start).min(),
+                        inside.iter().map(|r| r.start + r.len).max()
+                    ),
+                    (Some(from), Some(to)),
+                    "{line:?}: the stretch is whole runs"
+                );
+                let left = inside.iter().map(|r| r.x).fold(f32::MAX, f32::min);
+                let right = inside
+                    .iter()
+                    .map(|r| r.x + r.width)
+                    .fold(f32::MIN, f32::max);
+                let (start_side, end_side) = if line_reads_rtl(&l, row) {
+                    (right, left)
+                } else {
+                    (left, right)
+                };
+                let mut x =
+                    |offset: usize| Caret::at(offset).geometry(&l, &doc, &mut fonts).unwrap().x;
+                let (before, after) = (x(from), x(to));
+                assert!(
+                    (before - start_side).abs() < 0.5 && (after - end_side).abs() < 0.5,
+                    "{line:?}: the stretch from {left} to {right}, the caret before it at {before} and after it at {after}"
+                );
+            }
+        }
+    }
+
+    /// A click on a line of two directions lands on the offset whose
+    /// caret is drawn nearest, at each pixel of the line and beside it.
+    #[test]
+    fn a_click_on_a_line_of_two_directions_lands_where_its_caret_is_drawn() {
+        for (line, _) in MEETINGS {
+            for doc in meeting_docs(line) {
+                let (l, mut fonts) = lay_at(&doc, 600.0, false);
+                let row = &lines_of(&l, &doc)[0];
+                let y = row.y + 1.0;
+                let left = row.runs.iter().map(|r| r.x).fold(f32::MAX, f32::min);
+                let right = row
+                    .runs
+                    .iter()
+                    .map(|r| r.x + r.width)
+                    .fold(f32::MIN, f32::max);
+                let drawn = |offset: usize, fonts: &mut FontStore| {
+                    Caret::at(offset).geometry(&l, &doc, fonts).unwrap().x
+                };
+                let carets: Vec<f32> = line
+                    .char_indices()
+                    .map(|(byte, _)| byte)
+                    .chain([line.len()])
+                    .map(|offset| drawn(offset, &mut fonts))
+                    .collect();
+                let mut x = left - 4.0;
+                while x <= right + 4.0 {
+                    let offset = place(&l, &doc, &mut fonts, x, y).unwrap().offset;
+                    let nearest = carets
+                        .iter()
+                        .map(|caret| (caret - x).abs())
+                        .fold(f32::MAX, f32::min);
+                    let at = drawn(offset, &mut fonts);
+                    assert!(
+                        (at - x).abs() <= nearest + 0.5,
+                        "{line:?}: a click at {x} gives {offset}, drawn at {at}, and a caret is {nearest} from the click"
+                    );
+                    x += 1.0;
+                }
+            }
+        }
+    }
+
+    /// A line of one direction has no such place: the caret at each of
+    /// its offsets is where its run puts it, bit for bit.
+    #[test]
+    fn the_caret_on_a_line_of_one_direction_is_its_run_s() {
+        for line in [
+            "hello world, 55 times",
+            "let x = hello(world);",
+            "שלום עולם",
+            "هذا نص عربي",
+        ] {
+            for doc in meeting_docs(line) {
+                let (l, mut fonts) = lay_at(&doc, 600.0, false);
+                let row = &lines_of(&l, &doc)[0];
+                for offset in line
+                    .char_indices()
+                    .map(|(byte, _)| byte)
+                    .chain([line.len()])
+                {
+                    let run = run_at(row, offset).expect("a run");
+                    let by_run = run.x + x_of(&mut fonts, &l, &doc, run, offset);
+                    let caret = Caret::at(offset).geometry(&l, &doc, &mut fonts).unwrap().x;
+                    assert_eq!(caret, by_run, "{line:?} at {offset}");
                 }
             }
         }
