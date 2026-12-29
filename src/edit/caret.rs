@@ -842,8 +842,56 @@ fn run_at(line: &Line, offset: usize) -> Option<&MappedRun> {
         .iter()
         .find(|r| offset >= r.start && offset < r.start + r.len)
         .or_else(|| line.runs.iter().rev().find(|r| offset == r.start + r.len))
-        // Past every run's text: the line's trimmed trailing whitespace.
-        .or_else(|| line.runs.last())
+        // Past every run's text, in the blanks that end the line: the
+        // run that holds the line's last bytes. On a line read right
+        // to left it is not the rightmost one.
+        .or_else(|| line.runs.iter().max_by_key(|r| r.start + r.len))
+}
+
+/// The x of an offset on its line.
+///
+/// The blanks that end a line are at the end of the line by its
+/// paragraph's direction, whatever the run before them reads (the
+/// Unicode rule L1), and the layout trims them. The caret among them is
+/// past the line's edge on that side by their width: the right edge of
+/// a line read left to right, the left edge of the other. After
+/// `1. שלום ` it is left of the text, not right of the number.
+///
+/// Where the run before the blanks reads as its line and ends at that
+/// edge, as on a line of one direction, `x_of` answers the same place
+/// from the run alone.
+fn caret_x(
+    fonts: &mut FontStore,
+    lay: &LayoutDoc,
+    doc: &Document,
+    line: &Line,
+    offset: usize,
+) -> Option<f32> {
+    let run = run_at(line, offset)?;
+    let blanks = (offset > run.start + run.len)
+        .then(|| doc.source.get(run.start + run.len..offset))
+        .flatten();
+    if let Some(blanks) = blanks {
+        let rtl = line_reads_rtl(lay, line);
+        let run_rtl = run_reads_rtl(fonts, lay, doc, run);
+        let edge = if rtl {
+            line.runs.iter().map(|r| r.x).fold(f32::MAX, f32::min)
+        } else {
+            line.runs
+                .iter()
+                .map(|r| r.x + r.width)
+                .fold(f32::MIN, f32::max)
+        };
+        let run_edge = if run_rtl { run.x } else { run.x + run.width };
+        if run_rtl != rtl || run_edge != edge {
+            let text_run = &lay.runs[run.index];
+            let family = lay.run_family(text_run);
+            let shaped = selection::shape_run(fonts, text_run, blanks, family);
+            let width = crate::style::fonts::line_width(&shaped.glyphs);
+            return Some(if rtl { edge - width } else { edge + width });
+        }
+    }
+    Some(run.x + x_of(fonts, lay, doc, run, offset))
 }
 
 /// Advance x of an offset inside a run, shaped as paint shapes: the
@@ -1075,12 +1123,13 @@ impl Caret {
                 unreachable!("returned before the line lookup")
             }
             Motion::Up | Motion::Down | Motion::PageUp | Motion::PageDown => {
-                let Some(run) = run_at(line, self.offset) else {
-                    return self;
+                let x = match self.goal {
+                    Some(x) => x,
+                    None => match caret_x(fonts, lay, doc, line, self.offset) {
+                        Some(x) => x,
+                        None => return self,
+                    },
                 };
-                let x = self
-                    .goal
-                    .unwrap_or_else(|| run.x + x_of(fonts, lay, doc, run, self.offset));
                 let target = match motion {
                     // A blank row between this line and its neighbor is
                     // a stop of its own; the goal column rides along.
@@ -1204,8 +1253,7 @@ impl Caret {
         }
         if let Some(li) = locate(&lines, offset) {
             let line = &lines[li];
-            let run = run_at(line, offset)?;
-            let x = run.x + x_of(fonts, lay, doc, run, offset);
+            let x = caret_x(fonts, lay, doc, line, offset)?;
             return Some(CaretBox {
                 x,
                 y: line.y,
@@ -3788,6 +3836,77 @@ mod tests {
                     (start, start + 4),
                     "a click inside the blanks, then past them"
                 );
+            }
+        }
+    }
+
+    /// A blank that ends a line is at the end of the line by its
+    /// paragraph's direction, whatever the run before it reads (the
+    /// Unicode rule L1): the caret after it is past the right edge of
+    /// a line read left to right and past the left edge of the other,
+    /// by the blank's width. A second blank moves it further.
+    #[test]
+    fn the_caret_after_a_blank_that_ends_a_line_is_past_the_line_s_end() {
+        let lines = [
+            ("hello world", false),
+            ("hello 5", false),
+            ("abc שלום", false),
+            ("abc שלום 5", false),
+            ("שלום עולם", true),
+            ("1. שלום לכולם", true),
+            ("12:30 مرحبا", true),
+            ("abc. שלום", false),
+            ("שלום abc", true),
+            ("שלום 5", true),
+            ("שלום 55", true),
+        ];
+        for (line, rtl) in lines {
+            let source = format!("{line}  \nnext\n");
+            for doc in [
+                text_doc(&source),
+                load::code_document(Some("md"), source.as_str()),
+            ] {
+                let (l, mut fonts) = lay_at(&doc, 600.0, false);
+                let row = &lines_of(&l, &doc)[0];
+                let left = row.runs.iter().map(|r| r.x).fold(f32::MAX, f32::min);
+                let right = row
+                    .runs
+                    .iter()
+                    .map(|r| r.x + r.width)
+                    .fold(f32::MIN, f32::max);
+                let mut x =
+                    |offset: usize| Caret::at(offset).geometry(&l, &doc, &mut fonts).unwrap().x;
+                let (one, two) = (x(line.len() + 1), x(line.len() + 2));
+                let past = if rtl {
+                    [left - one, one - two]
+                } else {
+                    [one - right, two - one]
+                };
+                assert!(
+                    past.iter().all(|step| (2.0..16.0).contains(step)),
+                    "{line:?}: the text from {left} to {right}, the caret at {one} then {two}"
+                );
+            }
+        }
+    }
+
+    /// A line of one direction read left to right is untouched by the
+    /// rule of a line's last blanks: the caret is where the run that
+    /// ends the line puts it, bit for bit.
+    #[test]
+    fn the_caret_in_the_last_blanks_of_a_left_to_right_line_is_its_run_s() {
+        for blanks in [" ", "   ", "\t", " \t ", "\t\t "] {
+            let line = "let x = hello(world);";
+            let source = format!("{line}{blanks}\nnext\n");
+            for doc in [text_doc(&source), code_doc(&source)] {
+                let (l, mut fonts) = lay_at(&doc, 600.0, false);
+                let row = &lines_of(&l, &doc)[0];
+                let run = row.runs.last().expect("a run");
+                for offset in line.len()..=line.len() + blanks.len() {
+                    let by_run = run.x + x_of(&mut fonts, &l, &doc, run, offset);
+                    let caret = Caret::at(offset).geometry(&l, &doc, &mut fonts).unwrap().x;
+                    assert_eq!(caret, by_run, "{blanks:?} at {offset}");
+                }
             }
         }
     }
