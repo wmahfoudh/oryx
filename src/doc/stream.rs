@@ -421,6 +421,28 @@ mod tests {
         }
     }
 
+    /// A table of the kept part is compared with the full parse's by
+    /// its rows. The same table splices. A table of the same shape with
+    /// another cell in a row replaces, and so does one with a row more.
+    #[test]
+    fn a_table_in_the_kept_part_is_compared_by_its_rows() {
+        let source = "| a | b |\n|---|---|\n| one | two |\n| three | four |\n\ntail\n";
+        let kept = crate::doc::markdown::parse(source).blocks;
+        assert!(matches!(kept[0].kind, BlockKind::Table { .. }));
+        let full = crate::doc::markdown::parse(source).blocks;
+        assert!(matches!(swap(&kept[..1], full), Swap::Splice(tail) if tail.len() == 1));
+        for other in [
+            source.replace("four", "fourth"),
+            source.replace("\n\ntail", "\n| five | six |\n\ntail"),
+        ] {
+            let full = crate::doc::markdown::parse(other.as_str()).blocks;
+            assert!(
+                matches!(swap(&kept[..1], full), Swap::Replace(_)),
+                "{other}"
+            );
+        }
+    }
+
     #[test]
     fn a_full_parse_shorter_than_the_prefix_replaces() {
         let prefix = crate::doc::markdown::parse("one\n\ntwo\n\nthree\n");

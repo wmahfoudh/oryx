@@ -13,7 +13,7 @@ use pulldown_cmark::{
 use crate::doc::frontmatter::FrontMatter;
 use crate::doc::model::{
     seal_blocks, AlertKind, Block, BlockKind, CodeBody, ColumnAlign, DetailsGroup, Document,
-    Marker, Span, SpanImage, SpanScript,
+    Marker, Span, SpanImage, SpanScript, TableRows,
 };
 
 pub fn parse(source: impl Into<Arc<str>>) -> Document {
@@ -879,7 +879,7 @@ impl Builder {
                 if let Some(t) = self.table.take() {
                     self.emit(BlockKind::Table {
                         header: t.header,
-                        rows: t.rows,
+                        rows: TableRows::new(t.rows),
                         aligns: t.aligns,
                     });
                 }
@@ -1816,7 +1816,7 @@ impl Builder {
         }
         self.emit(BlockKind::Table {
             header: t.header,
-            rows: t.rows,
+            rows: TableRows::new(t.rows),
             aligns: Vec::new(),
         });
     }

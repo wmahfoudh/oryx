@@ -251,6 +251,11 @@ const _: () = assert!(std::mem::size_of::<TextRun>() == 80);
 
 /// The model span a run indexes, through the block kind's own span
 /// addressing. None for code lines, markers and synthesized spans.
+///
+/// Each reader of a run comes here, for each run of a screen at each
+/// frame. A table's spans are one chain, the header's then the rows':
+/// a span of a row is found by the start of its row, not by a walk of
+/// the table.
 fn model_span(doc: &Document, block: usize, span: usize) -> Option<&Span> {
     match &doc.blocks.get(block)?.kind {
         BlockKind::Heading { spans, .. }
@@ -258,11 +263,13 @@ fn model_span(doc: &Document, block: usize, span: usize) -> Option<&Span> {
         | BlockKind::ListItem { spans, .. }
         | BlockKind::FootnoteDef { spans, .. }
         | BlockKind::Summary { spans, .. } => spans.get(span),
-        BlockKind::Table { header, rows, .. } => header
-            .iter()
-            .flatten()
-            .chain(rows.iter().flatten().flatten())
-            .nth(span),
+        BlockKind::Table { header, rows, .. } => {
+            let head: usize = header.iter().map(Vec::len).sum();
+            match span.checked_sub(head) {
+                Some(at) => rows.span(at),
+                None => header.iter().flatten().nth(span),
+            }
+        }
         _ => None,
     }
 }
@@ -9568,6 +9575,97 @@ mod tests {
         lay.compact_side();
         assert_eq!(lay.side, "abcdef", "the buffer holds its live text alone");
         assert_eq!(word(&lay), want);
+    }
+
+    /// The first number for which `model_span` does not answer the
+    /// span that a walk of the table's cells finds, the header's then
+    /// the rows', from the first one. A table is given as the count of
+    /// the spans of each cell. The numbers go past the last span, up
+    /// to the largest one.
+    fn first_span_off_the_walk(header: &[usize], rows: &[Vec<usize>]) -> Option<usize> {
+        let mut named = 0;
+        let mut cell = |count: &usize| -> Vec<Span> {
+            (0..*count)
+                .map(|_| {
+                    named += 1;
+                    Span::plain(named.to_string())
+                })
+                .collect()
+        };
+        let header: Vec<Vec<Span>> = header.iter().map(&mut cell).collect();
+        let rows: Vec<Vec<Vec<Span>>> = rows
+            .iter()
+            .map(|row| row.iter().map(&mut cell).collect())
+            .collect();
+        let doc = Document {
+            blocks: vec![Block::plain(BlockKind::Table {
+                header,
+                rows: crate::doc::model::TableRows::new(rows),
+                aligns: Vec::new(),
+            })],
+            ..Document::default()
+        };
+        let BlockKind::Table { header, rows, .. } = &doc.blocks[0].kind else {
+            unreachable!()
+        };
+        let walk = |span: usize| {
+            header
+                .iter()
+                .flatten()
+                .chain(rows.iter().flatten().flatten())
+                .nth(span)
+        };
+        (0..named + 3)
+            .chain([usize::MAX - 1, usize::MAX])
+            .find(|&span| match (model_span(&doc, 0, span), walk(span)) {
+                (Some(found), Some(walked)) => !std::ptr::eq(found, walked),
+                (None, None) => false,
+                _ => true,
+            })
+    }
+
+    /// A span of a table is found by the start of its row. It is the
+    /// span that a walk of the cells finds, for each number: in the
+    /// header, in a row, where the two meet and past the last span. A
+    /// row with no cell and a cell with no span take no number.
+    #[test]
+    fn a_span_of_a_table_is_the_span_of_a_walk() {
+        use proptest::prelude::*;
+        let shapes: [(&[usize], &[&[usize]]); 9] = [
+            (&[], &[]),
+            (&[1, 2], &[]),
+            (&[], &[&[1, 1], &[2]]),
+            (&[1, 1], &[&[1, 1], &[1, 1]]),
+            (&[0, 0], &[&[0], &[1], &[0, 0]]),
+            (&[2], &[&[], &[], &[3, 0, 1]]),
+            (&[2], &[&[1, 0, 2], &[], &[], &[1]]),
+            (&[1], &[&[2], &[0], &[]]),
+            (&[0], &[&[], &[0]]),
+        ];
+        for (header, rows) in shapes {
+            let rows: Vec<Vec<usize>> = rows.iter().map(|row| row.to_vec()).collect();
+            assert_eq!(
+                first_span_off_the_walk(header, &rows),
+                None,
+                "{header:?} {rows:?}"
+            );
+        }
+        let config = ProptestConfig {
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        };
+        proptest!(config, |(
+            header in prop::collection::vec(0usize..4, 0..5),
+            rows in prop::collection::vec(prop::collection::vec(0usize..4, 0..5), 0..40),
+        )| {
+            prop_assert_eq!(
+                first_span_off_the_walk(&header, &rows),
+                None,
+                "{:?} {:?}",
+                header,
+                rows
+            );
+        });
     }
 
     /// A big page has an entry per block: the pad under a quote's panel

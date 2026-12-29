@@ -290,6 +290,65 @@ pub enum ColumnAlign {
     Right,
 }
 
+/// The rows of a table, with where the spans of each row start among
+/// the spans of the rows. A run of a table names its span by its place
+/// in that chain, and each reader of the run asks for the span: the
+/// start of a row finds it without a walk from the first cell.
+///
+/// The starts are made with the rows. The rows are read as a slice,
+/// and no row or cell is added, removed or resized after, so the
+/// starts are those of the rows. Two boxed slices: a block is no
+/// bigger for the starts.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TableRows {
+    rows: Box<[Vec<Vec<Span>>]>,
+    /// The count of the spans in the rows before each row.
+    starts: Box<[usize]>,
+}
+
+impl TableRows {
+    pub fn new(rows: Vec<Vec<Vec<Span>>>) -> TableRows {
+        let mut count = 0;
+        let starts = rows
+            .iter()
+            .map(|row| {
+                let start = count;
+                count += row.iter().map(Vec::len).sum::<usize>();
+                start
+            })
+            .collect();
+        TableRows {
+            rows: rows.into_boxed_slice(),
+            starts,
+        }
+    }
+
+    /// The span at a place in the chain of the rows' spans, None past
+    /// the last one.
+    pub fn span(&self, at: usize) -> Option<&Span> {
+        // A row with no span starts where the next row does, so the row
+        // of a span is the last one that starts at or before its place.
+        let row = self
+            .starts
+            .partition_point(|&start| start <= at)
+            .checked_sub(1)?;
+        self.rows[row].iter().flatten().nth(at - self.starts[row])
+    }
+
+    /// Each span of the rows, for a change of its text.
+    pub(crate) fn spans_mut(&mut self) -> impl Iterator<Item = &mut Span> {
+        self.rows.iter_mut().flatten().flatten()
+    }
+}
+
+impl std::ops::Deref for TableRows {
+    type Target = [Vec<Vec<Span>>];
+
+    fn deref(&self) -> &Self::Target {
+        &self.rows
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum BlockKind {
     Heading {
@@ -317,7 +376,7 @@ pub enum BlockKind {
     },
     Table {
         header: Vec<Vec<Span>>,
-        rows: Vec<Vec<Vec<Span>>>,
+        rows: TableRows,
         /// One per column, from the marks of the separator row; empty for
         /// a table without marks, such as an HTML table.
         aligns: Vec<ColumnAlign>,
@@ -799,11 +858,7 @@ pub(crate) fn seal_blocks(blocks: &mut [Block], source: &str) {
                 }
             }
             BlockKind::Table { header, rows, .. } => {
-                for span in header
-                    .iter_mut()
-                    .flatten()
-                    .chain(rows.iter_mut().flatten().flatten())
-                {
+                for span in header.iter_mut().flatten().chain(rows.spans_mut()) {
                     span.seal(source);
                 }
             }

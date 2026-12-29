@@ -19,7 +19,7 @@ use markup5ever_rcdom::{Handle, NodeData, RcDom};
 use crate::doc::markdown::{slug, trim_cell};
 use crate::doc::model::{
     seal_blocks, space_separator, Block, BlockKind, CodeBody, DetailsGroup, Marker, Span,
-    SpanImage, SpanScript,
+    SpanImage, SpanScript, TableRows,
 };
 
 /// Structural containers with no mapping of their own: a paragraph ends
@@ -1436,7 +1436,7 @@ impl Walker {
         self.emit_placed(
             BlockKind::Table {
                 header: t.header,
-                rows: t.rows,
+                rows: TableRows::new(t.rows),
                 aligns: Vec::new(),
             },
             start..start,
