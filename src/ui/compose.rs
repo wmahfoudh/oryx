@@ -127,8 +127,8 @@ pub fn marks(text: &str, cursor: Option<(usize, usize)>) -> Marks {
 /// included. The painter's clip is lifted at the end.
 pub fn draw(painter: &mut Painter, shown: Shown, spot: Spot) {
     let width = painter.measure(shown.text, spot.family, spot.size, spot.weight);
-    let positions = painter.boundaries(shown.text, spot.family, spot.size, spot.weight);
-    let at = |boundary: usize| positions.get(boundary).copied().unwrap_or(width);
+    let places = painter.places(shown.text, spot.family, spot.size, spot.weight);
+    let at = |boundary: usize| places.carets.get(boundary).copied().unwrap_or(width);
     let marks = marks(shown.text, shown.cursor);
     let placed = place(spot.x, width, at(marks.bar), spot.room);
     if placed.width <= 0.0 || spot.height <= 0.0 {
@@ -155,16 +155,18 @@ pub fn draw(painter: &mut Painter, shown: Shown, spot: Spot) {
     let under = spot.top + spot.height - 2.5;
     painter.line(placed.text, under, placed.text + width, under, 1.0, spot.fg);
     if let Some((from, to)) = marks.strong {
-        // On a text read right to left the end is left of the start.
-        let (x0, x1) = (at(from).min(at(to)), at(from).max(at(to)));
-        painter.line(
-            placed.text + x0,
-            under - 0.5,
-            placed.text + x1,
-            under - 0.5,
-            3.0,
-            spot.fg,
-        );
+        // A range across a change of direction is several pieces of
+        // the line.
+        for (x0, x1) in places.boxes(from..to) {
+            painter.line(
+                placed.text + x0,
+                under - 0.5,
+                placed.text + x1,
+                under - 0.5,
+                3.0,
+                spot.fg,
+            );
+        }
     }
     painter.fill(
         placed.text + at(marks.bar),
@@ -528,6 +530,40 @@ mod tests {
             lit(&range),
             lit(&point)
         );
+    }
+
+    /// A range across a change of direction is several pieces of the
+    /// line, and the stronger line is under each. In `abc אבגדה def`
+    /// with the range over `c א`, the letters from ב to ה are between
+    /// the two pieces and have the thin line alone.
+    #[test]
+    fn a_range_across_two_directions_has_a_stronger_line_under_each_piece() {
+        let text = "abc אבגדה def";
+        let place = spot(100.0, (10.0, 290.0));
+        let pixmap = painted(
+            Shown {
+                text,
+                cursor: Some((2, 6)),
+            },
+            place,
+        );
+        let mut fonts = FontStore::new();
+        let mut scratch = Pixmap::new(10, 10).unwrap();
+        let mut painter = Painter::new(&mut scratch, &mut fonts, None, 1.0);
+        let at = painter
+            .places(text, place.family, place.size, place.weight)
+            .carets;
+        // The row above the thin line, which the stronger line alone
+        // reaches.
+        let strong = |x: f32| {
+            pixmap
+                .pixel((100.0 + x) as u32, 30)
+                .is_some_and(|p| p.red() > 150)
+        };
+        assert!(strong((at[2] + at[3]) / 2.0), "under the c");
+        assert!(strong((at[5] + at[9]) / 2.0), "under א");
+        assert!(!strong(at[7]), "between ג and ד");
+        assert!(!strong((at[10] + at[11]) / 2.0), "under the d");
     }
 
     #[test]

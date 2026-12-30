@@ -54,6 +54,9 @@ const BESIDE: f32 = 8.0;
 /// The glyphs sit this much below the line's top, so the text's caps
 /// stand centered on the caret.
 pub(crate) const TEXT_DROP: f32 = 2.0;
+/// A box of the selection is wider than its text by this much on each
+/// side.
+const SELECTION_PAD: f32 = 2.0;
 const REPLACE_ALL: parts::Hint = ("Ctrl+Enter", "All");
 
 type Rect = (f32, f32, f32, f32);
@@ -442,25 +445,44 @@ pub(crate) fn draw_field(
     // The boundaries are read on the drawn window's shaped line, so a
     // caret in the middle of a text too long for the pill still lands
     // under its character, and one in right-to-left text at its place.
-    let positions = painter.boundaries(&shown, CODE_FAMILY, QUERY_SIZE, 400);
-    let x_of = |at: usize| {
+    let places = painter.places(&shown, CODE_FAMILY, QUERY_SIZE, 400);
+    let positions = &places.carets;
+    // The character of the drawn line at a byte of the text, which is
+    // cut to the window.
+    let drawn = |at: usize| {
         let at = at.clamp(window.start, window.end);
-        let index = usize::from(cut) + text[window.start..at].chars().count();
-        positions.get(index).copied().unwrap_or(0.0)
+        usize::from(cut) + text[window.start..at].chars().count()
     };
+    let x_of = |at: usize| positions.get(drawn(at)).copied().unwrap_or(0.0);
     if focused {
         if let Some(range) = field.selection() {
-            let (from, to) = (x_of(range.start), x_of(range.end));
-            // On right-to-left text the end stands left of the start.
-            let (from, to) = (from.min(to), from.max(to));
-            painter.fill(
-                left + from - 2.0,
-                top - 1.0,
-                to - from + 4.0,
-                22.0,
-                4.0,
-                ui.selection_bg,
-            );
+            let mut boxes = places.boxes(drawn(range.start)..drawn(range.end));
+            if boxes.is_empty() {
+                // No character of the selection is drawn: it is outside
+                // the window, and its mark is at the window's edge.
+                let (from, to) = (x_of(range.start), x_of(range.end));
+                boxes.push((from.min(to), from.max(to)));
+            }
+            for (index, &(from, to)) in boxes.iter().enumerate() {
+                // Two boxes with a thin letter between them do not
+                // overlap: each takes half the gap.
+                let before = index
+                    .checked_sub(1)
+                    .map_or(SELECTION_PAD, |i| (from - boxes[i].1) / 2.0)
+                    .min(SELECTION_PAD);
+                let after = boxes
+                    .get(index + 1)
+                    .map_or(SELECTION_PAD, |next| (next.0 - to) / 2.0)
+                    .min(SELECTION_PAD);
+                painter.fill(
+                    left + from - before,
+                    top - 1.0,
+                    to - from + before + after,
+                    22.0,
+                    4.0,
+                    ui.selection_bg,
+                );
+            }
         }
     }
     if text.is_empty() && composing.is_some() {
@@ -1845,6 +1867,104 @@ mod tests {
         // The box has the bar's color, so a line around it shows where
         // it is: its top row is not the bar's color.
         assert_ne!(color(caret + 4, 9), rgb(theme.ui.overlay_bg), "its edge");
+    }
+
+    /// A selection across a change of direction has a box per piece of
+    /// the line. In `abc אבגדה def` with `c א` selected, the letters
+    /// from ב to ה are drawn between the two pieces and are not
+    /// selected.
+    #[test]
+    fn a_selection_across_two_directions_leaves_out_the_text_between_its_pieces() {
+        use winit::keyboard::{Key, NamedKey};
+        let mut fonts = FontStore::new();
+        let theme = Theme::default_dark();
+        let mut field = TextField::new("abc אבגדה def".to_string());
+        field.set_caret(2);
+        for _ in 0..3 {
+            field.key(&Key::Named(NamedKey::ArrowRight), false, true);
+        }
+        assert_eq!(field.selected_text(), "c א");
+        let mut pixmap = Pixmap::new(200, 40).unwrap();
+        let mut painter = Painter::new(&mut pixmap, &mut fonts, None, 1.0);
+        let view = draw_field(
+            &mut painter,
+            &theme,
+            &field,
+            10.0,
+            10.0,
+            180.0,
+            "",
+            true,
+            false,
+            0,
+            None,
+        );
+        drop(painter);
+        // The third row of the box, above the ink of the letters.
+        let selected = |x: f32| {
+            let p = pixmap.pixel((10.0 + x) as u32, 11).unwrap();
+            let fill = theme.ui.selection_bg;
+            (p.red(), p.green(), p.blue()) == (fill.r, fill.g, fill.b)
+        };
+        // The boundaries inside the word fall from its right: the one
+        // before ב is the left edge of א, and the one before the space
+        // after the word is the word's right edge.
+        let at = &view.offsets;
+        assert!(selected((at[2] + at[3]) / 2.0), "the middle of c");
+        assert!(selected((at[5] + at[9]) / 2.0), "the middle of א");
+        assert!(!selected(at[7]), "between ג and ד");
+        assert!(!selected((at[10] + at[11]) / 2.0), "the middle of d");
+    }
+
+    /// Two boxes of a selection with a thin letter between them: each
+    /// takes half the gap. No pixel is painted twice, which a selection
+    /// color that is not opaque would show.
+    #[test]
+    fn two_boxes_of_a_selection_nearer_than_their_pads_do_not_overlap() {
+        use winit::keyboard::{Key, NamedKey};
+        let mut fonts = FontStore::new();
+        let mut theme = Theme::default_dark();
+        theme.ui.selection_bg.a = 128;
+        // The geresh of `א׳` is 2.6 px wide in the code font.
+        let text = "abc א׳ def";
+        let mut field = TextField::new(text.to_string());
+        field.set_caret(2);
+        for _ in 0..3 {
+            field.key(&Key::Named(NamedKey::ArrowRight), false, true);
+        }
+        assert_eq!(field.selected_text(), "c א");
+        let mut pixmap = Pixmap::new(200, 40).unwrap();
+        let mut painter = Painter::new(&mut pixmap, &mut fonts, None, 1.0);
+        let boxes = painter
+            .places(text, CODE_FAMILY, QUERY_SIZE, 400)
+            .boxes(2..5);
+        assert!(
+            boxes.len() == 2 && boxes[1].0 - boxes[0].1 < 2.0 * SELECTION_PAD,
+            "the premise: a letter thinner than two pads between the boxes: {boxes:?}"
+        );
+        draw_field(
+            &mut painter,
+            &theme,
+            &field,
+            10.0,
+            10.0,
+            180.0,
+            "",
+            true,
+            false,
+            0,
+            None,
+        );
+        drop(painter);
+        // The third row of the boxes, above the ink of the letters. One
+        // layer of the color has the color's opacity.
+        let alpha = |x: f32| pixmap.pixel((10.0 + x) as u32, 11).unwrap().alpha();
+        let most = (0..200).map(|x| alpha(x as f32 - 10.0)).max().unwrap();
+        assert!(most <= 129, "a pixel painted twice: an opacity of {most}");
+        assert!(
+            alpha((boxes[0].0 + boxes[0].1) / 2.0) >= 127,
+            "the premise: the row holds the selection's color"
+        );
     }
 
     /// A query longer than the pill, the caret at its start: the drawn

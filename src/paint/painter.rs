@@ -479,19 +479,26 @@ impl<'a> Painter<'a> {
         first_line_width(&buffer) / self.scale
     }
 
-    /// The x of each character boundary of one line, in logical units,
-    /// in the order of the text and ending past the last character: a
+    /// Where the characters of one line are, in logical units: a
     /// field's caret, selection and click stand on these. One pass over
     /// the glyphs, so a field holding a pasted text of a hundred
-    /// thousand characters draws in the time of its shaping. The rules
-    /// are those of `boundary_x` for a line of the page: a boundary at
-    /// a glyph's start is the glyph's edge (its left edge, or its right
+    /// thousand characters draws in the time of its shaping.
+    ///
+    /// The carets are the x of each character boundary, in the order
+    /// of the text and ending past the last character. The rules are
+    /// those of `boundary_x` for a line of the page: a boundary at a
+    /// glyph's start is the glyph's edge (its left edge, or its right
     /// edge for a right-to-left glyph; the outermost edge of a cluster
     /// drawn as several glyphs), a boundary inside a glyph's cluster (a
     /// ligature such as fi) splits the glyph's width evenly per
     /// character, mirrored for right to left, and a character the
     /// shaper gave no glyph takes the next boundary in reading order.
-    pub fn boundaries(&mut self, text: &str, family: &str, size: f32, weight: u16) -> Vec<f32> {
+    ///
+    /// A character is between its boundary and the next boundary of
+    /// its cluster. The last character of a cluster ends at the
+    /// cluster's far edge, which is not the next boundary where the
+    /// direction changes.
+    pub fn places(&mut self, text: &str, family: &str, size: f32, weight: u16) -> LinePlaces {
         let buffer = self.shape(text, family, size * self.scale, weight);
         let run = buffer.layout_runs().next();
         let glyphs = run.as_ref().map_or(&[][..], |r| r.glyphs);
@@ -507,9 +514,15 @@ impl<'a> Painter<'a> {
         let char_of = char_index_by_byte(text);
         let count = text.chars().count();
         let mut at: Vec<Option<f32>> = vec![None; count + 1];
+        // The far edge of the cluster that ends with each character.
+        let mut ends: Vec<Option<f32>> = vec![None; count];
         for glyph in glyphs {
             let rtl = glyph.level.is_rtl();
-            let edge = if rtl { glyph.x + glyph.w } else { glyph.x };
+            let (edge, other) = if rtl {
+                (glyph.x + glyph.w, glyph.x)
+            } else {
+                (glyph.x, glyph.x + glyph.w)
+            };
             let (from, to) = (char_of[glyph.start], char_of[glyph.end]);
             at[from] = Some(match at[from] {
                 Some(seen) if rtl => seen.max(edge),
@@ -527,16 +540,28 @@ impl<'a> Painter<'a> {
                     });
                 }
             }
+            ends[to - 1] = Some(match ends[to - 1] {
+                Some(seen) if rtl => seen.min(other),
+                Some(seen) => seen.max(other),
+                None => other,
+            });
         }
+        let edges = (0..count)
+            .map(|index| {
+                let near = at[index]?;
+                let far = ends[index].or(at[index + 1])?;
+                Some((near.min(far) / self.scale, near.max(far) / self.scale))
+            })
+            .collect();
         let mut next = end;
-        let mut out = vec![0.0; count + 1];
+        let mut carets = vec![0.0; count + 1];
         for index in (0..=count).rev() {
             if let Some(x) = at[index] {
                 next = x;
             }
-            out[index] = next / self.scale;
+            carets[index] = next / self.scale;
         }
-        out
+        LinePlaces { carets, edges }
     }
 
     /// The width of each character of one line, in logical units, in
@@ -759,6 +784,52 @@ impl<'a> Painter<'a> {
         );
         buffer.shape_until_scroll(&mut self.fonts.font_system, false);
         buffer
+    }
+}
+
+/// Two characters drawn side by side touch within this much, in
+/// logical units. On a line read right to left a glyph's place is the
+/// place of the one before it less its own width, so its right edge is
+/// the last bits of a number off its neighbor's left edge.
+const JOIN: f32 = 0.01;
+
+/// Where the characters of one shaped line are (`Painter::places`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LinePlaces {
+    /// The x of each character boundary, in the order of the text and
+    /// ending past the last character.
+    pub carets: Vec<f32>,
+    /// The left and the right edge of each character. A character the
+    /// shaper gave no glyph has none.
+    edges: Vec<Option<(f32, f32)>>,
+}
+
+impl LinePlaces {
+    /// The boxes of a stretch of characters, each by its left and its
+    /// right edge, from the left of the line: the characters that are
+    /// drawn side by side share a box. A stretch of one direction is
+    /// one box. A stretch across a change of direction is drawn in
+    /// several pieces of the line, with text that is not of the stretch
+    /// between them, and has a box per piece.
+    pub fn boxes(&self, chars: std::ops::Range<usize>) -> Vec<(f32, f32)> {
+        let end = chars.end.min(self.edges.len());
+        let mut parts: Vec<(f32, f32)> = self
+            .edges
+            .get(chars.start..end)
+            .unwrap_or(&[])
+            .iter()
+            .flatten()
+            .copied()
+            .collect();
+        parts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut boxes: Vec<(f32, f32)> = Vec::new();
+        for (left, right) in parts {
+            match boxes.last_mut() {
+                Some(last) if left <= last.1 + JOIN => last.1 = last.1.max(right),
+                _ => boxes.push((left, right)),
+            }
+        }
+        boxes
     }
 }
 
@@ -1183,7 +1254,7 @@ mod tests {
         let mut painter = Painter::new(&mut pixmap, &mut fonts, None, 1.0);
         let text = "مقدمة";
         let width = painter.measure(text, BODY_FAMILY, 15.0, 400);
-        let at = painter.boundaries(text, BODY_FAMILY, 15.0, 400);
+        let at = painter.places(text, BODY_FAMILY, 15.0, 400).carets;
         assert_eq!(at.len(), 6, "five letters, six boundaries");
         assert!(
             (at[0] - width).abs() < 1.0,
@@ -1195,7 +1266,7 @@ mod tests {
             at.windows(2).all(|w| w[0] > w[1]),
             "falling from right to left: {at:?}"
         );
-        let latin = painter.boundaries("hello", BODY_FAMILY, 15.0, 400);
+        let latin = painter.places("hello", BODY_FAMILY, 15.0, 400).carets;
         assert_eq!(latin[0], 0.0);
         assert!(
             latin.windows(2).all(|w| w[0] < w[1]),
@@ -1214,7 +1285,7 @@ mod tests {
         let mut fonts = FontStore::new();
         let mut painter = Painter::new(&mut pixmap, &mut fonts, None, 1.0);
         let text = "abc مقدمة def";
-        let at = painter.boundaries(text, BODY_FAMILY, 15.0, 400);
+        let at = painter.places(text, BODY_FAMILY, 15.0, 400).carets;
         assert_eq!(at.len(), 14, "thirteen characters, fourteen boundaries");
         assert!(
             at[0..=4].windows(2).all(|w| w[0] < w[1]),
@@ -1243,7 +1314,9 @@ mod tests {
         let mut painter = Painter::new(&mut pixmap, &mut fonts, None, 1.0);
         let width = painter.measure("abc\u{2029}مق", BODY_FAMILY, 15.0, 400);
         assert!(width > 0.0);
-        let at = painter.boundaries("abc\u{2028}مق", BODY_FAMILY, 15.0, 400);
+        let at = painter
+            .places("abc\u{2028}مق", BODY_FAMILY, 15.0, 400)
+            .carets;
         assert_eq!(at.len(), 7, "the separator keeps its boundary");
     }
 
@@ -1256,8 +1329,138 @@ mod tests {
         let mut painter = Painter::new(&mut pixmap, &mut fonts, None, 1.0);
         let width = painter.measure("abc\u{85}مق", BODY_FAMILY, 15.0, 400);
         assert!(width > 0.0);
-        let at = painter.boundaries("abc\u{85}مق", BODY_FAMILY, 15.0, 400);
+        let at = painter.places("abc\u{85}مق", BODY_FAMILY, 15.0, 400).carets;
         assert_eq!(at.len(), 7, "the character keeps its boundary");
+    }
+
+    /// Lines of two directions: a right-to-left word in a left-to-right
+    /// line and the reverse, a number at each side, a blank at the end,
+    /// a letter of two glyphs, the ellipsis of a field's window.
+    const MIXED: [&str; 11] = [
+        "abc אבג def",
+        "hello שלום 55",
+        "שלום 55 עולם",
+        "55 שלום",
+        "שלום 5",
+        "hello ١٢٣ שלום",
+        "abc שלום ",
+        "a - نص",
+        "abc (אבג) def",
+        "אבג abc",
+        "\u{2026}אבג abc def",
+    ];
+
+    /// A stretch across a change of direction is drawn in two pieces
+    /// of the line, and has a box for each. In `abc אבג def`, `c א` is
+    /// the c and the space, then א at the right end of its word: ב and
+    /// ג are between the two and are in no box.
+    #[test]
+    fn a_stretch_across_two_directions_has_a_box_per_piece() {
+        let mut pixmap = Pixmap::new(400, 50).unwrap();
+        let mut fonts = FontStore::new();
+        let mut painter = Painter::new(&mut pixmap, &mut fonts, None, 1.0);
+        let near = |a: f32, b: f32| (a - b).abs() < JOIN;
+        let places = painter.places("abc אבג def", BODY_FAMILY, 15.0, 400);
+        let at = &places.carets;
+        let boxes = places.boxes(2..5);
+        assert_eq!(boxes.len(), 2, "{boxes:?}");
+        // The boundaries inside the word fall from its right: the one
+        // before ב is the left edge of א, and the one before the space
+        // after the word is the word's right edge.
+        let gimel = places.boxes(6..7)[0];
+        assert!(near(boxes[0].0, at[2]), "from the c: {boxes:?}");
+        assert!(near(boxes[0].1, gimel.0), "to the word's left: {boxes:?}");
+        assert!(
+            near(boxes[1].0, at[5]) && near(boxes[1].1, at[7]),
+            "א alone: {boxes:?} against {at:?}"
+        );
+        let whole = places.boxes(0..11);
+        let width = painter.measure("abc אבג def", BODY_FAMILY, 15.0, 400);
+        assert_eq!(whole.len(), 1, "the whole line is one box: {whole:?}");
+        assert!(
+            near(whole[0].0, 0.0) && near(whole[0].1, width),
+            "{whole:?}"
+        );
+
+        // The ن has two glyphs.
+        let places = painter.places("a - نص", BODY_FAMILY, 15.0, 400);
+        let width = painter.measure("a - نص", BODY_FAMILY, 15.0, 400);
+        let boxes = places.boxes(2..5);
+        let sad = places.boxes(5..6)[0];
+        assert_eq!(boxes.len(), 2, "{boxes:?}");
+        assert!(near(boxes[0].1, sad.0), "to the word's left: {boxes:?}");
+        assert!(
+            near(boxes[1].0, sad.1) && near(boxes[1].1, width),
+            "ن alone, at the line's end: {boxes:?}"
+        );
+    }
+
+    /// The boxes of a stretch are apart, from the left of the line, and
+    /// as wide together as the characters of the stretch: they cover
+    /// its characters and nothing else.
+    #[test]
+    fn the_boxes_of_a_stretch_are_as_wide_as_its_characters() {
+        let mut pixmap = Pixmap::new(400, 50).unwrap();
+        let mut fonts = FontStore::new();
+        let mut painter = Painter::new(&mut pixmap, &mut fonts, None, 1.0);
+        for text in MIXED {
+            let places = painter.places(text, BODY_FAMILY, 15.0, 400);
+            let widths = painter.advances(text, BODY_FAMILY, 15.0, 400);
+            let count = widths.len();
+            for from in 0..count {
+                for to in from + 1..=count {
+                    let boxes = places.boxes(from..to);
+                    let state = format!("{text:?}, {from} to {to}: {boxes:?}");
+                    assert!(boxes.iter().all(|b| b.0 <= b.1), "{state}");
+                    assert!(
+                        boxes.windows(2).all(|w| w[0].1 + JOIN < w[1].0),
+                        "apart: {state}"
+                    );
+                    let covered: f32 = boxes.iter().map(|b| b.1 - b.0).sum();
+                    let selected: f32 = widths[from..to].iter().sum();
+                    assert!(
+                        (covered - selected).abs() < 0.05,
+                        "{selected} px of characters: {state}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A stretch of a line of one direction is one box, between the
+    /// carets of its two ends.
+    #[test]
+    fn a_stretch_of_a_line_of_one_direction_is_one_box_between_its_carets() {
+        let mut pixmap = Pixmap::new(400, 50).unwrap();
+        let mut fonts = FontStore::new();
+        let mut painter = Painter::new(&mut pixmap, &mut fonts, None, 1.0);
+        for text in ["hello world", "office", "مقدمة ابن", "שלום עולם", "٠١٢٣٤"]
+        {
+            let places = painter.places(text, BODY_FAMILY, 15.0, 400);
+            let at = &places.carets;
+            let count = at.len() - 1;
+            for from in 0..count {
+                for to in from + 1..=count {
+                    let boxes = places.boxes(from..to);
+                    let (left, right) = (at[from].min(at[to]), at[from].max(at[to]));
+                    assert!(
+                        boxes.len() == 1
+                            && (boxes[0].0 - left).abs() < JOIN
+                            && (boxes[0].1 - right).abs() < JOIN,
+                        "{text:?}, {from} to {to}: {boxes:?} against {left} to {right}"
+                    );
+                }
+            }
+        }
+        assert_eq!(painter.places("", BODY_FAMILY, 15.0, 400).boxes(0..0), []);
+        assert_eq!(
+            painter
+                .places("abc", BODY_FAMILY, 15.0, 400)
+                .boxes(2..9)
+                .len(),
+            1,
+            "a stretch past the text ends with the text"
+        );
     }
 
     /// The boundaries of a line are read in one pass over its glyphs:
@@ -1277,7 +1480,7 @@ mod tests {
             .collect();
         painter.measure("warm", BODY_FAMILY, 15.0, 400);
         let started = std::time::Instant::now();
-        let at = painter.boundaries(&text, BODY_FAMILY, 15.0, 400);
+        let at = painter.places(&text, BODY_FAMILY, 15.0, 400).carets;
         let took = started.elapsed();
         assert_eq!(at.len(), 100_001);
         assert!(

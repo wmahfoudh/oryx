@@ -596,21 +596,19 @@ impl Overlay for ThemeBrowser {
                     painter.fill(bx, by, field_w, bh, 5.0, ui.overlay_bg);
                     parts::field_box(painter, theme, (bx, by, field_w, bh), 5.0, state);
                     let text_y = ry + ROW_TEXT_Y;
-                    let positions = painter.boundaries(buffer, BODY_FAMILY, TEXT, 400);
-                    if let Some(range) = field.selection() {
-                        let from = field.offset_of(range.start, &positions);
-                        let to = field.offset_of(range.end, &positions);
-                        // On right-to-left text the end stands left of the start.
-                        let (from, to) = (from.min(to), from.max(to));
+                    let places = painter.places(buffer, BODY_FAMILY, TEXT, 400);
+                    if let Some(chars) = field.selected_chars() {
                         let fill = ui.selection_bg;
-                        painter.fill(name_x + from, text_y + 1.0, to - from, 17.0, 0.0, fill);
+                        for (from, to) in places.boxes(chars) {
+                            painter.fill(name_x + from, text_y + 1.0, to - from, 17.0, 0.0, fill);
+                        }
                     }
                     painter.text(name_x, text_y, buffer, BODY_FAMILY, TEXT, 400, fg);
                     if caret_lit {
-                        let caret = field.caret_offset(&positions);
+                        let caret = field.caret_offset(&places.carets);
                         painter.fill(name_x + caret + 1.5, text_y + 1.0, 1.5, 17.0, 0.0, fg);
                     }
-                    rename_box = Some((positions, (bx, by, field_w, bh)));
+                    rename_box = Some((places.carets, (bx, by, field_w, bh)));
                 }
                 _ => {
                     let shows = current || pointed == Some(index);

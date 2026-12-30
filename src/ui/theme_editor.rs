@@ -538,23 +538,21 @@ impl ThemeEditor {
                 parts::field_box(painter, theme, hex, CORNER, state);
                 // A text longer than a color stays in the box.
                 painter.clip(Some((hx + 1.0, hy, hw - 2.0, hh)));
-                let positions = painter.boundaries(text, CODE_FAMILY, HEX_TEXT, 400);
+                let places = painter.places(text, CODE_FAMILY, HEX_TEXT, 400);
                 let (bar_top, bar_h) = (hy + 4.0, hh - 8.0);
-                if let Some(range) = field.selection() {
-                    let from = field.offset_of(range.start, &positions);
-                    let to = field.offset_of(range.end, &positions);
-                    // On right-to-left text the end stands left of the start.
-                    let (from, to) = (from.min(to), from.max(to));
+                if let Some(chars) = field.selected_chars() {
                     let fill = ui.selection_bg;
-                    painter.fill(text_x + from, bar_top, to - from, bar_h, 0.0, fill);
+                    for (from, to) in places.boxes(chars) {
+                        painter.fill(text_x + from, bar_top, to - from, bar_h, 0.0, fill);
+                    }
                 }
                 painter.text(text_x, text_top, text, CODE_FAMILY, HEX_TEXT, 400, fg);
                 if caret_lit {
-                    let caret = field.caret_offset(&positions);
+                    let caret = field.caret_offset(&places.carets);
                     painter.fill(text_x + caret + 1.0, bar_top, 1.5, bar_h, 0.0, fg);
                 }
                 painter.clip(None);
-                offsets = positions;
+                offsets = places.carets;
             }
             None => {
                 parts::field_box(painter, theme, hex, CORNER, Field::Rest);

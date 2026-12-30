@@ -95,6 +95,14 @@ impl TextField {
         }
     }
 
+    /// The selection counted in characters, as a painter places them
+    /// (`LinePlaces::boxes`).
+    pub fn selected_chars(&self) -> Option<Range<usize>> {
+        let range = self.selection()?;
+        let chars = |at: usize| self.text[..at].chars().count();
+        Some(chars(range.start)..chars(range.end))
+    }
+
     /// Replaces the content, caret at the end, selection cleared. A
     /// programmatic reset, so the undo history clears with it.
     pub fn set_text(&mut self, text: impl Into<String>) {
@@ -171,7 +179,7 @@ impl TextField {
 
     /// Pixel offset of the caret, read from the offsets of the character
     /// boundaries. An owner computes those while drawing, where the font
-    /// system is at hand (`Painter::boundaries` on the drawn text), and
+    /// system is at hand (`Painter::places` on the drawn text), and
     /// keeps them for hit testing, since a click carries no painter. On
     /// right-to-left text they fall from the right, so the field stays
     /// free of the direction as of the fonts.
@@ -491,6 +499,18 @@ mod tests {
             10.0,
             "a stale cache answers its end"
         );
+    }
+
+    /// A painter places characters, and a Hebrew letter is two bytes.
+    #[test]
+    fn the_selection_is_counted_in_characters_for_a_painter() {
+        let mut f = field_at("abc אבג def", 2);
+        assert_eq!(f.selected_chars(), None);
+        for _ in 0..3 {
+            f.key(&named(NamedKey::ArrowRight), false, true);
+        }
+        assert_eq!(f.selection(), Some(2..6));
+        assert_eq!(f.selected_chars(), Some(2..5));
     }
 
     #[test]
