@@ -17,6 +17,8 @@
 - In an Arabic or Hebrew paragraph, a line of Latin text after a line break is now on the right, with the rest of the paragraph. Before, it was on the left. In a Latin paragraph, an Arabic or Hebrew line is now on the left.
 - When you set the direction with `Ctrl+D`, a line is now read in that direction: from right to left, a Latin sentence has its period at the left. Before, the lines only moved to the other side.
 - An Arabic or Hebrew paragraph of more than 64 KB is now read from right to left to its end. Before, a part of it that started with a Latin word was shown from left to right. The same goes for a long Latin paragraph with Arabic or Hebrew words.
+- In an Arabic or Hebrew paragraph, a formula is now in its line, between the words around it. Before, it was on a line of its own at the left, and the words after it started a new line.
+- In a justified paragraph, the spaces of a line with a formula are now even. Before, the spaces before the formula kept their width, and those after it were wider.
 - In the editor, in a justified line of Arabic or Hebrew text, the caret is now at its place. Before, it was a few pixels to the left, and before a dash between two spaces it was at the wrong side of the dash.
 - In the editor, when the last row of an Arabic or Hebrew paragraph holds one Latin word, a click at the left of the row now goes after the word, and a click at its right before the word. Before, it was the opposite.
 - In the editor, at the end of an Arabic or Hebrew line that ends with a number such as `25` or with a Latin word, the caret is now at the end of the line, left of the number. Before, it was between the number and the word before it. A click beside the number now puts the caret where you click.
