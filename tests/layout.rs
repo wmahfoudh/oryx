@@ -6983,6 +6983,254 @@ fn code_and_tables_ignore_the_forced_direction() {
     }
 }
 
+/// The runs of each visual line, from the top, each line from the left.
+fn rows_of(l: &LayoutDoc) -> Vec<Vec<&TextRun>> {
+    let mut rows: Vec<(DocY, Vec<&TextRun>)> = Vec::new();
+    for run in &l.runs {
+        let top = run.y + DocY::from(run.rise);
+        match rows.iter_mut().find(|(y, _)| (*y - top).abs() < 0.5) {
+            Some((_, row)) => row.push(run),
+            None => rows.push((top, vec![run])),
+        }
+    }
+    rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+    rows.into_iter()
+        .map(|(_, mut row)| {
+            row.sort_by(|a, b| a.x.total_cmp(&b.x));
+            row
+        })
+        .collect()
+}
+
+/// The texts of a line's runs, from the left.
+fn texts_of(l: &LayoutDoc, doc: &Document, row: &[&TextRun]) -> Vec<String> {
+    row.iter()
+        .map(|run| l.run_text(doc, run).to_string())
+        .collect()
+}
+
+#[test]
+fn a_line_after_a_hard_break_has_the_direction_of_its_paragraph() {
+    // The second line reads the other way alone. In its paragraph it is
+    // at the paragraph's side, its full stop at the end of that side.
+    let (doc, l) = lay2("שלום עולם.\\\nabc def.\n", 600.0);
+    let rows = rows_of(&l);
+    assert_eq!(rows.len(), 2, "two lines");
+    assert!(
+        l.runs.iter().all(|run| run.line_rtl),
+        "each line reads right to left"
+    );
+    assert_eq!(texts_of(&l, &doc, &rows[1]), [".", "abc def"]);
+    let right = |row: &[&TextRun]| row.iter().map(|r| r.x + r.width).fold(f32::MIN, f32::max);
+    assert!(
+        (right(&rows[0]) - right(&rows[1])).abs() < 0.5,
+        "the two lines end at the right margin: {} and {}",
+        right(&rows[0]),
+        right(&rows[1])
+    );
+
+    let (doc, l) = lay2("abc def.\\\nשלום עולם.\n", 600.0);
+    let rows = rows_of(&l);
+    assert_eq!(rows.len(), 2, "two lines");
+    assert!(
+        l.runs.iter().all(|run| !run.line_rtl),
+        "each line reads left to right"
+    );
+    assert_eq!(texts_of(&l, &doc, &rows[1]), ["שלום עולם", "."]);
+    assert!(
+        (rows[0][0].x - rows[1][0].x).abs() < 0.5,
+        "the two lines start at the left margin: {} and {}",
+        rows[0][0].x,
+        rows[1][0].x
+    );
+}
+
+#[test]
+fn a_forced_direction_is_the_direction_of_a_paragraph() {
+    // A forced direction is the paragraph's own: the full stop of a
+    // sentence is at the end of that side, as with a direction given
+    // to a page of a browser.
+    let (doc, l) = lay_dir("Hello world.\n", 600.0, DirectionMode::Rtl);
+    let rows = rows_of(&l);
+    assert_eq!(texts_of(&l, &doc, &rows[0]), [".", "Hello world"]);
+    assert!(l.runs.iter().all(|run| run.line_rtl));
+
+    let (doc, l) = lay_dir("שלום עולם.\n", 600.0, DirectionMode::Ltr);
+    let rows = rows_of(&l);
+    assert_eq!(texts_of(&l, &doc, &rows[0]), ["שלום עולם", "."]);
+    assert!(l.runs.iter().all(|run| !run.line_rtl));
+}
+
+#[test]
+fn a_chunk_of_a_long_paragraph_has_the_direction_of_its_paragraph() {
+    // A paragraph over 64 KB is shaped in chunks. Most rows of these
+    // two start on a word of the other direction, a chunk's first row
+    // too, and each row still reads as the paragraph does.
+    let arabic = format!("نص {}", "abc def ghi jkl mno pqr نص ".repeat(2_600));
+    assert!(arabic.len() > 70_000);
+    let (_, l) = lay2(&arabic, 700.0);
+    assert!(
+        l.runs.iter().all(|run| run.line_rtl),
+        "each row of a right-to-left paragraph reads right to left"
+    );
+    let edges = line_edges(&l);
+    let right = edges.iter().map(|(_, edge)| *edge).fold(f32::MIN, f32::max);
+    let off = edges
+        .iter()
+        .filter(|(_, edge)| (edge - right).abs() > 1.0)
+        .count();
+    assert_eq!(
+        off,
+        0,
+        "of {} rows, each ends at the right margin",
+        edges.len()
+    );
+
+    let latin = format!("abc {}", "نص عربي طويل هنا abc ".repeat(2_600));
+    assert!(latin.len() > 70_000);
+    let (_, l) = lay2(&latin, 700.0);
+    assert!(
+        l.runs.iter().all(|run| !run.line_rtl),
+        "each row of a left-to-right paragraph reads left to right"
+    );
+    let rows = rows_of(&l);
+    let left = rows.iter().map(|row| row[0].x).fold(f32::MAX, f32::min);
+    let off = rows
+        .iter()
+        .filter(|row| (row[0].x - left).abs() > 1.0)
+        .count();
+    assert_eq!(
+        off,
+        0,
+        "of {} rows, each starts at the left margin",
+        rows.len()
+    );
+}
+
+#[test]
+fn a_word_wider_than_its_line_keeps_its_letters_when_its_paragraph_s_direction_is_given() {
+    // The shaper drops the first row of a word wider than the line
+    // when the word reads the other way than its paragraph and follows
+    // a word of its own direction. A line shaped with its direction
+    // given holds each letter.
+    let cases = [
+        (
+            "see https://example.org/averyveryverylongpathwithnobreakinsideitatallforsure here.\n",
+            DirectionMode::Rtl,
+        ),
+        (
+            "שלום אבגדהוזחטיכלמנסעפצקרשתאבגדהוזחטיכלמנסעפצקרשתאבגדהוזחטיכלמנסעפצקרשת כאן.\n",
+            DirectionMode::Ltr,
+        ),
+    ];
+    for (source, direction) in cases {
+        let (doc, l) = lay_dir(source, 300.0, direction);
+        let letters = |text: &str| {
+            let mut letters: Vec<char> = text.chars().filter(|c| !c.is_whitespace()).collect();
+            letters.sort_unstable();
+            letters
+        };
+        let shown: String = l.runs.iter().map(|run| l.run_text(&doc, run)).collect();
+        assert!(rows_of(&l).len() > 2, "the long word wraps: {source:?}");
+        assert_eq!(
+            letters(&shown).len(),
+            letters(source).len(),
+            "the letters on the rows of {source:?}: {shown:?}"
+        );
+        assert_eq!(letters(&shown), letters(source), "{source:?}");
+    }
+}
+
+#[test]
+fn a_page_under_a_forced_direction_is_the_page_of_its_text_after_a_direction_mark() {
+    // The shaper reads a paragraph's direction in its first strong
+    // character, and a direction mark is one: the page of a text after
+    // a mark is the shaper's own layout in that direction. A forced
+    // direction gives the same page, run for run.
+    let texts = [
+        "Hello world.",
+        "Hello (world) and [more] here.",
+        "iPhone هو هاتف ذكي من شركة Apple (أبل) صدر عام 2007، ويعمل بنظام iOS 17.4 منذ مارس 2024.",
+        "abc (אבג) def, 12.5% שלום-עולם!",
+        "x = 3 + 4 ואז y = x * 2.",
+        "שלום (עולם) וגם [עוד] כאן.",
+        "العربية is a Semitic language (لغة سامية) with 28 letters, written right to left: من اليمين إلى اليسار.",
+        "אבג abc דהו def.",
+        "٣ + ٤ = ٧ مع أرقام هندية، و 3 + 4 = 7 بأرقام عربية.",
+    ];
+    let mut compared = 0;
+    for text in texts {
+        let natural = lay2(text, 2000.0).1.runs[0].line_rtl;
+        let (direction, mark) = if natural {
+            (DirectionMode::Ltr, '\u{200e}')
+        } else {
+            (DirectionMode::Rtl, '\u{200f}')
+        };
+        let long = format!("{text} ").repeat(4);
+        for source in [text, long.as_str()] {
+            for (width, justify) in [
+                (2000.0, false),
+                (420.0, false),
+                (260.0, false),
+                (420.0, true),
+            ] {
+                let lay_with = |source: &str, direction: DirectionMode| {
+                    let doc = markdown::parse(source);
+                    let mut media = MediaCache::offline(PathBuf::from("."));
+                    let c = ViewConfig {
+                        direction,
+                        justify,
+                        ..cfg()
+                    };
+                    let l = layout(
+                        &doc,
+                        &Theme::default_dark(),
+                        &mut fonts(),
+                        &mut media,
+                        &c,
+                        width,
+                    );
+                    (doc, l)
+                };
+                let (doc, forced) = lay_with(source, direction);
+                let marked = format!("{mark}{source}");
+                let (marked_doc, reference) = lay_with(&marked, DirectionMode::Auto);
+                let wanted: Vec<_> = reference
+                    .runs
+                    .iter()
+                    .map(|run| (reference.run_text(&marked_doc, run).replace(mark, ""), run))
+                    .filter(|(text, _)| !text.is_empty())
+                    .collect();
+                assert_eq!(
+                    forced.runs.len(),
+                    wanted.len(),
+                    "{source:?} at {width}, justified {justify}"
+                );
+                for (run, (text, with_mark)) in forced.runs.iter().zip(&wanted) {
+                    let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+                    assert!(
+                        forced.run_text(&doc, run) == text.as_str()
+                            && near(run.x, with_mark.x)
+                            && near(run.width, with_mark.width)
+                            && (run.y - with_mark.y).abs() < 0.01
+                            && (run.baseline - with_mark.baseline).abs() < 0.01
+                            && run.reading == with_mark.reading
+                            && run.line_rtl == with_mark.line_rtl,
+                        "{source:?} at {width}, justified {justify}: {:?} at {} and {} wide, against {text:?} at {} and {} wide",
+                        forced.run_text(&doc, run),
+                        run.x,
+                        run.width,
+                        with_mark.x,
+                        with_mark.width
+                    );
+                    compared += 1;
+                }
+            }
+        }
+    }
+    assert!(compared > 500, "{compared} runs compared");
+}
+
 // Long lines: one source line at or above `highlight::LONG_LINE` skips
 // the grammar and shapes in chunks, and the runs still read the model
 // byte for byte.

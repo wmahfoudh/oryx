@@ -3903,6 +3903,37 @@ mod tests {
         );
     }
 
+    /// Under a forced direction a line reads in that direction, and a
+    /// click beside it lands by it: left of a Latin line forced right
+    /// to left is the line's end.
+    #[test]
+    fn a_click_beside_a_line_under_a_forced_direction_lands_by_that_direction() {
+        let source = "Hello world\n";
+        let doc = md_doc(source);
+        let mut fonts = FontStore::new();
+        let mut media = MediaCache::offline(PathBuf::from("."));
+        let cfg = ViewConfig {
+            direction: crate::layout::DirectionMode::Rtl,
+            ..ViewConfig::default()
+        };
+        let l = layout(
+            &doc,
+            &Theme::default_dark(),
+            &mut fonts,
+            &mut media,
+            &cfg,
+            600.0,
+        );
+        let y = l.runs[0].y + 1.0;
+        let left = place(&l, &doc, &mut fonts, -10.0, y).unwrap().offset;
+        let right = place(&l, &doc, &mut fonts, 10_000.0, y).unwrap().offset;
+        assert_eq!(
+            (left, right),
+            (source.len() - 1, 0),
+            "left the end of the line, right its start"
+        );
+    }
+
     /// On a blank line under a right-to-left line, each blank moves the
     /// caret on by its width, as under a left-to-right line. A click
     /// lands after the blanks only when it is past them all.

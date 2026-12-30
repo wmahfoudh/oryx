@@ -5,7 +5,10 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
-use cosmic_text::{Align, Attrs, Buffer, Family, Metrics, Shaping, Style, Weight};
+use cosmic_text::{
+    Align, Attrs, AttrsList, Buffer, Family, Hinting, LayoutLine, LayoutRun, LayoutRunIter,
+    Metrics, ShapeLine, Shaping, Style, Weight, Wrap,
+};
 
 use crate::style::fonts::line_width;
 
@@ -5118,6 +5121,17 @@ fn shape_block_lines(
         }
     }
 
+    // The direction of the paragraph, decided once for its lines after
+    // a hard break and for the chunks of a long one: the forced one, or
+    // that of the block's first strong character.
+    let rtl = match cfg.direction {
+        DirectionMode::Rtl => true,
+        DirectionMode::Ltr => false,
+        DirectionMode::Auto => {
+            crate::style::fonts::paragraph_rtl(shaped.iter().map(|piece| piece.text(source)))
+        }
+    };
+
     let mut height: DocY = 0.0;
     let mut segment: Vec<usize> = Vec::new();
     let mut i = 0;
@@ -5134,6 +5148,7 @@ fn shape_block_lines(
                     &styles,
                     &origins,
                     &segment,
+                    rtl,
                     base,
                     x0,
                     y0 + height,
@@ -5181,7 +5196,8 @@ struct ChunkCut {
 }
 
 /// Shapes one hard-break segment of a block: the pieces `segment`
-/// indexes, as one buffer or as stacked chunks. Returns the height.
+/// indexes, as one buffer or as stacked chunks. `rtl` is the direction
+/// of the segment's paragraph. Returns the height.
 #[allow(clippy::too_many_arguments)]
 fn shape_segment(
     fonts: &mut FontStore,
@@ -5192,6 +5208,7 @@ fn shape_segment(
     styles: &[SpanStyle],
     origins: &[usize],
     segment: &[usize],
+    rtl: bool,
     base: &BlockStyle,
     x0: f32,
     y0: DocY,
@@ -5217,6 +5234,7 @@ fn shape_segment(
             0,
             None,
             None,
+            rtl,
             base,
             x0,
             y0,
@@ -5278,6 +5296,7 @@ fn shape_segment(
             from,
             Some(&origin_starts),
             Some(cut),
+            rtl,
             base,
             x0,
             y0 + height,
@@ -5304,8 +5323,10 @@ fn shape_segment(
 /// whichever chunk shaped it. An unchunked segment passes None and the
 /// piece table is built here, over the whole segment it was handed.
 /// `cut` trims the first and the last piece to the chunk's bytes.
-/// Returns the height, and the segment offset the next chunk starts
-/// at when the cut leaves the chunk's last lines to it.
+/// `rtl` is the direction of the chunk's paragraph: a chunk that the
+/// shaper would read the other way is shaped with it given
+/// (`ChunkLines`). Returns the height, and the segment offset the next
+/// chunk starts at when the cut leaves the chunk's last lines to it.
 #[allow(clippy::too_many_arguments)]
 fn shape_segment_chunk(
     fonts: &mut FontStore,
@@ -5319,6 +5340,7 @@ fn shape_segment_chunk(
     chunk_base: u32,
     origin_starts: Option<&HashMap<usize, u32>>,
     cut: Option<ChunkCut>,
+    rtl: bool,
     base: &BlockStyle,
     x0: f32,
     y0: DocY,
@@ -5327,8 +5349,6 @@ fn shape_segment_chunk(
     first_line_only: bool,
     out: &mut LayoutDoc,
 ) -> (DocY, Option<u32>) {
-    let mut buffer = Buffer::new(&mut fonts.font_system, Metrics::new(base.size, line_height));
-    buffer.set_size(&mut fonts.font_system, Some(content_width), None);
     let last_piece = segment.len() - 1;
     let texts: Vec<std::borrow::Cow<str>> = segment
         .iter()
@@ -5365,43 +5385,62 @@ fn shape_segment_chunk(
         })
         .collect();
     let default_attrs = Attrs::new().family(Family::Name(&cfg.body_family));
-    buffer.set_rich_text(
-        &mut fonts.font_system,
-        rich,
-        &default_attrs,
-        Shaping::Advanced,
-        None,
-    );
     // Book typography: spaces stretch to the content width, the last
     // visual line of each paragraph stays natural.
-    if base.justify {
-        for line in buffer.lines.iter_mut() {
-            line.set_align(Some(Align::Justified));
-        }
-    } else if let Some(align) = base.align {
-        for line in buffer.lines.iter_mut() {
-            line.set_align(Some(align));
-        }
-    } else if cfg.direction != DirectionMode::Auto {
-        // A forced direction aligns every line to the forced side; a
-        // line already reading that way keeps its natural alignment.
-        let forced_rtl = cfg.direction == DirectionMode::Rtl;
-        for line in buffer.lines.iter_mut() {
-            let natural = line
-                .text()
-                .chars()
-                .find_map(crate::style::fonts::strong_rtl)
-                .unwrap_or(false);
-            if natural != forced_rtl {
-                line.set_align(Some(if forced_rtl {
-                    Align::Right
-                } else {
-                    Align::Left
-                }));
+    let align = if base.justify {
+        Some(Align::Justified)
+    } else {
+        base.align
+    };
+    let reads_rtl = crate::style::fonts::paragraph_rtl(texts.iter().map(|text| &**text));
+    let lines = if reads_rtl == rtl {
+        let mut buffer = Buffer::new(&mut fonts.font_system, Metrics::new(base.size, line_height));
+        buffer.set_size(&mut fonts.font_system, Some(content_width), None);
+        buffer.set_rich_text(
+            &mut fonts.font_system,
+            rich,
+            &default_attrs,
+            Shaping::Advanced,
+            None,
+        );
+        if align.is_some() {
+            for line in buffer.lines.iter_mut() {
+                line.set_align(align);
             }
         }
-    }
-    buffer.shape_until_scroll(&mut fonts.font_system, false);
+        buffer.shape_until_scroll(&mut fonts.font_system, false);
+        ChunkLines::Shaper(buffer)
+    } else {
+        // The pieces as a buffer joins them: one text, and the
+        // attributes of each piece that are not the default ones.
+        let text = texts.concat();
+        let mut attrs = AttrsList::new(&default_attrs);
+        let mut end = 0;
+        for (piece, of_piece) in &rich {
+            let start = end;
+            end += piece.len();
+            if *of_piece != attrs.defaults() {
+                attrs.add_span(start..end, of_piece);
+            }
+        }
+        let width = content_width.max(0.0);
+        let mut shape = crate::style::fonts::shape_line(fonts, &text, &attrs, rtl);
+        crate::style::fonts::open_spans_at_wide_words(&mut shape, base.size, width);
+        let rows = shape.layout(
+            base.size,
+            Some(width),
+            Wrap::WordOrGlyph,
+            align,
+            None,
+            Hinting::default(),
+        );
+        ChunkLines::Given {
+            text,
+            shape,
+            rows,
+            line_height,
+        }
+    };
 
     // A span text may carry embedded newlines; the buffer splits them
     // into separate lines whose glyph offsets are line-local. Each
@@ -5435,11 +5474,11 @@ fn shape_segment_chunk(
                 .map_or(0, |(_, at)| *at),
         }
     };
-    let mut line_offsets: Vec<u32> = Vec::with_capacity(buffer.lines.len());
+    let mut line_offsets: Vec<u32> = Vec::with_capacity(lines.count());
     let mut line_acc = chunk_base;
-    for line in &buffer.lines {
+    for line in 0..lines.count() {
         line_offsets.push(line_acc);
-        line_acc += line.text().len() as u32 + 1;
+        line_acc += lines.text(line).len() as u32 + 1;
     }
 
     // Inline code is drawn as written: a span is one run across its
@@ -5450,7 +5489,7 @@ fn shape_segment_chunk(
         .map(|s| s.code && (!base.justify || !s.text(source).contains(is_space)))
         .collect();
     let resume = if cut.as_ref().is_some_and(|cut| cut.leave_last) {
-        resume_line(&buffer, &line_offsets, chunk_base)
+        resume_line(lines.rows(), &line_offsets, chunk_base)
     } else {
         None
     };
@@ -5490,7 +5529,7 @@ fn shape_segment_chunk(
     // Where each word of a buffer line starts, read when two runs of
     // the line touch.
     let mut word_starts: (usize, Vec<usize>) = (usize::MAX, Vec::new());
-    for (visual_line, run) in buffer.layout_runs().enumerate() {
+    for (visual_line, run) in lines.rows().enumerate() {
         if first_line_only && visual_line > 0 {
             break;
         }
@@ -5498,7 +5537,7 @@ fn shape_segment_chunk(
             break;
         }
         height = height.max(run.line_top + line_height);
-        let line_text = buffer.lines[run.line_i].text();
+        let line_text = lines.text(run.line_i);
         let line_base = line_offsets[run.line_i];
         let line_start = (line_base - chunk_base) as usize;
         let glyphs = trim_trailing_spaces(run.glyphs, line_text);
@@ -5530,7 +5569,7 @@ fn shape_segment_chunk(
             if word_starts.0 != run.line_i {
                 word_starts.0 = run.line_i;
                 word_starts.1.clear();
-                if let Some(shape) = buffer.lines[run.line_i].shape_opt() {
+                if let Some(shape) = lines.shape(run.line_i) {
                     let words = shape.spans.iter().flat_map(|span| &span.words);
                     word_starts
                         .1
@@ -5692,6 +5731,116 @@ fn shape_segment_chunk(
     (DocY::from(height), resume.map(|(_, at)| at))
 }
 
+/// The lines of a chunk once shaped. The shaper reads the direction of
+/// a paragraph in the first strong character of the text it is given,
+/// and has no setting for it. A chunk that reads as its paragraph does
+/// is shaped in a buffer. One that would read the other way, a line
+/// after a hard break, a chunk of a long paragraph or a line under a
+/// forced direction, is one line shaped with the direction given
+/// (`fonts::shape_line`) and laid out by the shaper's own layout.
+enum ChunkLines {
+    Shaper(Buffer),
+    Given {
+        text: String,
+        shape: ShapeLine,
+        rows: Vec<LayoutLine>,
+        line_height: f32,
+    },
+}
+
+impl ChunkLines {
+    /// How many lines of text the chunk has. A buffer starts a line at
+    /// each paragraph separator of its text.
+    fn count(&self) -> usize {
+        match self {
+            ChunkLines::Shaper(buffer) => buffer.lines.len(),
+            ChunkLines::Given { .. } => 1,
+        }
+    }
+
+    fn text(&self, line: usize) -> &str {
+        match self {
+            ChunkLines::Shaper(buffer) => buffer.lines[line].text(),
+            ChunkLines::Given { text, .. } => text,
+        }
+    }
+
+    fn shape(&self, line: usize) -> Option<&ShapeLine> {
+        match self {
+            ChunkLines::Shaper(buffer) => buffer.lines[line].shape_opt(),
+            ChunkLines::Given { shape, .. } => Some(shape),
+        }
+    }
+
+    /// The visual lines, from the top.
+    fn rows(&self) -> ChunkRows<'_> {
+        match self {
+            ChunkLines::Shaper(buffer) => ChunkRows::Shaper(buffer.layout_runs()),
+            ChunkLines::Given {
+                text,
+                shape,
+                rows,
+                line_height,
+            } => ChunkRows::Given {
+                text,
+                rtl: shape.rtl,
+                rows: rows.iter(),
+                line_height: *line_height,
+                top: 0.0,
+            },
+        }
+    }
+}
+
+/// The visual lines of a chunk (`ChunkLines::rows`).
+enum ChunkRows<'a> {
+    Shaper(LayoutRunIter<'a>),
+    Given {
+        text: &'a str,
+        rtl: bool,
+        rows: std::slice::Iter<'a, LayoutLine>,
+        line_height: f32,
+        top: f32,
+    },
+}
+
+impl<'a> Iterator for ChunkRows<'a> {
+    type Item = LayoutRun<'a>;
+
+    fn next(&mut self) -> Option<LayoutRun<'a>> {
+        match self {
+            ChunkRows::Shaper(rows) => rows.next(),
+            ChunkRows::Given {
+                text,
+                rtl,
+                rows,
+                line_height,
+                top,
+            } => {
+                // The top and the baseline of a row, counted as a
+                // buffer counts those of its own (`LayoutRunIter`).
+                let row = rows.next()?;
+                let line_height = row.line_height_opt.unwrap_or(*line_height);
+                let line_top = *top;
+                let glyph_height = row.max_ascent + row.max_descent;
+                let centering_offset = (line_height - glyph_height) / 2.0;
+                let line_y = line_top + centering_offset + row.max_ascent;
+                *top += line_height;
+                Some(LayoutRun {
+                    line_i: 0,
+                    text,
+                    rtl: *rtl,
+                    glyphs: &row.glyphs,
+                    line_y,
+                    line_top,
+                    line_height,
+                    line_w: row.w,
+                })
+            }
+        }
+    }
+}
+
 /// The visual line where a chunk that leaves its end to the next chunk
 /// stops, and that line's first byte in the segment. It is the chunk's
 /// last line when that line starts on a byte no earlier line holds.
@@ -5702,11 +5851,11 @@ fn shape_segment_chunk(
 /// glyph, or when no line after the first starts on a byte of its own
 /// (one cluster from the first line to the last): the chunk keeps its
 /// lines and the next chunk starts at the cut.
-fn resume_line(buffer: &Buffer, line_offsets: &[u32], chunk_base: u32) -> Option<(usize, u32)> {
+fn resume_line(rows: ChunkRows, line_offsets: &[u32], chunk_base: u32) -> Option<(usize, u32)> {
     let mut held = chunk_base;
     let mut resume = None;
     let mut last_has_glyphs = false;
-    for (visual_line, run) in buffer.layout_runs().enumerate() {
+    for (visual_line, run) in rows.enumerate() {
         let base = line_offsets[run.line_i];
         let first = run.glyphs.iter().map(|g| base + g.start as u32).min();
         last_has_glyphs = first.is_some();

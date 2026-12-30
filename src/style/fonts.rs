@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 use cosmic_text::{
     Attrs, AttrsList, Color, Family, FontSystem, Hinting, LayoutGlyph, ShapeLine, ShapeSpan,
-    Shaping, Style, SwashCache, Weight, Wrap,
+    ShapeWord, Shaping, Style, SwashCache, Weight, Wrap,
 };
 use unicode_bidi::Level;
 
@@ -146,21 +146,44 @@ pub fn shapable(text: &str) -> std::borrow::Cow<'_, str> {
     {
         return std::borrow::Cow::Borrowed(text);
     }
-    std::borrow::Cow::Owned(
-        text.chars()
-            .map(|c| {
-                if c.is_ascii() && is_control_byte(c as u8) {
-                    ' '
-                } else if matches!(c, '\u{2028}' | '\u{2029}') {
-                    '\u{2003}'
-                } else if is_c1_control(c) {
-                    '\u{a0}'
-                } else {
-                    c
-                }
-            })
-            .collect(),
-    )
+    std::borrow::Cow::Owned(text.chars().map(shapable_char).collect())
+}
+
+/// The character the shaper gets for `c` (`shapable`).
+fn shapable_char(c: char) -> char {
+    if c.is_ascii() && is_control_byte(c as u8) {
+        ' '
+    } else if matches!(c, '\u{2028}' | '\u{2029}') {
+        '\u{2003}'
+    } else if is_c1_control(c) {
+        '\u{a0}'
+    } else {
+        c
+    }
+}
+
+/// Whether a paragraph reads right to left, by the rule of the Unicode
+/// bidirectional algorithm (P2 and P3): the direction of its first
+/// strong character outside an isolate, left to right when it has
+/// none. `texts` are the paragraph's pieces in order, read as the
+/// shaper gets them. It is what the shaper reads for a line it shapes
+/// (`ShapeLine::new`).
+pub(crate) fn paragraph_rtl<'a>(texts: impl IntoIterator<Item = &'a str>) -> bool {
+    use unicode_bidi::BidiClass::{AL, B, FSI, L, LRI, PDI, R, RLI};
+    let mut isolates = 0_usize;
+    for text in texts {
+        for c in text.chars() {
+            match unicode_bidi::bidi_class(shapable_char(c)) {
+                LRI | RLI | FSI => isolates += 1,
+                PDI if isolates > 0 => isolates -= 1,
+                L if isolates == 0 => return false,
+                R | AL if isolates == 0 => return true,
+                B => isolates = 0,
+                _ => {}
+            }
+        }
+    }
+    false
 }
 
 /// A control of the C1 set, U+0080 to U+009F: two bytes, no glyph.
@@ -308,7 +331,7 @@ pub fn shape(
                 level,
                 Shaping::Advanced,
             );
-            tab_stops(&mut span, text);
+            tab_stops(std::slice::from_mut(&mut span), text);
             ShapeLine {
                 rtl,
                 spans: vec![span],
@@ -383,21 +406,162 @@ pub fn shape_part(
     shaped
 }
 
-/// Ends each tab of a span at the next tab stop, counted from the
-/// start of the text. The shaper does it for a line it builds
-/// (`ShapeLine::build`), which a span built alone does not go through.
-fn tab_stops(span: &mut ShapeSpan, text: &str) {
+/// Ends each tab of a line's spans at the next tab stop, counted from
+/// the start of the text. The shaper does it for a line it builds
+/// (`ShapeLine::build`), which spans built here do not go through.
+fn tab_stops(spans: &mut [ShapeSpan], text: &str) {
     let mut x = 0.0;
-    for word in &mut span.words {
-        for glyph in &mut word.glyphs {
-            if text.get(glyph.start..glyph.end) == Some("\t") {
-                let tab = f32::from(TAB_WIDTH) * glyph.x_advance;
-                let stop = ((x / tab).floor() + 1.0) * tab;
-                glyph.x_advance = stop - x;
+    for span in spans {
+        for word in &mut span.words {
+            for glyph in &mut word.glyphs {
+                if text.get(glyph.start..glyph.end) == Some("\t") {
+                    let tab = f32::from(TAB_WIDTH) * glyph.x_advance;
+                    let stop = ((x / tab).floor() + 1.0) * tab;
+                    glyph.x_advance = stop - x;
+                }
+                x += glyph.x_advance;
             }
-            x += glyph.x_advance;
         }
     }
+}
+
+/// Shapes a line of a paragraph whose direction is given. The shaper
+/// reads a paragraph's direction in the line's own first strong
+/// character and has no setting for it, so a line after a hard break,
+/// a chunk of a long paragraph and a line under a forced direction can
+/// read another way than their paragraph. The Unicode rules let the
+/// host give the direction (HL1).
+///
+/// The line is built as the shaper builds one (`ShapeLine::build`): a
+/// span for each stretch of one level, each shaped at its level, then
+/// the tab stops. The levels are those of the bidirectional algorithm
+/// with the direction given. For the direction the shaper reads, the
+/// line is the shaper's own, glyph for glyph, and the test
+/// `a_line_shaped_in_the_direction_it_reads_is_the_shaper_s` holds it
+/// there. The shaper's own layout then wraps, aligns and orders it.
+pub fn shape_line(fonts: &mut FontStore, text: &str, attrs: &AttrsList, rtl: bool) -> ShapeLine {
+    let base = if rtl { Level::rtl() } else { Level::ltr() };
+    let bidi = unicode_bidi::BidiInfo::new(text, Some(base));
+    let mut spans = Vec::new();
+    for paragraph in &bidi.paragraphs {
+        let range = paragraph.range.clone();
+        let levels = row_end_levels(&bidi, paragraph.level);
+        let mut start = range.start;
+        let mut level = levels[start];
+        for (at, &next) in levels.iter().enumerate().take(range.end).skip(start + 1) {
+            if next != level {
+                spans.push(ShapeSpan::new(
+                    &mut fonts.font_system,
+                    text,
+                    attrs,
+                    start..at,
+                    rtl,
+                    level,
+                    Shaping::Advanced,
+                ));
+                start = at;
+                level = next;
+            }
+        }
+        spans.push(ShapeSpan::new(
+            &mut fonts.font_system,
+            text,
+            attrs,
+            start..range.end,
+            rtl,
+            level,
+            Shaping::Advanced,
+        ));
+    }
+    tab_stops(&mut spans, text);
+    ShapeLine {
+        rtl,
+        spans,
+        metrics_opt: attrs.defaults().metrics_opt.map(Into::into),
+    }
+}
+
+/// Ends a span of `line` before each of its words wider than `width`,
+/// in a span that reads the other way than its paragraph, so that such
+/// a word opens its span. The shaper's layout wraps a word wider than
+/// the line glyph by glyph, and in such a span it drops the word's
+/// first row when a word of the span is before it on the row
+/// (`ShapeLine::layout_to_buffer` of cosmic-text 0.17.2, the wrap of a
+/// span of "incongruent directions"): the letters of that row are on
+/// no line. It wraps a word that opens its span whole. Two spans of
+/// one level side by side are one stretch for the order of a line,
+/// which the page decides itself (`line_runs`). `size` is the font
+/// size the line is laid out at.
+pub fn open_spans_at_wide_words(line: &mut ShapeLine, size: f32, width: f32) {
+    let wide = |word: &ShapeWord| word.width(size) > width;
+    if !line
+        .spans
+        .iter()
+        .any(|span| span.level.is_rtl() != line.rtl && span.words.iter().any(wide))
+    {
+        return;
+    }
+    let mut spans = Vec::with_capacity(line.spans.len() + 1);
+    for span in std::mem::take(&mut line.spans) {
+        if span.level.is_rtl() == line.rtl {
+            spans.push(span);
+            continue;
+        }
+        // The words of such a span are kept from the last to the first:
+        // a part ends with the word that opens it.
+        let level = span.level;
+        let mut parts: Vec<Vec<ShapeWord>> = Vec::new();
+        let mut part = Vec::new();
+        for word in span.words {
+            let opens = wide(&word);
+            part.push(word);
+            if opens {
+                parts.push(std::mem::take(&mut part));
+            }
+        }
+        if !part.is_empty() {
+            parts.push(part);
+        }
+        spans.extend(
+            parts
+                .into_iter()
+                .rev()
+                .map(|words| ShapeSpan { level, words }),
+        );
+    }
+    line.spans = spans;
+}
+
+/// The level of each byte of a text, the blanks that end it and its
+/// separators put back at the level of the paragraph (rule L1), as the
+/// shaper does for a line it builds (`ShapeLine::adjust_levels`).
+fn row_end_levels(bidi: &unicode_bidi::BidiInfo, paragraph: Level) -> Vec<Level> {
+    use unicode_bidi::BidiClass::{B, BN, FSI, LRE, LRI, LRO, PDF, PDI, RLE, RLI, RLO, S, WS};
+    let mut levels = bidi.levels.clone();
+    let mut reset_from = Some(0);
+    let mut reset_to = None;
+    for (at, c) in bidi.text.char_indices() {
+        match bidi.original_classes[at] {
+            RLE | LRE | RLO | LRO | PDF | BN => {}
+            B | S => {
+                reset_to = Some(at + c.len_utf8());
+                reset_from.get_or_insert(at);
+            }
+            WS | FSI | LRI | RLI | PDI => {
+                reset_from.get_or_insert(at);
+            }
+            _ => reset_from = None,
+        }
+        if let (Some(from), Some(to)) = (reset_from, reset_to) {
+            levels[from..to].fill(paragraph);
+            reset_from = None;
+            reset_to = None;
+        }
+    }
+    if let Some(from) = reset_from {
+        levels[from..].fill(paragraph);
+    }
+    levels
 }
 
 /// Splits text into byte ranges by strong script, each with the
@@ -1071,5 +1235,55 @@ mod tests {
         assert_eq!((alone, alone_rtl), (left, left_rtl));
         assert!(!left_rtl && right_rtl);
         assert_ne!(left, right, "the bracket read right to left is mirrored");
+    }
+
+    /// Lines of each kind for a direction: one script and two, digits
+    /// first, marks and brackets, tabs, blanks at both ends, isolates,
+    /// and a right-to-left script with no face of its own.
+    const DIRECTION_LINES: &[&str] = &[
+        "",
+        "   ",
+        "123",
+        "Hello (world) and [more] here.",
+        "\u{5e9}\u{5dc}\u{5d5}\u{5dd} (\u{5e2}\u{5d5}\u{5dc}\u{5dd}) \u{5d5}\u{5d2}\u{5dd} [abc] 12.5%.",
+        "iPhone \u{647}\u{648} \u{647}\u{627}\u{62a}\u{641} (\u{623}\u{628}\u{644}) 2007\u{60c} iOS 17.4.",
+        "\u{627}\u{644}\u{639}\u{631}\u{628}\u{64a}\u{629} is a language (\u{644}\u{63a}\u{629}) with 28 letters.",
+        "\u{663} + \u{664} = \u{667} in digits, and 3 + 4 = 7.",
+        "  abc\t\u{5e9}\u{5dc}\u{5d5}\u{5dd}\tdef  ",
+        "\u{5d0}\t\u{5d1} abc\tdef \u{5d2}  ",
+        "\u{2067}abc\u{2069} \u{5e9}\u{5dc}\u{5d5}\u{5dd} def",
+        "\u{2066}\u{5e9}\u{5dc}\u{5d5}\u{5dd}\u{2069} abc \u{5d0}\u{5d1}",
+        "\u{2066}abc \u{5e9}\u{5dc}\u{5d5}\u{5dd}",
+        "\u{72b}\u{720}\u{721}\u{710} abc.",
+        "abc \u{72b}\u{720}\u{721}\u{710}.",
+    ];
+
+    /// A line shaped with the direction the shaper reads for it is the
+    /// shaper's own line, glyph for glyph: `shape_line` builds a line
+    /// as the shaper does, and gives nothing else than a direction.
+    /// `paragraph_rtl` answers the direction the shaper reads.
+    #[test]
+    fn a_line_shaped_in_the_direction_it_reads_is_the_shaper_s() {
+        let mut store = FontStore::new();
+        for text in DIRECTION_LINES {
+            let mut attrs = AttrsList::new(&Attrs::new().family(Family::Name(BODY_FAMILY)));
+            for (range, family) in script_segments(text) {
+                if let Some(family) = family {
+                    attrs.add_span(range, &Attrs::new().family(Family::Name(family)));
+                }
+            }
+            let own = ShapeLine::new(
+                &mut store.font_system,
+                text,
+                &attrs,
+                Shaping::Advanced,
+                TAB_WIDTH,
+            );
+            assert_eq!(paragraph_rtl([*text]), own.rtl, "{text:?}");
+            let given = shape_line(&mut store, text, &attrs, own.rtl);
+            assert_eq!(format!("{given:?}"), format!("{own:?}"), "{text:?}");
+            let turned = shape_line(&mut store, text, &attrs, !own.rtl);
+            assert_eq!(turned.rtl, !own.rtl, "{text:?}");
+        }
     }
 }
