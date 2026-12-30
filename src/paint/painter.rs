@@ -485,14 +485,26 @@ impl<'a> Painter<'a> {
     /// thousand characters draws in the time of its shaping.
     ///
     /// The carets are the x of each character boundary, in the order
-    /// of the text and ending past the last character. The rules are
-    /// those of `boundary_x` for a line of the page: a boundary at a
-    /// glyph's start is the glyph's edge (its left edge, or its right
-    /// edge for a right-to-left glyph; the outermost edge of a cluster
-    /// drawn as several glyphs), a boundary inside a glyph's cluster (a
-    /// ligature such as fi) splits the glyph's width evenly per
-    /// character, mirrored for right to left, and a character the
+    /// of the text and ending past the last character. A boundary is
+    /// at the leading edge of the character after it, by the rules of
+    /// `boundary_x` for a line of the page: a glyph's left edge, or its
+    /// right edge for a right-to-left glyph (the outermost edge of a
+    /// cluster drawn as several glyphs). A boundary inside a glyph's
+    /// cluster (a ligature such as fi) splits the glyph's width evenly
+    /// per character, mirrored for right to left, and a character the
     /// shaper gave no glyph takes the next boundary in reading order.
+    ///
+    /// Where two directions meet, the caret is beside the text that
+    /// reads as the line, where a letter of the line's direction would
+    /// be drawn. It is at the trailing edge of the character before it
+    /// when that one reads as the line, and the next one reads the
+    /// other way or has a higher level, as a number in right-to-left
+    /// text has. The start of a line and its end count as characters
+    /// of the line's level, at its two edges. Before the 5 of `שלום 5`
+    /// the caret is at the right of the 5, and after it at the left of
+    /// the line. It is the strong caret of Pango
+    /// (`pango_layout_get_cursor_pos`), and the rule of `caret_x` for a
+    /// line of the editor, which has no levels to read.
     ///
     /// A character is between its boundary and the next boundary of
     /// its cluster. The last character of a cluster ends at the
@@ -502,20 +514,25 @@ impl<'a> Painter<'a> {
         let buffer = self.shape(text, family, size * self.scale, weight);
         let run = buffer.layout_runs().next();
         let glyphs = run.as_ref().map_or(&[][..], |r| r.glyphs);
-        // The boundary after the last character is the line's logical
-        // end: its left edge on a right-to-left line, its right edge
-        // otherwise.
-        let end = if run.as_ref().is_some_and(|r| r.rtl) {
-            glyphs.iter().map(|g| g.x).fold(f32::INFINITY, f32::min)
+        // The line starts at its right edge and ends at its left edge
+        // when it reads right to left.
+        let line_rtl = run.as_ref().is_some_and(|r| r.rtl);
+        let left = glyphs.iter().map(|g| g.x).fold(f32::INFINITY, f32::min);
+        let left = if left.is_finite() { left } else { 0.0 };
+        let right = line_width(glyphs);
+        let (start, end) = if line_rtl {
+            (right, left)
         } else {
-            line_width(glyphs)
+            (left, right)
         };
-        let end = if end.is_finite() { end } else { 0.0 };
+        let base = u8::from(line_rtl);
         let char_of = char_index_by_byte(text);
         let count = text.chars().count();
         let mut at: Vec<Option<f32>> = vec![None; count + 1];
-        // The far edge of the cluster that ends with each character.
+        // The far edge of the cluster that ends with each character,
+        // and the level of each character's glyph.
         let mut ends: Vec<Option<f32>> = vec![None; count];
+        let mut levels: Vec<Option<u8>> = vec![None; count];
         for glyph in glyphs {
             let rtl = glyph.level.is_rtl();
             let (edge, other) = if rtl {
@@ -545,21 +562,51 @@ impl<'a> Painter<'a> {
                 Some(seen) => seen.max(other),
                 None => other,
             });
+            for slot in &mut levels[from..to] {
+                slot.get_or_insert(glyph.level.number());
+            }
         }
-        let edges = (0..count)
+        // Each character that has a glyph: its level, its leading edge
+        // and its trailing edge.
+        let seats: Vec<Option<(u8, f32, f32)>> = (0..count)
             .map(|index| {
-                let near = at[index]?;
-                let far = ends[index].or(at[index + 1])?;
-                Some((near.min(far) / self.scale, near.max(far) / self.scale))
+                let lead = at[index]?;
+                let trail = ends[index].or(at[index + 1])?;
+                Some((levels[index]?, lead, trail))
             })
             .collect();
-        let mut next = end;
-        let mut carets = vec![0.0; count + 1];
-        for index in (0..=count).rev() {
-            if let Some(x) = at[index] {
-                next = x;
+        let edges = seats
+            .iter()
+            .map(|seat| {
+                let (_, lead, trail) = (*seat)?;
+                Some((lead.min(trail) / self.scale, lead.max(trail) / self.scale))
+            })
+            .collect();
+        // After each boundary: the level and the leading edge of the
+        // next character that has a glyph, or the line's end.
+        let mut after = vec![(base, end); count + 1];
+        for index in (0..count).rev() {
+            after[index] = match seats[index] {
+                Some((level, lead, _)) => (level, lead),
+                None => after[index + 1],
+            };
+        }
+        // Before each boundary: the level and the trailing edge of the
+        // last character that has a glyph, or the line's start.
+        let mut before = (base, start);
+        let mut carets = Vec::with_capacity(count + 1);
+        for (index, &(level, lead)) in after.iter().enumerate() {
+            let reads_as_line = before.0 % 2 == base;
+            let turns = level % 2 != before.0 % 2 || before.0 < level;
+            let x = if reads_as_line && turns {
+                before.1
+            } else {
+                lead
+            };
+            carets.push(x / self.scale);
+            if let Some(Some((level, _, trail))) = seats.get(index) {
+                before = (*level, *trail);
             }
-            carets[index] = next / self.scale;
         }
         LinePlaces { carets, edges }
     }
@@ -1278,7 +1325,8 @@ mod tests {
     /// A right-to-left word inside a left-to-right line: the text
     /// library keeps the glyphs of such a line in visual order, and each
     /// boundary must still find its own glyph. The letters of the word
-    /// fall from right to left between the rising Latin parts.
+    /// fall from right to left between the rising Latin parts. The
+    /// boundary before the word is after the space, at the word's left.
     #[test]
     fn the_boundaries_of_a_mixed_line_are_distinct() {
         let mut pixmap = Pixmap::new(400, 50).unwrap();
@@ -1292,8 +1340,12 @@ mod tests {
             "abc and the space rise: {at:?}"
         );
         assert!(
-            at[4..=8].windows(2).all(|w| w[0] > w[1]),
-            "the five Arabic letters fall from the right: {at:?}"
+            at[5..=8].windows(2).all(|w| w[0] > w[1]),
+            "the boundaries inside the Arabic word fall from the right: {at:?}"
+        );
+        assert!(
+            at[4] < at[8],
+            "the boundary before the word is at its left: {at:?}"
         );
         assert!(
             at[8] < at[9],
@@ -1335,8 +1387,9 @@ mod tests {
 
     /// Lines of two directions: a right-to-left word in a left-to-right
     /// line and the reverse, a number at each side, a blank at the end,
-    /// a letter of two glyphs, the ellipsis of a field's window.
-    const MIXED: [&str; 11] = [
+    /// a letter of two glyphs, the ellipsis of a field's window, a mark
+    /// with no width, letters that a face can draw as one glyph.
+    const MIXED: [&str; 13] = [
         "abc אבג def",
         "hello שלום 55",
         "שלום 55 עולם",
@@ -1348,6 +1401,8 @@ mod tests {
         "abc (אבג) def",
         "אבג abc",
         "\u{2026}אבג abc def",
+        "abc א\u{200f} def",
+        "office אבג",
     ];
 
     /// A stretch across a change of direction is drawn in two pieces
@@ -1423,6 +1478,136 @@ mod tests {
                         "{selected} px of characters: {state}"
                     );
                 }
+            }
+        }
+    }
+
+    /// Where two directions meet, the caret is beside the text that
+    /// reads as the line, where a letter of the line's direction would
+    /// be drawn: after the character before it when that one reads as
+    /// the line, before the next one otherwise. The start of a line
+    /// and its end are the line's two edges. Each place is named here
+    /// by an edge of the piece of text beside it.
+    #[test]
+    fn the_caret_where_two_directions_meet_is_beside_the_text_that_reads_as_the_line() {
+        let mut pixmap = Pixmap::new(400, 50).unwrap();
+        let mut fonts = FontStore::new();
+        let mut painter = Painter::new(&mut pixmap, &mut fonts, None, 1.0);
+        let mut check =
+            |text: &str, boundary: usize, piece: std::ops::Range<usize>, right: bool| {
+                let places = painter.places(text, BODY_FAMILY, 15.0, 400);
+                let (from, to) = places.boxes(piece.clone())[0];
+                let edge = if right { to } else { from };
+                let caret = places.carets[boundary];
+                assert!(
+                    (caret - edge).abs() < JOIN,
+                    "{text:?}, boundary {boundary}: {caret}, not {edge}, an edge of {piece:?}"
+                );
+            };
+        // A right-to-left word in a left-to-right line: before it, the
+        // caret is after the space, at the word's left. After it, the
+        // caret is before the next space, at the word's right.
+        check("abc אבג def", 4, 3..4, true);
+        check("abc אבג def", 7, 7..8, false);
+        check("abc שלום ", 4, 3..4, true);
+        check("abc שלום ", 8, 8..9, false);
+        // The number is drawn between `hello` and the word. The caret
+        // before the word and the caret before the number are both at
+        // the number's left, and the line ends at the word's right.
+        check("hello שלום 55", 6, 5..6, true);
+        check("hello שלום 55", 11, 11..13, false);
+        check("hello שלום 55", 13, 6..7, true);
+        // A number in a right-to-left line: its two sides.
+        check("שלום 55 עולם", 5, 5..7, true);
+        check("שלום 55 עולם", 7, 5..7, false);
+        // A right-to-left line that starts or ends with a number: the
+        // start is the line's right edge, and the end its left edge.
+        check("55 שלום", 0, 0..2, true);
+        check("55 שלום", 2, 0..2, false);
+        check("שלום 5", 5, 5..6, true);
+        check("שלום 5", 6, 5..6, false);
+        check("אבג abc", 4, 4..7, true);
+        check("אבג abc", 7, 4..7, false);
+        // Arabic-Indic digits read left to right at a higher level, and
+        // are drawn at the right of the word that follows them: before
+        // them the caret stays after the space.
+        check("hello ١٢٣ שלום", 6, 5..6, true);
+        check("hello ١٢٣ שלום", 9, 6..9, true);
+    }
+
+    /// The carets as they were before the rule of two directions: the
+    /// leading edge of the character after each boundary.
+    fn leading_edges(painter: &mut Painter, text: &str, family: &str, size: f32) -> Vec<f32> {
+        let buffer = painter.shape(text, family, size * painter.scale, 400);
+        let run = buffer.layout_runs().next();
+        let glyphs = run.as_ref().map_or(&[][..], |r| r.glyphs);
+        let end = if run.as_ref().is_some_and(|r| r.rtl) {
+            glyphs.iter().map(|g| g.x).fold(f32::INFINITY, f32::min)
+        } else {
+            line_width(glyphs)
+        };
+        let end = if end.is_finite() { end } else { 0.0 };
+        let char_of = char_index_by_byte(text);
+        let count = text.chars().count();
+        let mut at: Vec<Option<f32>> = vec![None; count + 1];
+        for glyph in glyphs {
+            let rtl = glyph.level.is_rtl();
+            let edge = if rtl { glyph.x + glyph.w } else { glyph.x };
+            let (from, to) = (char_of[glyph.start], char_of[glyph.end]);
+            at[from] = Some(match at[from] {
+                Some(seen) if rtl => seen.max(edge),
+                Some(seen) => seen.min(edge),
+                None => edge,
+            });
+            let total = (to - from).max(1) as f32;
+            for (within, slot) in at[from + 1..to].iter_mut().enumerate() {
+                if slot.is_none() {
+                    let frac = (within + 1) as f32 / total;
+                    *slot = Some(if rtl {
+                        glyph.x + glyph.w * (1.0 - frac)
+                    } else {
+                        glyph.x + glyph.w * frac
+                    });
+                }
+            }
+        }
+        let mut next = end;
+        let mut out = vec![0.0; count + 1];
+        for index in (0..=count).rev() {
+            if let Some(x) = at[index] {
+                next = x;
+            }
+            out[index] = next / painter.scale;
+        }
+        out
+    }
+
+    /// On a line of one direction the rule of two directions moves no
+    /// caret: each is the leading edge of the next character, to the
+    /// last bit. A line of digits alone is such a line.
+    #[test]
+    fn the_carets_of_a_line_of_one_direction_are_the_leading_edges() {
+        let lines = [
+            "",
+            "hello world",
+            "office affine",
+            "e\u{301}cole",
+            "12345",
+            "مقدمة ابن خلدون",
+            "שלום עולם",
+            "٠١٢٣٤",
+            "日本語のテキスト",
+            "👨\u{200d}👩\u{200d}👧 family",
+            "abc\u{2028}def",
+        ];
+        for scale in [1.0, 1.25] {
+            let mut pixmap = Pixmap::new(400, 50).unwrap();
+            let mut fonts = FontStore::new();
+            let mut painter = Painter::new(&mut pixmap, &mut fonts, None, scale);
+            for text in lines {
+                let carets = painter.places(text, BODY_FAMILY, 15.0, 400).carets;
+                let before = leading_edges(&mut painter, text, BODY_FAMILY, 15.0);
+                assert_eq!(carets, before, "{text:?} at a scale of {scale}");
             }
         }
     }

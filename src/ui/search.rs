@@ -1916,6 +1916,59 @@ mod tests {
         assert!(!selected((at[10] + at[11]) / 2.0), "the middle of d");
     }
 
+    /// The caret before a right-to-left word in a left-to-right line is
+    /// at the word's left, after the space. A click there puts the
+    /// caret before the word, and a click at the word's right puts it
+    /// after the word.
+    #[test]
+    fn a_click_beside_a_right_to_left_word_puts_the_caret_on_that_side() {
+        let mut fonts = FontStore::new();
+        let theme = Theme::default_dark();
+        let text = "abc אבג def";
+        let mut field = TextField::new(text.to_string());
+        let mut pixmap = Pixmap::new(200, 40).unwrap();
+        let mut painter = Painter::new(&mut pixmap, &mut fonts, None, 1.0);
+        let word = painter
+            .places(text, CODE_FAMILY, QUERY_SIZE, 400)
+            .boxes(4..7)[0];
+        let mut draw = |field: &TextField| {
+            draw_field(
+                &mut painter,
+                &theme,
+                field,
+                10.0,
+                10.0,
+                180.0,
+                "",
+                true,
+                true,
+                0,
+                None,
+            )
+        };
+        let now = std::time::Instant::now();
+        let view = draw(&field);
+        field.click(word.0, &view.offsets, now);
+        assert_eq!(field.caret(), 4, "before א, the word's first letter");
+        let view = draw(&field);
+        assert!(
+            (view.caret[0] - (10.0 + word.0 + 1.0)).abs() < 0.01,
+            "drawn at the word's left: {} against {}",
+            view.caret[0],
+            10.0 + word.0 + 1.0
+        );
+        let later = now + std::time::Duration::from_secs(5);
+        field.click(word.1, &view.offsets, later);
+        assert_eq!(field.caret(), 10, "after ג, the word's last letter");
+        let view = draw(&field);
+        assert!(
+            (view.caret[0] - (10.0 + word.1 + 1.0)).abs() < 0.01,
+            "drawn at the word's right: {} against {}",
+            view.caret[0],
+            10.0 + word.1 + 1.0
+        );
+    }
+
     /// Two boxes of a selection with a thin letter between them: each
     /// takes half the gap. No pixel is painted twice, which a selection
     /// color that is not opaque would show.
