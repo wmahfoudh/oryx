@@ -2263,6 +2263,7 @@ dependencies = [
  "toml",
  "ttf-parser",
  "unicode-bidi",
+ "unicode-bidi-mirroring",
  "unicode-linebreak",
  "unicode-normalization",
  "unicode-properties",

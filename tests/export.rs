@@ -921,6 +921,27 @@ fn text_its_codes_can_say_has_no_actual_text() {
     }
 }
 
+/// A bracket of right-to-left text is drawn with the glyph of its
+/// mirror, and is copied as it was typed, whether the left-to-right
+/// text used that glyph before it or after it. The bracket follows a
+/// Latin word, which puts it in the face of the left-to-right line.
+#[test]
+fn a_bracket_of_right_to_left_text_is_copied_as_typed() {
+    let hebrew = "\u{5e9}\u{5dc}\u{5d5}\u{5dd} abc) \u{5e2}\u{5d5}\u{5dc}\u{5dd}.";
+    for (source, wanted) in [
+        (format!("Text (first here.\n\n{hebrew}"), "()"),
+        (format!("{hebrew}\n\nText (last here."), ")("),
+    ] {
+        let text = copied(&source);
+        assert_eq!(
+            only(&text, |c| c == '(' || c == ')'),
+            wanted,
+            "{source:?} gave {text:?}"
+        );
+        assert_eq!(actual_texts(&source), 0, "{source:?}");
+    }
+}
+
 /// In right-to-left text nothing is written with an actual text:
 /// readers put the characters of such a span in reverse. Two
 /// characters no font has, of the Hebrew block, so that their boxes

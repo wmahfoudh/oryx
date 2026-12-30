@@ -163,10 +163,17 @@ const WEIGHT: ttf_parser::Tag = ttf_parser::Tag::from_bytes(b"wght");
 /// sets a variable face at the weight the text asks, so two weights of
 /// one file are two fonts, each cut from the file at its weight. A
 /// face with no weight axis is one font whatever the text asks.
+///
+/// `mirror` is the second font of a face, the font of its mirrored
+/// characters. In right-to-left text the shaper draws a bracket with
+/// the glyph of its mirror, and a code says one text. In this font the
+/// code of that glyph says the bracket typed. In the first font it
+/// says the bracket the glyph is drawn for in left-to-right text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct Embedded {
     face: FaceId,
     weight: Option<u16>,
+    mirror: bool,
 }
 
 /// A font the export needs, the glyphs it must carry, what they say and
@@ -207,22 +214,39 @@ impl FaceUse {
     }
 }
 
-/// One glyph to write: its code in the subset of its face, where it
+/// One glyph to write: its code in the subset of its font, where it
 /// sits, and how far the reader's pen moves after it, which is the
 /// width the font records for the code, not the width of this use.
+/// `mirror` is true for a glyph of the font of the face's mirrored
+/// characters.
 struct Shown {
     cid: u16,
     x: f32,
     width: f32,
+    mirror: bool,
 }
 
-/// The glyphs of a segment to write, the font they are of, and the
+/// The glyphs of a segment to write, the fonts they are of, and the
 /// groups among them that are written with their actual text: the
-/// glyphs of the group and its characters.
+/// glyphs of the group and its characters. `fonts` has the first font
+/// of the face, then the font of its mirrored characters, each with
+/// its number among the fonts of the PDF. A font no glyph of the
+/// segment is of is None.
 struct Written {
-    font: Embedded,
+    fonts: [Option<(Embedded, usize)>; 2],
     glyphs: Vec<Shown>,
     spans: Vec<(std::ops::Range<usize>, String)>,
+}
+
+impl Written {
+    /// Adds the fonts of the glyphs to `used`, the fonts of a page.
+    fn note(&self, used: &mut Vec<Embedded>) {
+        for (font, _) in self.fonts.iter().flatten() {
+            if !used.contains(font) {
+                used.push(*font);
+            }
+        }
+    }
 }
 
 /// One shaped glyph: what to draw, where it sits, how far it advances,
@@ -528,12 +552,9 @@ impl Builder {
             if ids.glyphs.is_empty() {
                 continue;
             }
-            if !used.contains(&ids.font) {
-                used.push(ids.font);
-            }
-            let index = self.faces[&ids.font].index;
+            ids.note(used);
             let baseline = device_y(segment.baseline, top, geometry);
-            show(content, &segment, &ids, index, baseline);
+            show(content, &segment, &ids, baseline);
         }
     }
 
@@ -590,12 +611,9 @@ impl Builder {
             if ids.glyphs.is_empty() {
                 continue;
             }
-            if !used.contains(&ids.font) {
-                used.push(ids.font);
-            }
-            let index = self.faces[&ids.font].index;
+            ids.note(used);
             let baseline = device_y(segment.baseline, page.top, geometry);
-            show(content, &segment, &ids, index, baseline);
+            show(content, &segment, &ids, baseline);
         }
     }
 
@@ -801,11 +819,8 @@ impl Builder {
             if ids.glyphs.is_empty() {
                 continue;
             }
-            if !used.contains(&ids.font) {
-                used.push(ids.font);
-            }
-            let index = self.faces[&ids.font].index;
-            show(content, segment, &ids, index, baseline);
+            ids.note(used);
+            show(content, segment, &ids, baseline);
         }
     }
 
@@ -826,6 +841,11 @@ impl Builder {
     ///   hyphen-minus a hyphen-minus, whatever used them first: the
     ///   shaper draws a space the face lacks with the space's glyph,
     ///   and a face can give another space or hyphen the same glyph;
+    /// - a glyph of a right-to-left run that says one character and is
+    ///   the glyph of that character's mirror, a bracket as the shaper
+    ///   draws it there, is of the font of the face's mirrored
+    ///   characters (`Embedded::mirror`), where its code says the
+    ///   character typed;
     /// - any other code keeps what its first use says, nothing
     ///   included; a glyph drawn for no character, a piece of a
     ///   formula, leaves its code as it is.
@@ -905,24 +925,60 @@ impl Builder {
         }
         if said.is_empty() {
             return Written {
-                font,
+                fonts: [None, None],
                 glyphs: Vec::new(),
                 spans: Vec::new(),
             };
         }
-        let count = self.faces.len();
-        let alloc = &mut self.alloc;
-        let entry = self.faces.entry(font).or_insert_with(|| FaceUse {
-            remapper: GlyphRemapper::new(),
-            text: Vec::new(),
-            widths: Vec::new(),
-            id: alloc.next(),
-            index: count,
-        });
+        // Which glyphs are of the font of the mirrored characters:
+        // none in a segment that reads left to right, and the list is
+        // then empty.
+        let mirrored: Vec<bool> = if glyphs.iter().any(|glyph| glyph.rtl) {
+            said.iter()
+                .map(|(index, own)| {
+                    let glyph = &glyphs[*index];
+                    glyph.rtl
+                        && own
+                            .as_deref()
+                            .and_then(mirror_of)
+                            .is_some_and(|other| nominal(other) == Some(glyph.id))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let second = Embedded {
+            mirror: true,
+            ..font
+        };
+        // A font no glyph of the segment is of is not recorded.
+        let needed = [
+            mirrored.is_empty() || mirrored.contains(&false),
+            mirrored.contains(&true),
+        ];
+        for (font, needed) in [font, second].into_iter().zip(needed) {
+            if needed {
+                let count = self.faces.len();
+                let alloc = &mut self.alloc;
+                self.faces.entry(font).or_insert_with(|| FaceUse {
+                    remapper: GlyphRemapper::new(),
+                    text: Vec::new(),
+                    widths: Vec::new(),
+                    id: alloc.next(),
+                    index: count,
+                });
+            }
+        }
+        let mut uses = self.faces.get_disjoint_mut([&font, &second]);
         let shown: Vec<Shown> = said
             .into_iter()
-            .map(|(index, own)| {
+            .enumerate()
+            .map(|(place, (index, own))| {
                 let glyph = &glyphs[index];
+                let mirror = mirrored.get(place).copied().unwrap_or(false);
+                let entry = uses[usize::from(mirror)]
+                    .as_deref_mut()
+                    .expect("recorded above");
                 let cid = entry.remapper.remap(glyph.id);
                 let at = entry.slot(cid);
                 let says = if Some(glyph.id) == space {
@@ -957,6 +1013,7 @@ impl Builder {
                     cid,
                     x: glyph.x,
                     width: recorded * segment.size / GLYPH_UNITS,
+                    mirror,
                 }
             })
             .collect();
@@ -966,6 +1023,8 @@ impl Builder {
                 if rtl || count == 0 || wanted.is_empty() {
                     return None;
                 }
+                // A group that reads left to right is of the first font.
+                let entry = uses[0].as_deref()?;
                 let codes = shown[first..first + count]
                     .iter()
                     .map(|glyph| entry.said(glyph.cid).unwrap_or(""));
@@ -979,8 +1038,17 @@ impl Builder {
                 Some((first + range.start..first + range.end, text))
             })
             .collect();
+        let number = |at: usize| {
+            uses[at]
+                .as_deref()
+                .filter(|_| needed[at])
+                .map(|entry| entry.index)
+        };
         Written {
-            font,
+            fonts: [
+                number(0).map(|number| (font, number)),
+                number(1).map(|number| (second, number)),
+            ],
             glyphs: shown,
             spans,
         }
@@ -996,6 +1064,7 @@ impl Builder {
         Embedded {
             face,
             weight: axis.map(|(lightest, boldest)| weight.clamp(lightest, boldest)),
+            mirror: false,
         }
     }
 
@@ -1753,6 +1822,18 @@ fn drawn_in_parts(
     (!found.is_empty()).then_some((found, lost))
 }
 
+/// The mirror of the one character of `text`: None for a text of
+/// several characters, and for a character that has no mirror. The
+/// shaper draws a character of right-to-left text with the glyph of its
+/// mirror, where the face has that glyph.
+fn mirror_of(text: &str) -> Option<char> {
+    let mut chars = text.chars();
+    let (c, None) = (chars.next()?, chars.next()) else {
+        return None;
+    };
+    unicode_bidi_mirroring::get_mirrored(c)
+}
+
 /// How far the pen moves back before each glyph of a segment that
 /// starts at `start`, in thousandths of the size, as the array of `TJ`
 /// takes it. None where the pen is at the glyph's place already.
@@ -1837,16 +1918,22 @@ fn span_of(says: &[&str], wanted: &str) -> Option<(std::ops::Range<usize>, Strin
 ///
 /// A group written with its actual text is an array of its own between
 /// `/Span <</ActualText ...>> BDC` and `EMC`: the pen goes on from one
-/// array to the next, so the places are those of one array.
-fn show(content: &mut Content, segment: &Segment, ids: &Written, index: usize, baseline: f32) {
+/// array to the next, so the places are those of one array. The font
+/// changes inside the text object where a glyph is of the other font
+/// of its face, and the pen goes on there too.
+fn show(content: &mut Content, segment: &Segment, ids: &Written, baseline: f32) {
     let (glyphs, mut spans) = (&ids.glyphs, ids.spans.iter().peekable());
     if glyphs.is_empty() {
         return;
     }
-    let name = font_name(index);
+    let name = |mirror: bool| {
+        let font = ids.fonts[usize::from(mirror)].map_or(0, |(_, number)| number);
+        font_name(font)
+    };
+    let mut mirror = glyphs[0].mirror;
     content.begin_text();
     set_fill(content, segment.color);
-    content.set_font(Name(name.as_bytes()), segment.size);
+    content.set_font(Name(name(mirror).as_bytes()), segment.size);
     content.set_text_matrix([1.0, 0.0, 0.0, 1.0, segment.x, baseline]);
     // The pen walks by the advances the reader will use, so a number
     // appears only where shaping put a glyph elsewhere.
@@ -1865,16 +1952,30 @@ fn show(content: &mut Content, segment: &Segment, ids: &Written, index: usize, b
                 .properties()
                 .actual_text(TextStr(text));
         }
-        let mut positioned = content.show_positioned();
-        let mut items = positioned.items();
-        for (glyph, back) in glyphs[at..to].iter().zip(&backs[at..to]) {
-            if let Some(back) = back {
-                items.adjust(*back);
+        // The glyphs of one font are one array.
+        let mut from = at;
+        while from < to {
+            if glyphs[from].mirror != mirror {
+                mirror = !mirror;
+                content.set_font(Name(name(mirror).as_bytes()), segment.size);
             }
-            items.show(Str(&glyph.cid.to_be_bytes()));
+            let same = glyphs[from..to]
+                .iter()
+                .take_while(|glyph| glyph.mirror == mirror)
+                .count();
+            let mut positioned = content.show_positioned();
+            let mut items = positioned.items();
+            let end = from + same;
+            for (glyph, back) in glyphs[from..end].iter().zip(&backs[from..end]) {
+                if let Some(back) = back {
+                    items.adjust(*back);
+                }
+                items.show(Str(&glyph.cid.to_be_bytes()));
+            }
+            items.finish();
+            positioned.finish();
+            from = end;
         }
-        items.finish();
-        positioned.finish();
         if actual.is_some() {
             content.end_marked_content();
         }
@@ -2190,6 +2291,11 @@ mod tests {
     use super::*;
     use crate::export::{Orientation, PageSize};
 
+    /// The first font of the face a segment was written with.
+    fn first_font(fonts: &[Option<(Embedded, usize)>; 2]) -> Embedded {
+        fonts[0].expect("a glyph of the first font").0
+    }
+
     /// `split` with a face whose character map gives `x` glyph 10, a
     /// combining macron glyph 11, the Arabic fatha glyph 12, the
     /// Devanagari letter ka glyph 13 and its vowel sign i glyph 14.
@@ -2345,7 +2451,7 @@ mod tests {
             }
             let written = builder.register(&fonts, segment, text);
             let ids = written.glyphs;
-            let use_ = &builder.faces[&written.font];
+            let use_ = &builder.faces[&first_font(&written.fonts)];
             let mut pen = segment.x;
             for (glyph, back) in ids.iter().zip(adjustments(&ids, segment.x, segment.size)) {
                 if let Some(back) = back {
@@ -2406,7 +2512,11 @@ mod tests {
         assert_eq!(first.spans, [(1..2, String::new())]);
         let second = builder.register(&fonts, &segment(&[z]), "z");
         assert_eq!(second.spans, [(0..1, "z".to_string())]);
-        let use_ = &builder.faces[&Embedded { face, weight: None }];
+        let use_ = &builder.faces[&Embedded {
+            face,
+            weight: None,
+            mirror: false,
+        }];
         assert_eq!(use_.said(first.glyphs[0].cid), Some("q"));
         assert_eq!(use_.said(first.glyphs[1].cid), Some(""));
     }
@@ -2556,7 +2666,11 @@ mod tests {
         assert!(pieces.spans.is_empty(), "{:?}", pieces.spans);
         let typed = builder.register(&fonts, &segment(&[z], 1), "z");
         assert!(typed.spans.is_empty(), "{:?}", typed.spans);
-        let use_ = &builder.faces[&Embedded { face, weight: None }];
+        let use_ = &builder.faces[&Embedded {
+            face,
+            weight: None,
+            mirror: false,
+        }];
         assert_eq!(use_.said(typed.glyphs[0].cid), Some("z"));
         assert_eq!(use_.said(pieces.glyphs[0].cid), None);
     }
@@ -2660,7 +2774,7 @@ mod tests {
             assert_eq!(segments.len(), 1, "one face draws the word");
             segments[0].weight = weight;
             let written = builder.register(&fonts, &segments[0], "plain");
-            assert_eq!(written.font.weight, None);
+            assert_eq!(first_font(&written.fonts).weight, None);
         }
         assert_eq!(builder.faces.len(), 1);
     }
@@ -2712,8 +2826,12 @@ mod tests {
             segments[0].weight = asked;
             let segment = &segments[0];
             let written = builder.register(&fonts, segment, "HHHHHH");
-            assert_eq!(written.font.weight, Some(kept), "weight {asked}");
-            let recorded = builder.faces[&written.font]
+            assert_eq!(
+                first_font(&written.fonts).weight,
+                Some(kept),
+                "weight {asked}"
+            );
+            let recorded = builder.faces[&first_font(&written.fonts)]
                 .width(written.glyphs[0].cid)
                 .unwrap();
             let wanted = advance_at(&fonts, kept, segment.glyphs[0].id);
