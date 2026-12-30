@@ -803,7 +803,7 @@ fn a_formula_in_a_cell_typesets_a_control_word_as_its_script() {
 #[test]
 fn a_formula_in_a_cell_sits_on_the_text_s_line() {
     let (doc, l) = lay2("| a |\n|---|\n| energy $E=mc^2$ inline |\n", 800.0);
-    let energy = find_text(&l, &doc, "energy");
+    let energy = find_word(&l, &doc, "energy");
     let after = l
         .runs
         .iter()
@@ -812,8 +812,8 @@ fn a_formula_in_a_cell_sits_on_the_text_s_line() {
     let first = l.math_glyphs.iter().map(|g| g.x).fold(f32::MAX, f32::min);
     let right = l.math_glyphs.iter().map(|g| g.right).fold(0.0, f32::max);
     assert!(
-        first > energy.x + energy.width,
-        "the formula after the word"
+        l.run_text(&doc, energy).ends_with(' ') && first >= energy.x + energy.width - 0.01,
+        "the formula after the word and its space"
     );
     assert!(after.x >= right - 0.01, "the next word after the formula");
     assert!(
@@ -1044,7 +1044,7 @@ fn a_formula_in_a_centered_paragraph_moves_with_its_line() {
         "<div align=\"center\">\n\nsome $\\frac{a}{b}$ text\n\n</div>\n",
         800.0,
     );
-    let some = find_text(&l, &doc, "some");
+    let some = find_word(&l, &doc, "some");
     let text = l
         .runs
         .iter()
@@ -1310,19 +1310,27 @@ fn a_right_to_left_cell_with_a_formula_follows_its_column_s_mark() {
             .iter()
             .find(|r| l.run_text(&doc, r).contains("مرحبا"))
             .expect("the first word");
+        // The cell is one line, set from the right: the first word,
+        // the formula, the second word.
+        let after = l
+            .runs
+            .iter()
+            .find(|r| l.run_text(&doc, r).contains("بالعالم"))
+            .expect("the second word");
+        assert!(
+            after.x + after.width <= left + 0.5 && right <= word.x + 0.5,
+            "{mark}: the formula [{left}, {right}] between its words, which end at {} and start at {}",
+            after.x + after.width,
+            word.x
+        );
         if mark == ":-:" {
             let mid = (content.0 + content.1) / 2.0;
+            let line = (after.x + word.x + word.width) / 2.0;
             assert!(
-                ((word.x + word.width / 2.0) - mid).abs() < 4.0,
-                "{mark}: the word centered at {} against {mid}",
-                word.x + word.width / 2.0
+                (line - mid).abs() < 4.0,
+                "{mark}: the line centered at {line} against {mid}"
             );
         } else {
-            assert!(
-                content.1 - right < 12.0,
-                "{mark}: the formula's row at the right: {right} against {}",
-                content.1
-            );
             assert!(
                 content.1 - (word.x + word.width) < 12.0,
                 "{mark}: the word at the right: {} against {}",
@@ -2513,7 +2521,7 @@ fn math_spans_typeset_inline_on_the_baseline() {
     let t = Theme::default_dark();
     let (doc, l) = lay2("energy $E=mc^2$ inline", 800.0);
     assert!(!l.math_glyphs.is_empty(), "the equation typesets");
-    let energy = find_text(&l, &doc, "energy");
+    let energy = find_word(&l, &doc, "energy");
     let word = l
         .runs
         .iter()
@@ -2522,8 +2530,8 @@ fn math_spans_typeset_inline_on_the_baseline() {
     let first = l.math_glyphs.iter().map(|g| g.x).fold(f32::MAX, f32::min);
     let last = l.math_glyphs.iter().map(|g| g.x).fold(0.0, f32::max);
     assert!(
-        first >= energy.x + energy.width + 5.0,
-        "the typed space before the equation survives as a word gap, gap={}",
+        l.run_text(&doc, energy).ends_with(' ') && first >= energy.x + energy.width - 0.01,
+        "the typed space before the equation is in the run before it, gap={}",
         first - (energy.x + energy.width)
     );
     assert!(word.x > last, "before the second word");
@@ -7835,7 +7843,7 @@ fn the_words_that_fit_after_an_inline_formula_stay_on_its_line() {
         .filter(|r| (r.y - first_y).abs() < 0.5)
         .map(|r| l.run_text(&doc, r))
         .collect();
-    assert_eq!(first_line, vec!["The period", " depends on the"]);
+    assert_eq!(first_line, vec!["The period ", " depends on the"]);
     let second = l
         .runs
         .iter()
@@ -7894,23 +7902,407 @@ fn arabic_words_after_an_inline_formula_overlap_nothing() {
     }
 }
 
+/// The boxes of the formulas of a layout, from the left: the left edge,
+/// the right edge, the top and the bottom of each.
+fn formula_boxes(l: &LayoutDoc) -> Vec<(f32, f32, DocY, DocY)> {
+    let mut boxes: Vec<(f32, f32, DocY, DocY)> = Vec::new();
+    for g in &l.math_glyphs {
+        let of = (g.left, g.right, g.top, g.bottom);
+        if !boxes.contains(&of) {
+            boxes.push(of);
+        }
+    }
+    boxes.sort_by(|a, b| a.0.total_cmp(&b.0));
+    boxes
+}
+
 #[test]
-fn a_right_to_left_paragraph_keeps_the_words_after_a_formula_below_its_row() {
-    // The formula opens a row of its own; the words after it went below
-    // the row before Task 281, and read after the formula there.
-    let src =
-        "يعتمد زمن الدورة $T$ على طول الخيط وعلى الجاذبية الأرضية فقط ولا شيء آخر على الإطلاق هنا.\n";
-    let (doc, l) = lay2(src, 400.0);
-    let row = l.math_glyphs.iter().map(|g| g.y).fold(0.0, DocY::max);
-    let after = l
+fn a_formula_is_in_its_line_in_a_right_to_left_paragraph() {
+    // The paragraph is one row, set from the right: each formula is at
+    // the left of the words before it and at the right of the words
+    // after it. A formula had a row of its own at the left edge, and
+    // the words after it started another row.
+    let (doc, l) = lay2("נניח ש $x>0$ אז $y=x^2$ חיובי.\n", 700.0);
+    let first = run_with(&l, &doc, "נניח");
+    let then = run_with(&l, &doc, "אז");
+    let last = run_with(&l, &doc, "חיובי");
+    for run in [then, last] {
+        assert!(
+            (run.baseline - first.baseline).abs() < 0.5,
+            "the text is one row: {} and {}",
+            run.baseline,
+            first.baseline
+        );
+    }
+    let boxes = formula_boxes(&l);
+    assert_eq!(boxes.len(), 2, "two formulas");
+    let (second, one) = (boxes[0], boxes[1]);
+    assert!(
+        then.x + then.width <= one.0 + 0.5 && one.1 <= first.x + 0.5,
+        "the first formula, {} to {}, is between its words, which end at {} and start at {}",
+        one.0,
+        one.1,
+        then.x + then.width,
+        first.x
+    );
+    assert!(
+        last.x + last.width <= second.0 + 0.5 && second.1 <= then.x + 0.5,
+        "the second formula, {} to {}, is between its words, which end at {} and start at {}",
+        second.0,
+        second.1,
+        last.x + last.width,
+        then.x
+    );
+    for (_, _, top, bottom) in boxes {
+        assert!(
+            top < first.baseline && first.baseline < bottom + 0.5,
+            "a formula is on the baseline of its row: {top} to {bottom} around {}",
+            first.baseline
+        );
+    }
+}
+
+#[test]
+fn a_right_to_left_phrase_is_one_stretch_around_a_formula() {
+    // The Hebrew words and the formula between them read right to left
+    // inside a left-to-right line. From the left: `abc`, the second
+    // Hebrew word, the formula, the first Hebrew word, `def`.
+    let (doc, l) = lay2("abc שלום $x$ עולם def\n", 700.0);
+    let abc = run_with(&l, &doc, "abc");
+    let first = run_with(&l, &doc, "שלום");
+    let second = run_with(&l, &doc, "עולם");
+    let def = run_with(&l, &doc, "def");
+    for run in [first, second, def] {
+        assert!((run.baseline - abc.baseline).abs() < 0.5, "one row");
+    }
+    let (left, right) = formula_box(&l, abc.block);
+    assert!(
+        abc.x < second.x
+            && second.x + second.width <= left + 0.5
+            && right <= first.x + 0.5
+            && first.x < def.x,
+        "from the left: abc at {}, the second word {} to {}, the formula {left} to {right}, the first word at {}, def at {}",
+        abc.x,
+        second.x,
+        second.x + second.width,
+        first.x,
+        def.x
+    );
+}
+
+#[test]
+fn a_formula_is_in_its_line_under_a_forced_direction() {
+    // A paragraph of Latin words under a forced right-to-left
+    // direction is one row at the right, the formula between its
+    // words. No words joined the formula's line there.
+    let (doc, l) = lay_dir("The value $x^2$ is small.\n", 700.0, DirectionMode::Rtl);
+    let value = run_with(&l, &doc, "value");
+    let small = run_with(&l, &doc, "small");
+    assert!(
+        (value.baseline - small.baseline).abs() < 0.5,
+        "one row: {} and {}",
+        value.baseline,
+        small.baseline
+    );
+    let (left, right) = formula_box(&l, value.block);
+    assert!(
+        value.x + value.width <= left + 0.5 && right <= small.x + 0.5,
+        "the formula, {left} to {right}, is between its words, which end at {} and start at {}",
+        value.x + value.width,
+        small.x
+    );
+    assert!(
+        small.x + small.width > 600.0,
+        "the row is at the right: it ends at {}",
+        small.x + small.width
+    );
+}
+
+#[test]
+fn a_formula_takes_its_own_width_in_its_line() {
+    // The words before the formula end where its box starts, with
+    // their space, and the words after it start where its box ends:
+    // the mark of a box has no width of its own.
+    let (doc, l) = lay2("The value $x^2$ is small.\n", 700.0);
+    let before = run_with(&l, &doc, "value");
+    let after = run_with(&l, &doc, "small");
+    let (left, right) = formula_box(&l, before.block);
+    assert!(
+        (before.x + before.width - left).abs() < 0.01 && (after.x - right).abs() < 0.01,
+        "the formula is {left} to {right}, the words end at {} and start at {}",
+        before.x + before.width,
+        after.x
+    );
+}
+
+#[test]
+fn the_spaces_of_a_justified_line_with_a_formula_are_even() {
+    // The same word before and after the formula of a full row, each
+    // with its stretched space, has one width. The spaces before a
+    // formula stayed natural, and those after it took the stretch.
+    let words = "aa bb ".repeat(2) + "$x^2$ " + &"aa bb ".repeat(30);
+    let (doc, l) = lay_justified(&format!("{}\n", words.trim_end()), 432.0);
+    let top = l.runs.iter().map(|r| r.baseline).fold(DocY::MAX, DocY::min);
+    let (left, _) = formula_box(&l, l.runs[0].block);
+    let row: Vec<&TextRun> = l
         .runs
         .iter()
-        .find(|r| l.run_text(&doc, r).contains("على طول"))
-        .expect("the words after the formula");
+        .filter(|r| (r.baseline - top).abs() < 0.5 && l.run_text(&doc, r) == "aa ")
+        .collect();
+    let before: Vec<f32> = row.iter().filter(|r| r.x < left).map(|r| r.width).collect();
+    let after: Vec<f32> = row.iter().filter(|r| r.x > left).map(|r| r.width).collect();
     assert!(
-        after.baseline > (row + 2.0),
-        "the words after the formula sit at baseline {} with the row at {row}",
-        after.baseline
+        before.len() == 2 && !after.is_empty(),
+        "the first row has the formula and words on its two sides: {before:?} and {after:?}"
+    );
+    let natural = l
+        .runs
+        .iter()
+        .filter(|r| l.run_text(&doc, r) == "aa ")
+        .map(|r| r.width)
+        .fold(f32::MAX, f32::min);
+    assert!(
+        before[0] > natural + 0.5,
+        "the first row is stretched: {} for {natural}",
+        before[0]
+    );
+    for width in before.iter().chain(&after) {
+        assert!(
+            (width - before[0]).abs() < 0.05,
+            "the words of the row have one width: {before:?} and {after:?}"
+        );
+    }
+}
+
+#[test]
+fn the_rows_after_a_formula_that_opens_a_row_keep_the_pitch_of_the_paragraph() {
+    // A formula with no room at the end of its row goes to the next
+    // row with the words after it, as a word does, and the rows of
+    // the paragraph stay one row height apart. The row under a
+    // formula that opened a row was lower by a small gap.
+    let src = "The number of the steps in the walk is $a+c+e+a+c+e$ and the text goes on for a while after the formula, long enough for a third row and for a fourth one too.\n";
+    let mut opened = 0;
+    for width in 300..=600 {
+        let (doc, l) = lay2(src, width as f32);
+        let margin = l.runs.iter().map(|r| r.x).fold(f32::MAX, f32::min);
+        let (left, _) = formula_box(&l, l.runs[0].block);
+        if (left - margin).abs() < 0.5 {
+            opened += 1;
+        }
+        let top = l.runs.iter().map(|r| r.baseline).fold(DocY::MAX, DocY::min);
+        let pitch = DocY::from(l.runs[0].line_height);
+        for run in &l.runs {
+            let rows = (run.baseline - top) / pitch;
+            assert!(
+                (rows - rows.round()).abs() < 0.001,
+                "at {width} wide, {:?} is {rows} rows under the first one",
+                l.run_text(&doc, run)
+            );
+        }
+    }
+    assert!(opened > 0, "the formula opens a row at some width");
+}
+
+#[test]
+fn a_tall_formula_moves_its_own_row_alone() {
+    // The row above the fraction's holds an underlined word, whose
+    // line stays under it. It moved down with the fraction's row.
+    let src = "The <u>underlined</u> word of the first row, and then the fraction $\\dfrac{\\dfrac{a}{b}}{c}$ on the second row of this paragraph.\n";
+    let (doc, l) = lay2(src, 520.0);
+    let word = run_with(&l, &doc, "underlined");
+    let (_, _, top, _) = formula_boxes(&l)[0];
+    assert!(
+        top > word.baseline,
+        "the fraction is under the first row: its top is {top}, the row's baseline {}",
+        word.baseline
+    );
+    let line = l
+        .rects
+        .iter()
+        .find(|r| (r.x - word.x).abs() < 0.5 && (r.width - word.width).abs() < 0.5)
+        .expect("the line under the word");
+    assert!(
+        (line.y - word.baseline - DocY::from(0.1 * word.size)).abs() < 0.5,
+        "the line is under its word: {} for a baseline of {}",
+        line.y,
+        word.baseline
+    );
+    let above = word.y + DocY::from(word.line_height);
+    assert!(
+        top >= above - 0.5,
+        "the fraction starts under the first row: {top} for {above}"
+    );
+}
+
+#[test]
+fn a_paragraph_shaped_in_chunks_places_each_formula_once() {
+    // Over a thousand pieces, a paragraph is shaped in chunks, and a
+    // chunk leaves its last row to the next one.
+    let count = 700;
+    let src: String = (0..count).map(|k| format!("w{k} $x$ ")).collect();
+    let (_, l) = lay2(&format!("{}\n", src.trim_end()), 700.0);
+    assert_eq!(l.math_glyphs.len(), count, "one glyph for each formula");
+    let mut places: Vec<(i64, i64)> = l
+        .math_glyphs
+        .iter()
+        .map(|g| ((g.x * 10.0) as i64, (g.y * 10.0) as i64))
+        .collect();
+    places.sort_unstable();
+    places.dedup();
+    assert_eq!(places.len(), count, "each formula has a place of its own");
+}
+
+/// Random paragraphs of words of one script with formulas in their
+/// lines, some glued to a word and some after a hard break, at random
+/// widths, justified or not, in each direction. Each formula of the
+/// paragraph is placed once, the runs hold each letter of its text
+/// once, no formula is over a run of its row or over another formula,
+/// and the ink of a formula holds the baseline of no other row. The
+/// shaper squeezes a justified row that it filled past the margin,
+/// where the direction changes: the places of such a paragraph are
+/// passed over, and counted.
+#[test]
+#[ignore]
+fn fuzz_line_boxes() {
+    use proptest::prelude::*;
+    const LATIN: [&str; 8] = [
+        "a",
+        "be",
+        "see",
+        "delta,",
+        "epsilon",
+        "(zeta)",
+        "eta-theta",
+        "iota.",
+    ];
+    const RIGHT_TO_LEFT: [&str; 8] = [
+        "שלום",
+        "עולם",
+        "אז",
+        "נניח,",
+        "חיובי",
+        "نص",
+        "عربي",
+        "طويل.",
+    ];
+    const FORMULAS: [&str; 6] = [
+        "$x$",
+        "$a+b$",
+        "$\\frac{a}{b}$",
+        "$\\dfrac{\\dfrac{a}{b}}{c}$",
+        "$\\sum_{i=0}^{n} i$",
+        "$\\sqrt{x}$",
+    ];
+    let config = ProptestConfig {
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    };
+    let fonts = std::cell::RefCell::new(fonts());
+    let (cases, squeezed) = (std::cell::Cell::new(0u32), std::cell::Cell::new(0u32));
+    proptest!(config, |(
+        tokens in prop::collection::vec((0usize..14, 0u8..10), 2..40),
+        width in 320.0f32..900.0,
+        justify in any::<bool>(),
+        right_to_left in any::<bool>(),
+        direction in 0u8..3,
+    )| {
+        let words = if right_to_left { &RIGHT_TO_LEFT } else { &LATIN };
+        let mut src = String::new();
+        let mut after_formula = false;
+        for (at, (token, gap)) in tokens.iter().enumerate() {
+            let formula = *token >= words.len();
+            if at > 0 {
+                // Two formulas with nothing between them are one span.
+                match gap {
+                    0 if !(formula && after_formula) => {}
+                    1 => src.push_str("\\\n"),
+                    _ => src.push(' '),
+                }
+            }
+            src.push_str(if formula { FORMULAS[token - words.len()] } else { words[*token] });
+            after_formula = formula;
+        }
+        src.push('\n');
+        let doc = markdown::parse(src.as_str());
+        let spans = match doc.blocks.as_slice() {
+            [block] => match &block.kind {
+                BlockKind::Paragraph { spans } => spans,
+                _ => return Ok(()),
+            },
+            _ => return Ok(()),
+        };
+        let formulas = spans.iter().filter(|span| span.math).count();
+        let mut letters: Vec<char> = spans
+            .iter()
+            .filter(|span| !span.math)
+            .flat_map(|span| span.text(&doc.source).chars())
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        letters.sort_unstable();
+        let c = ViewConfig {
+            direction: [DirectionMode::Auto, DirectionMode::Ltr, DirectionMode::Rtl]
+                [usize::from(direction)],
+            justify,
+            ..cfg()
+        };
+        let mut media = MediaCache::offline(PathBuf::from("."));
+        let l = layout(
+            &doc,
+            &Theme::default_dark(),
+            &mut fonts.borrow_mut(),
+            &mut media,
+            &c,
+            width,
+        );
+        let boxes = formula_boxes(&l);
+        prop_assert_eq!(boxes.len(), formulas, "the formulas of {:?} at {}", src, width);
+        let mut shown: Vec<char> = l
+            .runs
+            .iter()
+            .flat_map(|run| l.run_text(&doc, run).chars())
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        shown.sort_unstable();
+        prop_assert_eq!(shown, letters, "the letters of {:?} at {}", src, width);
+        cases.set(cases.get() + 1);
+        if l.runs.iter().any(|run| run.width < 0.0) {
+            squeezed.set(squeezed.get() + 1);
+            return Ok(());
+        }
+        for (at, &(left, right, top, bottom)) in boxes.iter().enumerate() {
+            for run in &l.runs {
+                let baseline = run.baseline + DocY::from(run.rise);
+                let on_row = top - 0.01 < baseline && baseline < bottom + 0.5;
+                let over = run.x < right - 0.5 && left < run.x + run.width - 0.5;
+                prop_assert!(
+                    !(on_row && over),
+                    "in {:?} at {}, the formula {} to {} ({} to {}) is over {:?}, {} to {} on {}",
+                    src, width, left, right, top, bottom,
+                    l.run_text(&doc, run), run.x, run.x + run.width, baseline
+                );
+            }
+            for &(other_left, other_right, other_top, other_bottom) in &boxes[at + 1..] {
+                let rows = top < other_bottom - 0.5 && other_top < bottom - 0.5;
+                let over = left < other_right - 0.5 && other_left < right - 0.5;
+                prop_assert!(
+                    !(rows && over),
+                    "in {:?} at {}, two formulas overlap: {} to {} ({} to {}) and {} to {} ({} to {})",
+                    src, width, left, right, top, bottom,
+                    other_left, other_right, other_top, other_bottom
+                );
+            }
+        }
+    });
+    assert!(
+        squeezed.get() * 20 < cases.get(),
+        "{} of {} paragraphs have a squeezed row",
+        squeezed.get(),
+        cases.get()
+    );
+    println!(
+        "{} paragraphs, {} with a squeezed row",
+        cases.get(),
+        squeezed.get()
     );
 }
 
@@ -7920,7 +8312,7 @@ fn a_footnote_reference_alone_after_a_formula_keeps_its_raise() {
     // and the line's baseline is the box's, not the raised run's.
     let src = "The period of the swing $T$[^1] depends strongly on the length and on gravity and on nothing else at all here.\n\n[^1]: A note.\n";
     let (doc, l) = lay2(src, 400.0);
-    let text = find_text(&l, &doc, "The period of the swing");
+    let text = find_word(&l, &doc, "The period of the swing");
     let reference = l
         .runs
         .iter()
@@ -7972,7 +8364,7 @@ fn the_words_up_to_a_hyphen_join_the_formula_line() {
         .filter(|r| (r.y - first_y).abs() < 0.5)
         .map(|r| l.run_text(&doc, r))
         .collect();
-    assert_eq!(first_line, vec!["The period of the swing", " is a well-"]);
+    assert_eq!(first_line, vec!["The period of the swing ", " is a well-"]);
     let second = l
         .runs
         .iter()
@@ -8003,7 +8395,7 @@ fn chinese_text_after_a_formula_joins_its_line() {
         .map(|r| l.run_text(&doc, r))
         .collect();
     assert_eq!(first_line.len(), 2, "the first line holds {first_line:?}");
-    assert_eq!(first_line[0], "摆的周期");
+    assert_eq!(first_line[0], "摆的周期 ");
     assert!(
         first_line[1].starts_with(" 取决于"),
         "the first line holds {first_line:?}"

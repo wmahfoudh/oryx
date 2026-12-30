@@ -5033,13 +5033,16 @@ fn shape_block(
         y0,
         content_width,
         false,
+        None,
         out,
     )
 }
 
 /// As `shape_block`; with `first_line_only`, the first visual line is
 /// shaped and emitted and the rest of the block is left, for a chunk
-/// whose first line joins an open line of the flow.
+/// whose first line joins an open line of the flow. With `boxes`, a
+/// span that is a box is a mark in the text of its line, and the rows
+/// place it (`LineBoxes`).
 #[allow(clippy::too_many_arguments)]
 fn shape_block_lines(
     fonts: &mut FontStore,
@@ -5053,6 +5056,7 @@ fn shape_block_lines(
     y0: DocY,
     content_width: f32,
     first_line_only: bool,
+    boxes: Option<&LineBoxes>,
     out: &mut LayoutDoc,
 ) -> DocY {
     let line_height = cfg.measures.row(base.size);
@@ -5069,7 +5073,23 @@ fn shape_block_lines(
     let mut styles: Vec<SpanStyle> = Vec::new();
     let mut model: Vec<bool> = Vec::new();
     for (si, span) in spans.iter().enumerate() {
-        if span.math && span.text(source) != "\n" {
+        if boxes.is_some_and(|boxes| boxes.of_span[si].is_some()) {
+            shaped.push(Span::plain(BOX_MARK.to_string()));
+            origins.push(si);
+            styles.push(SpanStyle {
+                weight: fonts.weight_for(BODY_FAMILY, Weight::NORMAL),
+                family: BODY_FAMILY.to_string(),
+                size: BOX_MARK_SIZE,
+                italic: false,
+                strike: false,
+                underline: false,
+                abbr: false,
+                color: base.color,
+                pill: None,
+                rise: 0.0,
+            });
+            model.push(false);
+        } else if span.math && span.text(source) != "\n" {
             for (text, script) in math_scripts(span.text(source)) {
                 let mut piece = span.clone();
                 piece.set_text(text);
@@ -5155,6 +5175,7 @@ fn shape_block_lines(
                     content_width,
                     line_height,
                     first_line_only,
+                    boxes,
                     out,
                 );
                 segment.clear();
@@ -5215,6 +5236,7 @@ fn shape_segment(
     content_width: f32,
     line_height: f32,
     first_line_only: bool,
+    boxes: Option<&LineBoxes>,
     out: &mut LayoutDoc,
 ) -> DocY {
     // Almost every segment is small and shapes whole; it pays one
@@ -5241,6 +5263,7 @@ fn shape_segment(
             content_width,
             line_height,
             first_line_only,
+            boxes,
             out,
         )
         .0;
@@ -5303,6 +5326,7 @@ fn shape_segment(
             content_width,
             line_height,
             first_line_only,
+            boxes,
             out,
         );
         height += chunk_height;
@@ -5347,9 +5371,11 @@ fn shape_segment_chunk(
     content_width: f32,
     line_height: f32,
     first_line_only: bool,
+    boxes: Option<&LineBoxes>,
     out: &mut LayoutDoc,
 ) -> (DocY, Option<u32>) {
     let last_piece = segment.len() - 1;
+    let box_of = |piece: usize| boxes.and_then(|boxes| boxes.of_span[origins[piece]].as_ref());
     let texts: Vec<std::borrow::Cow<str>> = segment
         .iter()
         .enumerate()
@@ -5380,6 +5406,10 @@ fn shape_segment_chunk(
             }
             if (st.size - base.size).abs() > f32::EPSILON {
                 attrs = attrs.metrics(Metrics::new(st.size, line_height));
+            }
+            if let Some(of_box) = box_of(si) {
+                // A letter spacing is counted in ems of the mark's size.
+                attrs = attrs.letter_spacing(of_box.width() / st.size);
             }
             (&**text, attrs)
         })
@@ -5523,6 +5553,10 @@ fn shape_segment_chunk(
         found && one.family == two.family && one.weight == two.weight && one.italic == two.italic
     };
     let mut height = 0.0_f32;
+    // How far the rows are moved down, for the boxes taller or deeper
+    // than their row.
+    let mut lowered: DocY = 0.0;
+    let under = cfg.measures.small_gap(base.size);
     let mut work = LineWork::default();
     let mut parted = Vec::new();
     let mut cut_at = Vec::new();
@@ -5550,6 +5584,44 @@ fn shape_segment_chunk(
             &pieces,
             run.rtl,
         );
+        // The boxes of the row, read before its runs are made. A box
+        // taller than the row's ascent moves the row down, so that
+        // nothing reaches the row above, and a box deeper than the row
+        // moves the next row down, further by `under`. A row of boxes
+        // alone is a row of its own: it has the baseline and the depth
+        // of one, since the mark's size says nothing of a row of text,
+        // and the row after it in the paragraph starts `under` lower.
+        let mut line_y = run.line_y;
+        let mut deeper: DocY = 0.0;
+        if let Some(boxes) = boxes {
+            if boxes.after_alone.take() {
+                lowered += DocY::from(under);
+            }
+            let mut row_boxes = glyphs
+                .iter()
+                .filter_map(|glyph| box_of(glyph.metadata))
+                .peekable();
+            if row_boxes.peek().is_some() {
+                let alone = glyphs.iter().all(|glyph| {
+                    box_of(glyph.metadata).is_some()
+                        || line_text[glyph.start..glyph.end].trim().is_empty()
+                });
+                if alone {
+                    line_y = run.line_top + 0.75 * line_height;
+                }
+                let room = run.line_top + line_height - line_y;
+                let (mut above, mut below) = (0.0_f32, 0.0_f32);
+                for of_box in row_boxes {
+                    above = above.max(of_box.ascent() - (line_y - run.line_top));
+                    below = below.max(of_box.descent() + if alone { 0.0 } else { under } - room);
+                }
+                lowered += DocY::from(above);
+                deeper = DocY::from(below);
+                boxes.after_alone.set(alone);
+            }
+        }
+        let row_y0 = y0 + lowered;
+        lowered += deeper;
         // The pill open under the previous group of this line, so the
         // words of one phrase share a pill instead of overlapping at
         // their spaces, which doubles a translucent color.
@@ -5601,11 +5673,36 @@ fn shape_segment_chunk(
                 },
                 "a run holds the bytes of its own piece: {start_byte}..{end_byte} of piece {span_index}"
             );
+            if let (Some(of_box), Some(boxes)) = (box_of(span_index), boxes) {
+                // A box wider than its line starts at the margin,
+                // whichever side its row starts at.
+                let x = if of_box.width() > content_width {
+                    x0
+                } else {
+                    x0 + group.x
+                };
+                let baseline = row_y0 + DocY::from(line_y);
+                match of_box {
+                    LineBox::Formula(formula, literals) => emit_math_layout(
+                        fonts,
+                        boxes.theme,
+                        cfg,
+                        formula,
+                        literals,
+                        x,
+                        baseline,
+                        base.block_index,
+                        out,
+                    ),
+                }
+                open_pill = None;
+                continue;
+            }
             let st = &styles[span_index];
             let x = x0 + group.x;
             let width = group.width;
-            let y = y0 + DocY::from(run.line_top) - DocY::from(st.rise);
-            let baseline = y0 + DocY::from(run.line_y) - DocY::from(st.rise);
+            let y = row_y0 + DocY::from(run.line_top) - DocY::from(st.rise);
+            let baseline = row_y0 + DocY::from(run.line_y) - DocY::from(st.rise);
             match (st.pill, open_pill) {
                 (Some(pill), Some((at, color))) if color == pill => {
                     // The runs of a right-to-left paragraph come from
@@ -5728,7 +5825,7 @@ fn shape_segment_chunk(
             }
         }
     }
-    (DocY::from(height), resume.map(|(_, at)| at))
+    (DocY::from(height) + lowered, resume.map(|(_, at)| at))
 }
 
 /// The lines of a chunk once shaped. The shaper reads the direction of
@@ -7506,7 +7603,7 @@ fn split_after_box(
     let mut cut: Option<(usize, usize)> = None;
     if room > 0.0 && !rtl {
         shape_block_lines(
-            fonts, theme, cfg, source, masked, true, base, x0, y, room, true, out,
+            fonts, theme, cfg, source, masked, true, base, x0, y, room, true, None, out,
         );
         let runs = &out.runs[runs_mark..];
         let left = runs.iter().map(|r| r.x).fold(f32::MAX, f32::min);
@@ -7677,6 +7774,131 @@ fn align_factor(align: Option<Align>) -> f32 {
     }
 }
 
+/// The character a box of a line is in the text of its paragraph: the
+/// object replacement character. The Unicode rules give it the
+/// direction of the text around it and break a line before it and
+/// after it as around a word, so the shaper wraps, orders and
+/// justifies a line with its boxes in it.
+const BOX_MARK: &str = "\u{fffc}";
+
+/// The size the mark of a box is shaped at, in `BODY_FAMILY`, the
+/// shipped face that has the character, with no width of its own. The
+/// face of each glyph counts in the baseline of its row by the glyph's
+/// size: at this size the mark's counts under any text, and a row
+/// keeps the baseline of its text.
+const BOX_MARK_SIZE: f32 = 1.0;
+
+/// A box of a line: a formula laid out, with its literals as the
+/// shaper placed them.
+enum LineBox {
+    Formula(noad::layout::MathLayout, ShapedLiterals),
+}
+
+impl LineBox {
+    /// The width the box takes in its line.
+    fn width(&self) -> f32 {
+        match self {
+            LineBox::Formula(formula, _) => formula.width.max(1.0),
+        }
+    }
+
+    /// How far the box reaches above the baseline of its row.
+    fn ascent(&self) -> f32 {
+        match self {
+            LineBox::Formula(formula, _) => formula.ascent,
+        }
+    }
+
+    /// How far the box reaches under the baseline of its row.
+    fn descent(&self) -> f32 {
+        match self {
+            LineBox::Formula(formula, _) => formula.descent,
+        }
+    }
+}
+
+/// The boxes of a paragraph, for the shaper of its lines
+/// (`shape_block_lines`): the box each span of the block is, None for
+/// a span of text.
+struct LineBoxes<'a> {
+    theme: &'a Theme,
+    of_span: Vec<Option<LineBox>>,
+    /// The last row placed was a row of boxes alone: the next row of
+    /// the paragraph starts a small gap lower, whichever chunk or
+    /// line after a hard break it is of. The rows take it in turn.
+    after_alone: std::cell::Cell<bool>,
+}
+
+/// Text with formulas or pictures in its lines. A formula is a
+/// character of its paragraph, the mark, as wide as the formula: the
+/// shaper wraps, orders and justifies the line with it, and the rows
+/// set the formula where its mark is (`shape_segment_chunk`). A
+/// paragraph that holds a picture is laid out by `layout_flow_pen`.
+#[allow(clippy::too_many_arguments)]
+fn layout_flow(
+    fonts: &mut FontStore,
+    theme: &Theme,
+    cfg: &ViewConfig,
+    source: &str,
+    media: &mut MediaCache,
+    spans: &[Span],
+    base: &BlockStyle,
+    x0: f32,
+    y0: DocY,
+    avail: f32,
+    out: &mut LayoutDoc,
+) -> DocY {
+    if spans.iter().any(|span| span.image.is_some()) {
+        return layout_flow_pen(
+            fonts, theme, cfg, source, media, spans, base, x0, y0, avail, out,
+        );
+    }
+    let mut of_span = Vec::with_capacity(spans.len());
+    for span in spans {
+        if !span.math {
+            of_span.push(None);
+            continue;
+        }
+        let style = if span.display {
+            noad::layout::MathStyle::Display
+        } else {
+            noad::layout::MathStyle::Text
+        };
+        let tex = span.text(source).trim();
+        let (mut formula, literals) = layout_formula(fonts, cfg, tex, style, base.size);
+        // A formula wider than the width at hand (a table cell, a
+        // narrow column) shrinks into it, down to the half-size floor,
+        // as a display block wider than the column does; past the
+        // floor it overflows.
+        if formula.width > avail {
+            let s = (avail / formula.width).max(0.5);
+            scale_math_layout(&mut formula, s);
+        }
+        of_span.push(Some(LineBox::Formula(formula, literals)));
+    }
+    let boxes = LineBoxes {
+        theme,
+        of_span,
+        after_alone: std::cell::Cell::new(false),
+    };
+    let height = shape_block_lines(
+        fonts,
+        theme,
+        cfg,
+        source,
+        spans,
+        true,
+        base,
+        x0,
+        y0,
+        avail,
+        false,
+        Some(&boxes),
+        out,
+    );
+    height.max(DocY::from(cfg.measures.row(base.size)))
+}
+
 /// Text with inline images or equations. Text shapes normally; an image
 /// or equation joins the last text line when it fits there, otherwise it
 /// opens its own row. The text that follows a box on an open line with a
@@ -7685,7 +7907,7 @@ fn align_factor(align: Option<Align>) -> f32 {
 /// starts below (`split_after_box`). A picture alone on its row has no
 /// baseline, and the text after it starts a line under it.
 #[allow(clippy::too_many_arguments)]
-fn layout_flow(
+fn layout_flow_pen(
     fonts: &mut FontStore,
     theme: &Theme,
     cfg: &ViewConfig,
