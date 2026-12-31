@@ -59,6 +59,10 @@ unicode-linebreak = "0.1"
 # The type of a script in the shaper's fallback lists; already in the
 # tree through cosmic-text.
 unicode-script = "0.5"
+# The characters as a reader sees them, a base with its marks or an
+# emoji of several parts: the shaper changes its face between two of them
+# only; already in the tree through cosmic-text.
+unicode-segmentation = "1.13"
 # The canonical decompositions, which the face of the missing characters
 # leaves to the shaper.
 unicode-normalization = "0.1"

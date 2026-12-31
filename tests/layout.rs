@@ -6676,6 +6676,34 @@ fn arabic_and_hebrew_runs_render_in_their_faces() {
 }
 
 #[test]
+fn a_vowel_mark_is_in_the_run_of_the_sign_that_shows_it() {
+    // A text on the vowel marks shows each on a dotted circle or on a
+    // dash. The sign has no script of its own and goes with its mark:
+    // in a run without it, the mark is drawn beside the sign.
+    for (src, shown, family) in [
+        (
+            "qamats \u{25cc}\u{5b8} x\n",
+            "\u{25cc}\u{5b8} ",
+            HEBREW_FAMILY,
+        ),
+        (
+            "fatha \u{25cc}\u{64e} x\n",
+            "\u{25cc}\u{64e} ",
+            ARABIC_FAMILY,
+        ),
+        ("hiriq -\u{5b4} x\n", "-\u{5b4} ", HEBREW_FAMILY),
+    ] {
+        let (doc, l) = lay2(src, 700.0);
+        let runs: Vec<(&str, &str)> = l
+            .runs
+            .iter()
+            .map(|run| (l.run_text(&doc, run), l.run_family(run)))
+            .collect();
+        assert!(runs.contains(&(shown, family)), "{src:?}: {runs:?}");
+    }
+}
+
+#[test]
 fn bold_arabic_keeps_its_weight_in_the_arabic_face() {
     let (doc, l) = lay2("**اعلم** أن", 600.0);
     let bold = find_containing(&l, &doc, "اعلم");
@@ -11690,16 +11718,16 @@ fn a_word_with_a_cut_glyph_is_read_run_by_run() {
 }
 
 /// Random paragraphs where a style starts and ends inside a word, among
-/// letters that the shaper joins in one glyph: ligatures, a letter and
-/// its mark, an emoji sequence, Arabic letters. The layout takes each,
-/// each run reads its text, and the runs of a span hold each of its
-/// letters once. A reader finds the letters of a run's word in the runs
-/// beside it.
+/// letters that the shaper joins in one glyph: ligatures, a mark and
+/// its base (a letter, a dotted circle or a dash), an emoji sequence,
+/// Arabic letters. The layout takes each, each run reads its text, and
+/// the runs of a span hold each of its letters once. A reader finds the
+/// letters of a run's word in the runs beside it.
 #[test]
 #[ignore]
 fn fuzz_glyphs_of_two_spans() {
     use proptest::prelude::*;
-    const ATOMS: [&str; 26] = [
+    const ATOMS: [&str; 32] = [
         "f",
         "i",
         "fi",
@@ -11726,14 +11754,20 @@ fn fuzz_glyphs_of_two_spans() {
         " ",
         "\\\n",
         "x",
+        "\u{25cc}",
+        "\u{25cc}",
+        "-",
+        "\u{64e}",
+        "\u{650}",
+        "\u{1f3fd}",
     ];
     // The same places with no letter that the shaper joins to the next
     // one in one glyph: each joined run of such a paragraph has its
     // width checked.
-    const PLAIN: [&str; 26] = [
+    const PLAIN: [&str; 32] = [
         "m", "i", "n", "o", "l", "on", "ice", "e", ",", "a", ".", "\u{5e9}", "\u{5d0}", "\u{644}",
         "\u{627}", "\u{623}", "\u{628}", "\u{62a}", "\u{643}", "\u{64a}", "\u{648}", "\u{646}",
-        " ", " ", "\\\n", "x",
+        " ", " ", "\\\n", "x", "\u{25cc}", "-", "5", "\u{5d3}", "\u{631}", "(",
     ];
     let config = ProptestConfig {
         failure_persistence: None,
@@ -11741,7 +11775,7 @@ fn fuzz_glyphs_of_two_spans() {
     };
     let fonts = std::cell::RefCell::new(fonts());
     proptest!(config, |(
-        pieces in prop::collection::vec((prop::collection::vec(0usize..26, 1..4), 0u8..6), 2..14),
+        pieces in prop::collection::vec((prop::collection::vec(0usize..32, 1..4), 0u8..6), 2..14),
         width in 500.0f32..1600.0,
         justify in any::<bool>(),
         plain in any::<bool>(),
@@ -11818,7 +11852,11 @@ fn fuzz_glyphs_of_two_spans() {
             let from = text[..at].rfind(char::is_whitespace).map_or(0, |blank| blank + 1);
             let to = text[at..].find(char::is_whitespace).map_or(text.len(), |blank| at + blank);
             let joins_in_a_glyph = |c: char| {
-                matches!(c, 'f' | '\u{301}' | '\u{fe0f}' | '\u{5b8}' | '\u{200d}' | '\u{1f468}' | '\u{1f469}')
+                matches!(
+                    c,
+                    'f' | '\u{301}' | '\u{fe0f}' | '\u{5b8}' | '\u{64e}' | '\u{650}'
+                        | '\u{200d}' | '\u{1f468}' | '\u{1f469}' | '\u{1f3fd}'
+                )
             };
             if text[from..to].contains(joins_in_a_glyph) || word.contains(joins_in_a_glyph) {
                 continue;

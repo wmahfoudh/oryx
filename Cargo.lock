@@ -2268,6 +2268,7 @@ dependencies = [
  "unicode-normalization",
  "unicode-properties",
  "unicode-script",
+ "unicode-segmentation",
  "ureq",
  "wayland-backend",
  "wayland-client",

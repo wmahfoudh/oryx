@@ -13,6 +13,7 @@ use cosmic_text::{
     ShapeWord, Shaping, Style, SwashCache, Weight, Wrap,
 };
 use unicode_bidi::Level;
+use unicode_segmentation::GraphemeCursor;
 
 use super::missing;
 
@@ -572,8 +573,11 @@ pub(crate) fn row_end_levels(bidi: &unicode_bidi::BidiInfo, paragraph: Level) ->
 /// keeps the run. Neutral characters (spaces, digits, punctuation)
 /// follow the preceding strong run and leading neutrals join the
 /// first, so a routed run carries its own spaces and mirrored
-/// punctuation. Text without a character at U+0590 or above returns
-/// whole on the fast path.
+/// punctuation. A grapheme cluster, such as a base and its marks, is
+/// never split: the shaper gives it one face. It has the first script
+/// that one of its characters has (UAX #24, 5.2), so the dotted circle
+/// that shows a vowel mark is in the face of the mark. Text without a
+/// character at U+0590 or above returns whole on the fast path.
 pub fn script_segments(text: &str) -> Vec<(std::ops::Range<usize>, Option<&'static str>)> {
     if !text.chars().any(|c| c >= '\u{0590}') {
         return vec![(0..text.len(), None)];
@@ -583,30 +587,50 @@ pub fn script_segments(text: &str) -> Vec<(std::ops::Range<usize>, Option<&'stat
     let mut start = 0usize;
     for (i, c) in text.char_indices() {
         let class = script_class(c);
-        if class == ScriptClass::Neutral {
+        if class == ScriptClass::Neutral || open == Some(class) {
             continue;
         }
-        match open {
-            None => open = Some(class),
-            Some(current) if current == class => {}
-            Some(current) => {
-                out.push((start..i, family_for(current)));
-                start = i;
-                open = Some(class);
-            }
+        if let Some(current) = open {
+            let Some(cut) = script_start(text, i) else {
+                continue;
+            };
+            out.push((start..cut, family_for(current)));
+            start = cut;
         }
+        open = Some(class);
     }
     let last = open.map(family_for).unwrap_or(None);
     out.push((start..text.len(), last));
     out
 }
 
-/// The designated family of a text that one face draws whole: the
-/// family of its first Arabic or Hebrew character, `None` when it has
-/// neither. It is the family of the first segment of `script_segments`
-/// that has one.
+/// Where the script of the character at `at` starts, when the text
+/// before it has another one: at the start of its grapheme cluster.
+/// None when a character before it in the cluster has a script, which
+/// is then the one of the cluster. The walk stops at that character, so
+/// a long cluster is not walked again for each of its marks.
+fn script_start(text: &str, mut at: usize) -> Option<usize> {
+    let starts_cluster = |at| {
+        let mut cursor = GraphemeCursor::new(at, text.len(), true);
+        cursor.is_boundary(text, 0) != Ok(false)
+    };
+    while !starts_cluster(at) {
+        let before = text[..at].chars().next_back()?;
+        if script_class(before) != ScriptClass::Neutral {
+            return None;
+        }
+        at -= before.len_utf8();
+    }
+    Some(at)
+}
+
+/// The designated family of a text that one face draws whole: that of
+/// the first segment of `script_segments` that has one, `None` when no
+/// segment has.
 pub(crate) fn script_family(text: &str) -> Option<&'static str> {
-    text.chars().find_map(|c| family_for(script_class(c)))
+    script_segments(text)
+        .into_iter()
+        .find_map(|(_, family)| family)
 }
 
 pub(crate) static MATH_FONT: &[u8] = include_bytes!("../../assets/fonts/STIXTwoMath-Regular.otf");
@@ -772,8 +796,6 @@ mod tests {
         assert_eq!(shaped.len(), text.len(), "every offset still maps");
     }
 
-    /// The family of a text one face draws is the family of the first
-    /// routed segment of the same text on the page.
     #[test]
     fn the_family_of_a_whole_text_is_its_first_routed_segment_s() {
         let texts = [
@@ -787,13 +809,11 @@ mod tests {
             ("808 سنة then שלום", Some(ARABIC_FAMILY)),
             ("\u{FB1D}", Some(HEBREW_FAMILY)),
             ("\u{FE70}", Some(ARABIC_FAMILY)),
+            ("a\u{5b8}", None),
+            ("\u{25cc}\u{5b8}", Some(HEBREW_FAMILY)),
         ];
         for (text, family) in texts {
             assert_eq!(script_family(text), family, "{text:?}");
-            let routed = script_segments(text)
-                .into_iter()
-                .find_map(|(_, family)| family);
-            assert_eq!(routed, family, "{text:?} by its segments");
         }
     }
 
@@ -893,6 +913,113 @@ mod tests {
             vec![("سنة 808 هـ", Some(ARABIC_FAMILY))]
         );
         assert_eq!(segs("וְאָהַבְתָּ"), vec![("וְאָהַבְתָּ", Some(HEBREW_FAMILY))]);
+    }
+
+    #[test]
+    fn a_mark_is_in_the_segment_of_its_base() {
+        // A dotted circle and a dash have no script of their own: the
+        // mark after one gives it its own.
+        let (arabic, hebrew) = (Some(ARABIC_FAMILY), Some(HEBREW_FAMILY));
+        assert_eq!(
+            segs("qamats \u{25cc}\u{5b8} patah \u{25cc}\u{5b7} x"),
+            vec![
+                ("qamats ", None),
+                ("\u{25cc}\u{5b8} ", hebrew),
+                ("patah ", None),
+                ("\u{25cc}\u{5b7} ", hebrew),
+                ("x", None),
+            ]
+        );
+        assert_eq!(
+            segs("kasra -\u{650}, shadda \u{25cc}\u{651}\u{64e}"),
+            vec![
+                ("kasra ", None),
+                ("-\u{650}, ", arabic),
+                ("shadda ", None),
+                ("\u{25cc}\u{651}\u{64e}", arabic),
+            ]
+        );
+        // An accent or a joiner between the two changes nothing.
+        assert_eq!(
+            segs("x \u{25cc}\u{301}\u{200d}\u{5b8}"),
+            vec![("x ", None), ("\u{25cc}\u{301}\u{200d}\u{5b8}", hebrew)]
+        );
+        // An emoji of several parts is one base: a hand and its skin
+        // tone, two people and the joiner between them.
+        for emoji in ["\u{1f44d}\u{1f3fd}", "\u{1f468}\u{200d}\u{1f469}"] {
+            let marked = format!("{emoji}\u{5b8}");
+            assert_eq!(
+                segs(&format!("x {marked}")),
+                vec![("x ", None), (marked.as_str(), hebrew)]
+            );
+        }
+        // A letter has its script, whatever its marks, and the first
+        // mark with a script gives it to the base.
+        assert_eq!(segs("xa\u{5b8} x"), vec![("xa\u{5b8} x", None)]);
+        assert_eq!(
+            segs("\u{25cc}\u{64e}\u{5b8}"),
+            vec![("\u{25cc}\u{64e}\u{5b8}", arabic)]
+        );
+    }
+
+    /// The segments of a text by its grapheme clusters. A cluster has
+    /// one script, the first that one of its characters has. One with
+    /// no script is in the segment before it, or in the first one.
+    fn segments_of_clusters(text: &str) -> Vec<(std::ops::Range<usize>, Option<&'static str>)> {
+        use unicode_segmentation::UnicodeSegmentation;
+        let mut segments: Vec<(std::ops::Range<usize>, Option<ScriptClass>)> = Vec::new();
+        for (at, cluster) in text.grapheme_indices(true) {
+            let end = at + cluster.len();
+            let script = cluster
+                .chars()
+                .map(script_class)
+                .find(|class| *class != ScriptClass::Neutral);
+            match segments.last_mut() {
+                Some((open, of)) if script.is_none() || of.is_none() || *of == script => {
+                    open.end = end;
+                    *of = of.or(script);
+                }
+                _ => segments.push((at..end, script)),
+            }
+        }
+        segments
+            .into_iter()
+            .map(|(bytes, script)| (bytes, script.and_then(family_for)))
+            .collect()
+    }
+
+    /// Every text of one to five characters out of nine: a letter of
+    /// each kind, a dotted circle, an emoji, a mark of each script, an
+    /// accent and a joiner.
+    #[test]
+    fn the_segments_of_each_short_text_are_those_of_its_clusters() {
+        let letters = [
+            'a',
+            '\u{5e9}',
+            '\u{628}',
+            '\u{25cc}',
+            '\u{1f469}',
+            '\u{5b8}',
+            '\u{64e}',
+            '\u{301}',
+            '\u{200d}',
+        ];
+        for length in 1..=5 {
+            for mut n in 0..letters.len().pow(length) {
+                let text: String = (0..length)
+                    .map(|_| {
+                        let c = letters[n % letters.len()];
+                        n /= letters.len();
+                        c
+                    })
+                    .collect();
+                assert_eq!(
+                    script_segments(&text),
+                    segments_of_clusters(&text),
+                    "{text:?}"
+                );
+            }
+        }
     }
 
     #[test]

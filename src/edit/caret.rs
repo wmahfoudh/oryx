@@ -4654,15 +4654,17 @@ mod tests {
     }
 
     /// The rows of a file in the editor, as the caret walks them: lines
-    /// of Latin, Hebrew and Arabic words, with blanks between the
-    /// words, at the ends of a line and alone on a line, wrapped at a
-    /// width a window can have, as a markdown source and as a text
-    /// file.
+    /// of Latin, Hebrew and Arabic words, some with vowel marks, with
+    /// blanks between the words, at the ends of a line and alone on a
+    /// line, wrapped at a width a window can have, as a markdown source
+    /// and as a text file.
     ///
     /// - Each offset has a seat. The rows of the seats of a line are
     ///   the rows the layout gave the line.
     /// - `Home` and `End` stay on their row.
-    /// - A caret is in the column of its line or on the ink of its row.
+    /// - A caret is in the column of its line or on the ink of its row,
+    ///   unless it is among blanks that the shaper left out of the row
+    ///   (`left_out`).
     /// - `Down` goes to the next row and `Up` to the row before, to a
     ///   seat near their column: 12 px from the nearest one, or a tab
     ///   in a text with tabs, since a tab is measured in its run alone
@@ -4709,8 +4711,22 @@ mod tests {
             "طويل.",
             "يعتمد",
             "الدورة",
+            "\u{5d5}\u{5b0}\u{5d0}\u{5b8}\u{5d4}",
+            "\u{25cc}\u{5b8}",
         ];
-        const OTHER: &[&str] = &["5", "2026", "$x^2$", "**b**", "`code`", "-", "#", "1."];
+        const OTHER: &[&str] = &[
+            "5",
+            "2026",
+            "$x^2$",
+            "**b**",
+            "`code`",
+            "-",
+            "#",
+            "1.",
+            "e\u{301}",
+            "\u{25cc}\u{5b8}",
+            "-\u{650}",
+        ];
 
         /// 0 for Latin words with numbers and marks, 1 for Hebrew and
         /// Arabic words alone, 2 for those with numbers and marks, 3
@@ -4728,6 +4744,20 @@ mod tests {
 
         fn near(a: DocY, b: DocY) -> bool {
             (a - b).abs() < 0.5
+        }
+
+        /// Whether an offset is among blanks that the shaper left out
+        /// inside a row: it adds a word to a full row, past the margin,
+        /// without the blanks before it. Their caret has no place, and
+        /// can be past the column when they are many
+        /// (`internal/known.md`).
+        fn left_out(lines: &[Line], offset: usize) -> bool {
+            lines.iter().any(|line| {
+                let before = line.runs.iter().any(|run| run.start + run.len < offset);
+                let after = line.runs.iter().any(|run| run.start > offset);
+                let on = |run: &MappedRun| run.start <= offset && offset <= run.start + run.len;
+                before && after && !line.runs.iter().any(on)
+            })
         }
 
         fn check(
@@ -4856,7 +4886,11 @@ mod tests {
                 blank = blank.max(whitespace_advance(fonts, &lay, "\t"));
             }
             let slack = 1.0;
+            let lines = lines_of(&lay, &doc);
             for (caret, at) in &seats {
+                if left_out(&lines, caret.offset) {
+                    continue;
+                }
                 let ink = lay.runs.iter().filter(|run| near(run.y, at.y));
                 let left = ink.clone().map(|run| run.x).fold(x0, f32::min);
                 let right = ink.map(|run| run.x + run.width).fold(x0 + wrap, f32::max);

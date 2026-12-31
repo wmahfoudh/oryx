@@ -912,6 +912,14 @@ mod tests {
         assert_eq!((and.family, and.reading), (hebrew, Reading::RightToLeft));
         assert!(label("Tom ").x < and.x && and.x < label("Jerry").x);
 
+        // A Latin letter with a Hebrew mark is in the body's face, and
+        // a dotted circle in the face of the mark it shows.
+        let source = "pie title a\u{5b8}\n\"\u{25cc}\u{5b8}\" : 1\n";
+        let diagram = layout(&mut fonts, &cfg, source, 4_000.0).unwrap();
+        let label = |text: &str| diagram.labels().find(|l| l.text == text).unwrap();
+        assert_eq!(label("a\u{5b8}").family, None);
+        assert_eq!(label("\u{25cc}\u{5b8}").family, hebrew);
+
         // The faces of Hebrew and of Arabic have no italic: a word in
         // one is upright, as on the page, and a Latin word is slanted.
         let source = format!("pie title <i>{shalom}</i> <i>abc</i>\n\"A\" : 1\n");
@@ -981,6 +989,11 @@ mod tests {
             ("a joiner at the end", "Year 1445 \u{647}\u{200d}"),
             ("a joiner on each side", "Forms \u{200d}\u{647}\u{200d}"),
             ("a soft hyphen at the end", "Year 1445 \u{647}\u{ad}"),
+            // The mark and its circle are one run, in the face of the mark.
+            (
+                "marks on a circle",
+                "qamats \u{25cc}\u{5b8} fatha \u{25cc}\u{64e} x",
+            ),
         ] {
             let page = page_line(&mut fonts, &cfg, text);
             let title = title_line(&mut fonts, &cfg, text);
@@ -1000,6 +1013,249 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A glyph as a painter draws it: the byte of its line it starts
+    /// at, its number in its face, the face, its left edge.
+    type Glyph = (usize, u16, cosmic_text::fontdb::ID, f32);
+
+    /// The glyphs of a line of a diagram, a piece per style: its text,
+    /// bold, italic.
+    fn glyphs_of_a_diagram(
+        fonts: &mut FontStore,
+        cfg: &ViewConfig,
+        pieces: &[(String, bool, bool)],
+    ) -> Vec<Glyph> {
+        let size = cfg.body_size;
+        let measure = Fonts {
+            fonts: RefCell::new(fonts),
+            cfg,
+            unit: 1.0,
+            shaped: RefCell::default(),
+            tags: RefCell::default(),
+        };
+        let line: Vec<LinePiece<'_>> = pieces
+            .iter()
+            .map(|(text, bold, italic)| LinePiece {
+                text,
+                bold: *bold,
+                italic: *italic,
+            })
+            .collect();
+        let mut glyphs = Vec::new();
+        for part in measure.line(&line, size).parts {
+            let (piece, bold, italic) = &pieces[part.piece];
+            let text = &piece[part.bytes.clone()];
+            let how = measure.how(part.tag, text);
+            let weight = measure.shaped(text, size, *bold, *italic, how).weight;
+            let family = how.1.unwrap_or(&cfg.body_family);
+            let shaped = crate::style::fonts::shape(
+                &mut measure.fonts.borrow_mut(),
+                text,
+                family,
+                size,
+                weight,
+                slanted(*italic, how.1),
+                how.0,
+            );
+            let before: usize = pieces[..part.piece].iter().map(|piece| piece.0.len()).sum();
+            let from = before + part.bytes.start;
+            let x = part.x + shaped.anchor(part.width);
+            let of_part = shaped.glyphs.iter();
+            glyphs.extend(of_part.map(|g| (from + g.start, g.glyph_id, g.font_id, x + g.x)));
+        }
+        glyphs
+    }
+
+    /// The glyphs of the same line on the page. None when the page
+    /// differs from a diagram by a known line of `internal/known.md`:
+    /// the letters of a word join across two of its styles, or a blank
+    /// inside the line is not drawn.
+    fn glyphs_of_the_page(
+        fonts: &mut FontStore,
+        cfg: &ViewConfig,
+        pieces: &[(String, bool, bool)],
+    ) -> Option<Vec<Glyph>> {
+        use crate::doc::model::{BlockKind, Span};
+        let spans = pieces.iter().map(|(text, bold, italic)| {
+            let mut span = Span::plain(text.clone());
+            span.bold = *bold;
+            span.italic = *italic;
+            span
+        });
+        let mut doc = crate::doc::markdown::parse("x\n");
+        doc.blocks[0].kind = BlockKind::Paragraph {
+            spans: spans.collect(),
+        };
+        let theme = Theme::default_dark();
+        let mut media = crate::doc::images::MediaCache::offline(std::path::PathBuf::from("."));
+        // Wider than any line, and no more: a line read right to left is
+        // at the right of the page, and the steps of an `f32` grow with
+        // the place.
+        let page = crate::layout::layout(&doc, &theme, fonts, &mut media, cfg, 4_000.0);
+        let line: String = pieces.iter().map(|piece| piece.0.as_str()).collect();
+        let mut held = vec![false; line.trim_end().len()];
+        let mut glyphs = Vec::new();
+        for run in &page.runs {
+            if run.before > 0 || run.after > 0 {
+                return None;
+            }
+            let crate::layout::TextRef::Model { start, len } = run.text else {
+                panic!("a run of the paragraph is of the model");
+            };
+            let before: usize = pieces[..run.span].iter().map(|piece| piece.0.len()).sum();
+            let from = before + start as usize;
+            held.iter_mut()
+                .skip(from)
+                .take(len as usize)
+                .for_each(|byte| *byte = true);
+            let shaped = crate::style::fonts::shape(
+                fonts,
+                page.run_text(&doc, run),
+                page.run_family(run),
+                run.size,
+                run.weight,
+                run.italic,
+                run.reading,
+            );
+            let x = run.x + shaped.anchor(run.width);
+            let of_run = shaped.glyphs.iter();
+            glyphs.extend(of_run.map(|g| (from + g.start, g.glyph_id, g.font_id, x + g.x)));
+        }
+        held.iter().all(|byte| *byte).then_some(glyphs)
+    }
+
+    /// Random lines of one to three styles, of Latin, Hebrew and Arabic
+    /// words, numbers, blanks, marks with no script, combining marks,
+    /// joiners and emoji: a diagram draws the glyphs the page draws for
+    /// the same line, at the same places. A mark that opens a style
+    /// after its base is left out: a diagram draws each style alone
+    /// (`internal/known.md`).
+    #[test]
+    #[ignore]
+    fn fuzz_line_of_a_diagram() {
+        use proptest::prelude::*;
+        use unicode_segmentation::GraphemeCursor;
+        const ATOMS: [&[&str]; 9] = [
+            &["Tom", "a", "year", "x", "fi", "e"],
+            &[
+                "\u{5e9}\u{5dc}\u{5d5}\u{5dd}",
+                "\u{5e9}",
+                "\u{5d5}",
+                "\u{5d5}\u{5b0}\u{5d0}\u{5b8}\u{5d4}",
+            ],
+            &[
+                "\u{645}\u{631}\u{62d}\u{628}\u{627}",
+                "\u{647}",
+                "\u{628}",
+                "\u{633}\u{64e}\u{646}\u{629}",
+                "\u{647}\u{640}",
+            ],
+            &[
+                "5",
+                "12",
+                "1445",
+                "\u{662}\u{660}\u{662}\u{664}",
+                "3.5",
+                "10%",
+            ],
+            &[" ", " ", " ", " ", "\u{a0}", "\u{2009}"],
+            &[
+                "-", "(", ")", ",", ".", ":", "\u{25cc}", "\u{25cc}", "\u{ab}",
+            ],
+            &[
+                "\u{5b8}",
+                "\u{5b4}",
+                "\u{64e}",
+                "\u{651}\u{64e}",
+                "\u{650}",
+                "\u{301}",
+                "\u{fe0f}",
+            ],
+            &[
+                "\u{200d}", "\u{200c}", "\u{ad}", "\u{200e}", "\u{200f}", "\u{2060}",
+            ],
+            &[
+                "\u{1f44d}\u{1f3fd}",
+                "\u{1f468}\u{200d}\u{1f469}",
+                "1\u{fe0f}\u{20e3}",
+            ],
+        ];
+        let config = ProptestConfig {
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        };
+        let kind =
+            prop::sample::select(vec![0usize, 0, 1, 1, 2, 2, 3, 4, 4, 4, 4, 5, 5, 6, 6, 7, 8]);
+        let atoms = prop::collection::vec((kind, 0usize..60), 1..6);
+        let fonts = RefCell::new(FontStore::new());
+        let cfg = ViewConfig::default();
+        let (lines, judged) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
+        proptest!(config, |(styled in prop::collection::vec((atoms, 0u8..4), 1..4))| {
+            let mut pieces: Vec<(String, bool, bool)> = Vec::new();
+            for (atoms, style) in &styled {
+                let text: String = atoms
+                    .iter()
+                    .map(|(kind, at)| ATOMS[*kind][at % ATOMS[*kind].len()])
+                    .collect();
+                let (bold, italic) = (*style == 1, *style == 2);
+                match pieces.last_mut() {
+                    Some(last) if (last.1, last.2) == (bold, italic) => last.0.push_str(&text),
+                    _ => pieces.push((text, bold, italic)),
+                }
+            }
+            lines.set(lines.get() + 1);
+            let line: String = pieces.iter().map(|piece| piece.0.as_str()).collect();
+            let inside = |text: &str, at: usize| {
+                GraphemeCursor::new(at, text.len(), true).is_boundary(text, 0) == Ok(false)
+            };
+            let mut from = 0;
+            for (text, ..) in &pieces {
+                if inside(&line, from) {
+                    return Ok(());
+                }
+                from += text.len();
+            }
+            // A mark after a soft hyphen or a direction mark has no
+            // base for Unicode, and has that character for the shaper.
+            let astray = |(at, c): (usize, char)| {
+                at > 0 && !inside(&line, at) && inside(&format!("a{c}"), 1)
+            };
+            if line.char_indices().any(astray) {
+                return Ok(());
+            }
+            let fonts = &mut fonts.borrow_mut();
+            let Some(page) = glyphs_of_the_page(fonts, &cfg, &pieces) else {
+                return Ok(());
+            };
+            judged.set(judged.get() + 1);
+            // What shows something, from the left of the leftmost one.
+            let shown = |glyphs: Vec<Glyph>| {
+                let mut glyphs = glyphs;
+                glyphs.retain(|glyph| {
+                    let c = line[glyph.0..].chars().next().unwrap();
+                    !c.is_whitespace() && !matches!(c, '\u{200b}'..='\u{200f}' | '\u{ad}' | '\u{2060}')
+                });
+                let left = glyphs.iter().map(|glyph| glyph.3).fold(f32::MAX, f32::min);
+                glyphs.iter_mut().for_each(|glyph| glyph.3 -= left);
+                glyphs.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)).then(a.3.total_cmp(&b.3)));
+                glyphs
+            };
+            let (page, diagram) = (shown(page), shown(glyphs_of_a_diagram(fonts, &cfg, &pieces)));
+            let letters = |glyphs: &[Glyph]| -> Vec<_> {
+                glyphs.iter().map(|glyph| (glyph.0, glyph.1, glyph.2)).collect()
+            };
+            prop_assert_eq!(letters(&page), letters(&diagram), "the glyphs of {:?}", &pieces);
+            for (a, b) in page.iter().zip(&diagram) {
+                prop_assert!(
+                    (a.3 - b.3).abs() < 0.01,
+                    "the glyph at byte {} is at {} on the page and at {} in a diagram, in {pieces:?}",
+                    a.0, a.3, b.3
+                );
+            }
+        });
+        let (lines, judged) = (lines.get(), judged.get());
+        assert!(judged * 2 > lines, "{judged} of {lines} lines are compared");
     }
 
     #[test]

@@ -40,6 +40,7 @@
 - In the search bar and the other text fields, the caret before an Arabic or Hebrew word that follows Latin text is now at the left of the word, after the space. Before, it was at the right of the word. In Arabic or Hebrew text that ends with a number, the left arrow now moves the caret from the end to the other side of the number. Before, the caret did not move.
 - A page with a link, an underline or a strikethrough that starts inside a word, as in `of[fice](https://example.com)`, now opens. Before, Oryx crashed when the font drew the letters around the start as one character, such as `ffi`. It also crashed on a letter in bold followed by a combining accent.
 - In Arabic text, the letters of a word are now joined when a link, an underline or a strikethrough starts inside the word. Before, the letter before the link was drawn in its isolated form and overlapped the link.
+- An Arabic vowel mark on a dotted circle, as in `◌َ`, is now drawn on the circle. Before, it was beside it.
 - The Arch package now depends on `libgcc`. Before, it depended on `gcc-libs`, which Arch Linux is removing.
 
 ## v1.5.0
