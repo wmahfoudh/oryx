@@ -26,6 +26,8 @@
 - In an Arabic or Hebrew paragraph, Latin text under a picture is now on the right, with the rest of the paragraph. Before, it was on the left. In a Latin paragraph, Arabic or Hebrew text under a picture is now on the left.
 - The words under a picture now start at the margin. Before, they started a space to the right.
 - After a picture, a space and a line break, the words now start right under the picture. Before, an empty line was between them.
+- In an Arabic or Hebrew list item that starts with a formula, or with a picture that has a Latin description, the bullet is now on the right, with the text. Before, it was on the left. The bar of a quote follows the same rule.
+- A list item or a quote in Syriac, Thaana or N'Ko now has its bullet or its bar on the right. Before, it was on the left.
 - In the editor, in a justified line of Arabic or Hebrew text, the caret is now at its place. Before, it was a few pixels to the left, and before a dash between two spaces it was at the wrong side of the dash.
 - In the editor, when the last row of an Arabic or Hebrew paragraph holds one Latin word, a click at the left of the row now goes after the word, and a click at its right before the word. Before, it was the opposite.
 - In the editor, at the end of an Arabic or Hebrew line that ends with a number such as `25` or with a Latin word, the caret is now at the end of the line, left of the number. Before, it was between the number and the word before it. A click beside the number now puts the caret where you click.

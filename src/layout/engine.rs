@@ -3177,9 +3177,30 @@ fn block_metrics(block: &Block, cfg: &ViewConfig, plain: bool) -> Option<(Option
     Some((heading, is_list, base_size))
 }
 
-/// A block's base direction, the bidi rule: its first strong character
-/// decides, unless the file's direction is forced. Only the text-bearing
-/// kinds answer; tables keep their column order and code is always LTR.
+/// Whether a paragraph reads right to left: the forced direction, or
+/// the Unicode rule over its text (`fonts::paragraph_rtl`), which is
+/// what the shaper reads for its lines. A formula and a picture are
+/// boxes of their line and say nothing of it: the code of the one and
+/// the alt text of the other are not read. It is the one reader of a
+/// paragraph's direction: the lines of the flow, the side of a list
+/// marker, of a quote's indent and of its bars, and the side of a cell
+/// with a formula all follow it.
+fn paragraph_reads_rtl(spans: &[Span], source: &str, mode: DirectionMode) -> bool {
+    match mode {
+        DirectionMode::Rtl => true,
+        DirectionMode::Ltr => false,
+        DirectionMode::Auto => crate::style::fonts::paragraph_rtl(
+            spans
+                .iter()
+                .filter(|span| !span.math && span.image.is_none())
+                .map(|span| span.text(source)),
+        ),
+    }
+}
+
+/// A block's base direction (`paragraph_reads_rtl`). Only the
+/// text-bearing kinds answer; tables keep their column order and code
+/// is always LTR.
 fn block_rtl(block: &Block, source: &str, mode: DirectionMode) -> bool {
     let spans: &[Span] = match &block.kind {
         BlockKind::Paragraph { spans } => spans,
@@ -3187,15 +3208,7 @@ fn block_rtl(block: &Block, source: &str, mode: DirectionMode) -> bool {
         BlockKind::ListItem { spans, .. } => spans,
         _ => return false,
     };
-    match mode {
-        DirectionMode::Rtl => true,
-        DirectionMode::Ltr => false,
-        DirectionMode::Auto => spans
-            .iter()
-            .flat_map(|span| span.text(source).chars())
-            .find_map(crate::style::fonts::strong_rtl)
-            .unwrap_or(false),
-    }
+    paragraph_reads_rtl(spans, source, mode)
 }
 
 /// The x origin and available width a block shapes against, derived from
@@ -5142,14 +5155,16 @@ fn shape_block_lines(
 
     // The direction of the paragraph, decided once for its lines after
     // a hard break, for the chunks of a long one and for its stretches
-    // around a row of pictures: the forced one, or that of the block's
+    // around a row of the flow. The flow has read it for a paragraph
+    // with boxes. A text with none has the forced one, or that of its
     // first strong character.
-    let rtl = match cfg.direction {
-        DirectionMode::Rtl => true,
-        DirectionMode::Ltr => false,
-        DirectionMode::Auto => boxes.and_then(|boxes| boxes.rtl).unwrap_or_else(|| {
+    let rtl = match (boxes, cfg.direction) {
+        (Some(boxes), _) => boxes.rtl,
+        (None, DirectionMode::Rtl) => true,
+        (None, DirectionMode::Ltr) => false,
+        (None, DirectionMode::Auto) => {
             crate::style::fonts::paragraph_rtl(shaped.iter().map(|piece| piece.text(source)))
-        }),
+        }
     };
 
     // The first line of a stretch under a row of the flow starts at
@@ -6077,15 +6092,7 @@ fn layout_list_item(
     let indent = metrics::INDENT * cfg.zoom * (depth as f32 + 1.0);
     // An RTL item mirrors: the text column keeps the left edge and
     // steps its right edge in, and the marker sits in the right gutter.
-    let rtl = match cfg.direction {
-        DirectionMode::Rtl => true,
-        DirectionMode::Ltr => false,
-        DirectionMode::Auto => spans
-            .iter()
-            .flat_map(|span| span.text(source).chars())
-            .find_map(crate::style::fonts::strong_rtl)
-            .unwrap_or(false),
-    };
+    let rtl = paragraph_reads_rtl(spans, source, cfg.direction);
     let text_x = if rtl { x0 } else { x0 + indent };
     let text_w = (avail - indent).max(40.0);
     let gutter = 10.0 * cfg.zoom;
@@ -6320,7 +6327,12 @@ fn layout_table(
             let mut tmp = LayoutDoc::default();
             let align = aligns.get(c).copied().and_then(cell_align);
             let math = has_math(spans);
-            let rtl = math && cell_reads_rtl(spans, source);
+            // A cell with a formula goes through the flow, which gets
+            // its pictures as their text.
+            let flowed = math.then(|| cell_without_images(spans));
+            let rtl = flowed
+                .as_ref()
+                .is_some_and(|flowed| paragraph_reads_rtl(flowed, source, cfg.direction));
             // The flow sets a formula after its text: a centered or
             // right-aligned cell with a formula is laid out at the left
             // and moved as a block afterwards, so the formula moves with
@@ -6340,10 +6352,9 @@ fn layout_table(
                 },
             };
             let content_w = (col_width - 2.0 * pad).max(20.0);
-            let h = if math {
-                let spans = cell_without_images(spans);
+            let h = if let Some(flowed) = &flowed {
                 let h = layout_flow(
-                    fonts, theme, cfg, source, media, &spans, &base, 0.0, 0.0, content_w, &mut tmp,
+                    fonts, theme, cfg, source, media, flowed, &base, 0.0, 0.0, content_w, &mut tmp,
                 );
                 let factor = if rtl { 0.0 } else { align_factor(align) };
                 // The room is the column's own, not the content floor's,
@@ -6471,17 +6482,6 @@ fn cell_without_images(spans: &[Span]) -> std::borrow::Cow<'_, [Span]> {
             })
             .collect(),
     )
-}
-
-/// Whether a cell's text reads right to left: its first strong character,
-/// the formulas' TeX left out.
-fn cell_reads_rtl(spans: &[Span], source: &str) -> bool {
-    spans
-        .iter()
-        .filter(|s| !s.math)
-        .flat_map(|s| s.text(source).chars())
-        .find_map(crate::style::fonts::strong_rtl)
-        .unwrap_or(false)
 }
 
 /// The right edge of a cell laid out alone: its runs, its formulas' boxes
@@ -7602,12 +7602,11 @@ struct LineBoxes<'a> {
     theme: &'a Theme,
     of_span: Vec<Option<LineBox<'a>>>,
     /// The spans the shaper lays out: the whole paragraph, or its
-    /// stretch between two rows of pictures.
+    /// stretch between two rows of the flow.
     stretch: Range<usize>,
-    /// The direction of a paragraph that a row of pictures cuts, read
-    /// in its whole text: each stretch is laid out with it. None for a
-    /// paragraph of one stretch, which the shaper reads.
-    rtl: Option<bool>,
+    /// The direction of the paragraph, read in its whole text
+    /// (`paragraph_reads_rtl`): each stretch is laid out with it.
+    rtl: bool,
     /// The stretch is under a row of the flow: the spaces that open it
     /// are not laid out, and its text starts at the margin.
     under_row: bool,
@@ -7688,7 +7687,7 @@ fn layout_flow(
         theme,
         of_span,
         stretch: 0..spans.len(),
-        rtl: None,
+        rtl: paragraph_reads_rtl(spans, source, cfg.direction),
         under_row: false,
         after_alone: std::cell::Cell::new(false),
     };
@@ -7708,14 +7707,6 @@ fn layout_flow(
             out,
         );
         return height.max(DocY::from(line_height));
-    }
-    if cfg.direction == DirectionMode::Auto {
-        let texts = spans
-            .iter()
-            .zip(&boxes.of_span)
-            .filter(|(_, of_box)| of_box.is_none())
-            .map(|(span, _)| span.text(source));
-        boxes.rtl = Some(crate::style::fonts::paragraph_rtl(texts));
     }
     let gap = 8.0 * cfg.zoom;
     // The space under a row of the flow.

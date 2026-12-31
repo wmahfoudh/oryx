@@ -8417,9 +8417,95 @@ fn rows_with_a_picture_a_little_taller_than_a_row_go_over_the_pages() {
     }
 }
 
+#[test]
+fn a_marker_is_on_the_side_of_a_text_that_opens_with_a_box() {
+    // A formula and a picture are boxes of their line: the code of the
+    // one and the alt text of the other say nothing of the direction
+    // of their paragraph. Their Latin letters set the bullet of a list
+    // item and the bar of a quote at the left of a right-to-left text.
+    let dir = picture_dir("marker-side");
+    let mut fonts = fonts();
+    let theme = Theme::default_dark();
+    let mut lay = |src: &str| {
+        let doc = markdown::parse(src);
+        let mut media = MediaCache::offline(dir.clone());
+        let l = layout(&doc, &theme, &mut fonts, &mut media, &cfg(), 700.0);
+        (doc, l)
+    };
+    // The left and the right edge of what the block shows, its marker
+    // left out.
+    let edges = |l: &LayoutDoc| {
+        let runs = l.runs.iter().filter(|run| run.span != usize::MAX);
+        let mut sides: Vec<(f32, f32)> = runs.map(|run| (run.x, run.x + run.width)).collect();
+        sides.extend(formula_boxes(l).iter().map(|of_box| (of_box.0, of_box.1)));
+        sides.extend(
+            l.images
+                .iter()
+                .map(|image| (image.x, image.x + image.width)),
+        );
+        let left = sides.iter().map(|side| side.0).fold(f32::MAX, f32::min);
+        let right = sides.iter().map(|side| side.1).fold(0.0, f32::max);
+        (left, right)
+    };
+    for src in [
+        "- $x$ هو عدد حقيقي\n",
+        "- <img alt=\"Logo\" src=\"small.png\" width=\"14\" height=\"14\"> نص عربي طويل\n",
+    ] {
+        let (doc, l) = lay(src);
+        let marker = find_text(&l, &doc, "\u{2022}");
+        let (_, right) = edges(&l);
+        assert!(
+            marker.x >= right - 0.5,
+            "the bullet of {src:?} is at {}, its text ends at {right}",
+            marker.x
+        );
+    }
+    let (_, l) = lay("> $x$ هو عدد حقيقي\n");
+    let bar = l
+        .rects
+        .iter()
+        .filter(|rect| rect.color == theme.blocks.quote_bar)
+        .map(|rect| rect.x)
+        .fold(0.0, f32::max);
+    let (_, right) = edges(&l);
+    assert!(
+        bar >= right - 0.5,
+        "the bar of the quote is at {bar}, its text ends at {right}"
+    );
+    let (doc, l) = lay("- $x$ is a real number\n");
+    let marker = find_text(&l, &doc, "\u{2022}");
+    let (left, _) = edges(&l);
+    assert!(
+        marker.x + marker.width <= left + 0.5,
+        "the bullet of a left-to-right item ends at {}, its text starts at {left}",
+        marker.x + marker.width
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_list_item_in_syriac_has_its_bullet_at_the_right() {
+    // The side of a marker follows the Unicode classes, as the lines
+    // of its text do: it read the Arabic and the Hebrew letters alone.
+    let (doc, l) = lay2("- ܫܠܡܐ ܥܠܡܐ\n", 600.0);
+    let marker = find_text(&l, &doc, "\u{2022}");
+    let right = l
+        .runs
+        .iter()
+        .filter(|run| run.span != usize::MAX)
+        .map(|run| run.x + run.width)
+        .fold(0.0, f32::max);
+    assert!(
+        marker.x >= right - 0.5,
+        "the bullet is at {}, the text ends at {right}",
+        marker.x
+    );
+}
+
 /// Random paragraphs of words of one script, or of two, with formulas
 /// and pictures in their lines, some glued to a word and some after a
-/// hard break, at random widths, justified or not, in each direction.
+/// hard break, at random widths, justified or not, in each direction,
+/// as a paragraph, as a list item or as a quote.
 /// Two of the pictures are no taller than a row and one is, which the
 /// flow sets on a row of pictures. One formula and one picture are
 /// wider than a column, and the flow sets each on a row too. One
@@ -8428,7 +8514,9 @@ fn rows_with_a_picture_a_little_taller_than_a_row_go_over_the_pages() {
 /// runs hold each letter of its text once, no box is over a run of its
 /// row or over another box, a box holds the baseline of no other row,
 /// the rows of text a box reaches into are one row, in which a picture
-/// starts, and less than a row is empty between two rows. The shaper squeezes
+/// starts, less than a row is empty between two rows, and the bullet
+/// of an item and the bar of a quote are on the side the lines start
+/// at. The shaper squeezes
 /// a justified row that it filled past the margin, where the direction
 /// changes: with no justification a run of such a paragraph passes the
 /// margin. Its places are passed over, and counted.
@@ -8465,8 +8553,9 @@ fn fuzz_line_boxes() {
         "$\\sqrt{x}$",
         "$a_1+b_1+a_2+b_2+a_3+b_3+a_4+b_4+a_5+b_5+a_6+b_6+a_7+b_7+a_8+b_8+a_9+b_9$",
     ];
-    const PICTURES: [&str; 4] = [
+    const PICTURES: [&str; 5] = [
         "<img src=\"small.png\" width=\"14\" height=\"14\">",
+        "<img alt=\"Logo\" src=\"small.png\" width=\"14\" height=\"14\">",
         "<img src=\"small.png\" width=\"60\" height=\"20\">",
         "<img src=\"small.png\" width=\"120\" height=\"60\">",
         "<img src=\"small.png\" width=\"2000\" height=\"20\">",
@@ -8477,6 +8566,7 @@ fn fuzz_line_boxes() {
     };
     let dir = picture_dir("boxes");
     let fonts = std::cell::RefCell::new(fonts());
+    let theme = Theme::default_dark();
     let (cases, squeezed) = (std::cell::Cell::new(0u32), std::cell::Cell::new(0u32));
     proptest!(config, |(
         tokens in prop::collection::vec(
@@ -8487,8 +8577,12 @@ fn fuzz_line_boxes() {
         justify in any::<bool>(),
         script in 0u8..3,
         direction in 0u8..3,
+        shape in 0usize..3,
     )| {
-        let mut src = String::new();
+        // The column of an item or of a quote is not the page's: a
+        // squeezed row is told in a paragraph alone.
+        let justify = justify && shape == 0;
+        let mut src = String::from(["", "- ", "> "][shape]);
         let mut after_formula = false;
         for (at, (token, gap, pick)) in tokens.iter().enumerate() {
             // A paragraph of two scripts draws the script of each word.
@@ -8524,7 +8618,7 @@ fn fuzz_line_boxes() {
         let doc = markdown::parse(src.as_str());
         let spans = match doc.blocks.as_slice() {
             [block] => match &block.kind {
-                BlockKind::Paragraph { spans } => spans,
+                BlockKind::Paragraph { spans } | BlockKind::ListItem { spans, .. } => spans,
                 _ => return Ok(()),
             },
             _ => return Ok(()),
@@ -8547,7 +8641,7 @@ fn fuzz_line_boxes() {
         let mut media = MediaCache::offline(dir.clone());
         let l = layout(
             &doc,
-            &Theme::default_dark(),
+            &theme,
             &mut fonts.borrow_mut(),
             &mut media,
             &c,
@@ -8557,11 +8651,25 @@ fn fuzz_line_boxes() {
         let mut shown: Vec<char> = l
             .runs
             .iter()
+            .filter(|run| run.span != usize::MAX)
             .flat_map(|run| l.run_text(&doc, run).chars())
             .filter(|c| !c.is_whitespace())
             .collect();
         shown.sort_unstable();
         prop_assert_eq!(shown, letters, "the letters of {:?} at {}", src, width);
+        let reads_rtl = l.runs.iter().find(|run| run.span != usize::MAX).map(|run| run.line_rtl);
+        let marker = match shape {
+            1 => l.runs.iter().find(|run| run.span == usize::MAX).map(|run| run.x),
+            2 => l.rects.iter().find(|rect| rect.color == theme.blocks.quote_bar).map(|rect| rect.x),
+            _ => None,
+        };
+        if let (Some(rtl), Some(x)) = (reads_rtl, marker) {
+            prop_assert_eq!(
+                x > width / 2.0, rtl,
+                "in {:?} at {}, the marker is at {} and the text reads right to left: {}",
+                src, width, x, rtl
+            );
+        }
         cases.set(cases.get() + 1);
         let places = || -> Result<(), String> {
             let mut boxes = formula_boxes(&l);
@@ -8575,7 +8683,10 @@ fn fuzz_line_boxes() {
                 (image.x, image.x + image.width, image.y, image.y + DocY::from(image.height))
             }));
             for (at, &(left, right, top, bottom)) in boxes.iter().enumerate() {
-                for run in &l.runs {
+                // A formula past the half-size floor passes its column
+                // at the right, and covers the marker of a
+                // right-to-left item.
+                for run in l.runs.iter().filter(|run| run.span != usize::MAX) {
                     let baseline = run.baseline + DocY::from(run.rise);
                     let on_row = top - 0.01 < baseline && baseline < bottom + 0.5;
                     let over = run.x < right - 0.5 && left < run.x + run.width - 0.5;
@@ -8597,10 +8708,12 @@ fn fuzz_line_boxes() {
                 }
             }
             // A box stays in its row. A picture taller than a row of
-            // text is on a row of its own, and reaches into no row.
+            // text is on a row of its own, and reaches into no row. A
+            // marker is not of the rows: it stays at the top of an item
+            // whose first row a tall formula moves down.
             for (at, &(_, _, top, bottom)) in boxes.iter().enumerate() {
                 let mut row: Option<DocY> = None;
-                for run in &l.runs {
+                for run in l.runs.iter().filter(|run| run.span != usize::MAX) {
                     let (run_top, run_bottom) = (run.y, run.y + DocY::from(run.line_height));
                     if top >= run_bottom - 0.5 || run_top >= bottom - 0.5 {
                         continue;
