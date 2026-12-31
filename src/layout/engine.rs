@@ -1403,12 +1403,29 @@ pub struct CodeLine {
     unit: usize,
     /// Whether the record is a piece of a line longer than `LONG_LINE`.
     piece: bool,
-    runs: Range<usize>,
-    x0: f32,
-    y0: DocY,
-    size: f32,
+    pub(crate) runs: Range<usize>,
+    pub(crate) x0: f32,
+    pub(crate) y0: DocY,
+    pub(crate) size: f32,
     line_height: f32,
-    wrap_width: f32,
+    pub(crate) wrap_width: f32,
+    /// The rows of a record that wraps, from the top. Empty for a
+    /// record of one row, which has the record's top and its bytes.
+    pub(crate) rows: Vec<CodeRow>,
+}
+
+/// One row of a code line that wraps, as the shaper cut it. The runs
+/// of a row leave out the blanks that end it, and a row of blanks alone
+/// has no run: the caret reads the rows here.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CodeRow {
+    /// The row's top, under the top of its record.
+    pub(crate) top: f32,
+    /// The bytes of the line that the row's glyphs hold, its blanks
+    /// among them. The shaper gives no glyph to a blank it wraps at:
+    /// such a blank is between two rows. A row with no glyph is empty,
+    /// at the end of the row before it.
+    pub(crate) bytes: Range<u32>,
 }
 
 /// Height of one index bucket in layout units.
@@ -8375,7 +8392,7 @@ pub fn recolor_batch(
                 segments => segments,
             };
             let base = if record.piece { record.bytes.start } else { 0 };
-            shape_code_chunk(
+            let rows = shape_code_chunk(
                 fonts,
                 theme,
                 cfg,
@@ -8391,10 +8408,12 @@ pub fn recolor_batch(
                 record.wrap_width,
                 doc.plain_file,
                 &mut scratch,
-            );
-            Some(())
+            )
+            .1;
+            Some(rows)
         });
-        if reshaped.is_some() {
+        if let Some(rows) = reshaped {
+            lay.code_lines[index].rows = rows;
             // The scratch interned its families locally; the rebuilt
             // runs join the layout's table before they join its vector.
             let family_map: Vec<u16> = scratch
@@ -8729,7 +8748,7 @@ pub(crate) fn shape_code_line_step(
     } else {
         segments
     };
-    let height = shape_code_chunk(
+    let (height, rows) = shape_code_chunk(
         fonts,
         theme,
         cfg,
@@ -8758,6 +8777,7 @@ pub(crate) fn shape_code_line_step(
         size,
         line_height,
         wrap_width,
+        rows,
     });
     height.max(line_height)
 }
@@ -8847,7 +8867,8 @@ fn segments_within(
 
 /// Shapes one chunk of a code line, `text` starting `base` bytes into
 /// the line, its styled ranges relative to `text`; the runs' model
-/// references count from the line's start.
+/// references count from the line's start. Answers the chunk's height
+/// and, when it wraps, its rows.
 #[allow(clippy::too_many_arguments)]
 fn shape_code_chunk(
     fonts: &mut FontStore,
@@ -8865,7 +8886,7 @@ fn shape_code_chunk(
     wrap_width: f32,
     prose: bool,
     out: &mut LayoutDoc,
-) -> f32 {
+) -> (f32, Vec<CodeRow>) {
     let face = code_face(prose, cfg).0;
     let bold_weight = fonts.weight_for(face, Weight::BOLD);
     let mut buffer = Buffer::new(&mut fonts.font_system, Metrics::new(size, line_height));
@@ -8899,10 +8920,28 @@ fn shape_code_chunk(
     );
     buffer.shape_until_scroll(&mut fonts.font_system, false);
     let mut height = 0.0_f32;
+    let mut rows: Vec<CodeRow> = Vec::new();
     let mut work = LineWork::default();
     for run in buffer.layout_runs() {
         height = height.max(run.line_top + line_height);
         let line_text = buffer.lines[run.line_i].text();
+        let held = run
+            .glyphs
+            .iter()
+            .fold(None, |held: Option<Range<usize>>, glyph| {
+                Some(match held {
+                    Some(held) => held.start.min(glyph.start)..held.end.max(glyph.end),
+                    None => glyph.start..glyph.end,
+                })
+            });
+        let before = rows.last().map_or(base as u32, |row| row.bytes.end);
+        rows.push(CodeRow {
+            top: run.line_top,
+            bytes: match held {
+                Some(held) => (base + held.start) as u32..(base + held.end) as u32,
+                None => before..before,
+            },
+        });
         let glyphs = trim_trailing_spaces(run.glyphs, line_text);
         for group in line_runs(&mut work, glyphs, line_text, run.rtl, false, &[]) {
             let segment_index = group.meta;
@@ -8947,7 +8986,10 @@ fn shape_code_chunk(
             });
         }
     }
-    height
+    if rows.len() < 2 {
+        rows.clear();
+    }
+    (height, rows)
 }
 
 /// The height the shaper gives a code line drawn in one plain range of
@@ -10408,7 +10450,8 @@ mod tests {
                 first.wrap_width,
                 false,
                 &mut whole,
-            );
+            )
+            .0;
         }
         let top = lay.approx_top(0, 1).unwrap();
         assert_eq!(first.y0.to_bits(), top.to_bits());

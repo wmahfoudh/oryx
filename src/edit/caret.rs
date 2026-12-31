@@ -6,7 +6,7 @@
 //! text and code files, where display bytes equal source bytes.
 
 use crate::doc::model::{BlockKind, Document, Span};
-use crate::layout::{length_f32, DocY, LayoutDoc, TextRef, TextRun};
+use crate::layout::{length_f32, CodeRow, DocY, LayoutDoc, TextRef, TextRun};
 use crate::style::fonts::FontStore;
 use crate::style::highlight::LONG_LINE;
 use crate::ui::selection::{self, ModelPos, Selection, MARKER_SPAN};
@@ -318,13 +318,25 @@ struct MappedRun {
     index: usize,
 }
 
-/// A visual line: the mappable runs sharing a y, in x order.
+/// A visual line: the mappable runs sharing a y, in x order. A row of
+/// a block of lines that holds blanks alone has no run.
 struct Line {
     y: DocY,
     h: f32,
     start: usize,
     end: usize,
     runs: Vec<MappedRun>,
+    /// The column of a row of a block of lines. None on a page.
+    column: Option<Column>,
+}
+
+/// The column the rows of a code line are set in: its left edge, the
+/// width they wrap at, and whether the line reads right to left.
+#[derive(Clone, Copy)]
+struct Column {
+    x0: f32,
+    width: f32,
+    rtl: bool,
 }
 
 fn block_spans(kind: &BlockKind) -> Option<&[Span]> {
@@ -495,6 +507,7 @@ fn lines_of(lay: &LayoutDoc, doc: &Document) -> Vec<Line> {
                 start: run.start,
                 end: run.start + run.len,
                 runs: vec![run],
+                column: None,
             }),
         }
     }
@@ -508,7 +521,141 @@ fn lines_of(lay: &LayoutDoc, doc: &Document) -> Vec<Line> {
             .count();
         line.end += tail;
     }
+    rows_of_records(lay, doc, &mut lines);
     lines
+}
+
+/// Gives the rows of each code line the bytes the shaper gave them,
+/// and adds the rows that hold blanks alone, which have no run.
+///
+/// A row ends where the next one starts: the blanks that end it are
+/// its own, and so is a blank the shaper wrapped at and gave no glyph.
+/// The blanks after those are on the next rows, where the layout made
+/// room for them.
+///
+/// A stretch that reads against its line is wrapped from its last
+/// word, so the rows of such a line are not in the order of its bytes.
+/// Its rows keep the bytes of their runs, and end at the first row of
+/// blanks after their text. A row of blanks there ends at the next
+/// one, or where its blanks do.
+fn rows_of_records(lay: &LayoutDoc, doc: &Document, lines: &mut Vec<Line>) {
+    let measures = lay.measures();
+    let source = &doc.source;
+    let mut blank: Vec<Line> = Vec::new();
+    for record in &lay.code_lines {
+        let Some(base) = span_base(doc, record.block, record.line) else {
+            continue;
+        };
+        let first_run = record.runs.clone().next().and_then(|run| lay.runs.get(run));
+        let column = Column {
+            x0: record.x0,
+            width: record.wrap_width,
+            rtl: first_run.is_some_and(|run| run.line_rtl),
+        };
+        let whole = [CodeRow {
+            top: 0.0,
+            bytes: record.bytes.start as u32..record.bytes.end as u32,
+        }];
+        let rows = if record.rows.is_empty() {
+            &whole[..]
+        } else {
+            &record.rows[..]
+        };
+        let ordered = rows
+            .windows(2)
+            .all(|pair| pair[0].bytes.end <= pair[1].bytes.start);
+        let bytes = |row: &CodeRow| base + row.bytes.start as usize..base + row.bytes.end as usize;
+        // The line a row's runs made, by its top.
+        let drawn = |lines: &[Line], row: &CodeRow| {
+            let y = record.y0 + DocY::from(row.top);
+            let at = lines.partition_point(|line| line.y < y - 0.5);
+            lines
+                .get(at)
+                .is_some_and(|line| {
+                    (line.y - y).abs() < 0.5
+                        && line.runs.first().is_some_and(|run| {
+                            let run = &lay.runs[run.index];
+                            run.block == record.block && run.span == record.line
+                        })
+                })
+                .then_some(at)
+        };
+        // A row with no run holds blanks alone, as the layout trims
+        // them. A row of text whose runs the layout does not hold is
+        // not such a row.
+        let blanks_alone = |lines: &[Line], row: &CodeRow| {
+            drawn(lines, row).is_none()
+                && !row.bytes.is_empty()
+                && source
+                    .get(bytes(row))
+                    .is_some_and(|held| held.trim().is_empty())
+        };
+        let blank_starts: Vec<usize> = rows
+            .iter()
+            .filter(|row| blanks_alone(lines, row))
+            .map(|row| bytes(row).start)
+            .collect();
+        let record_end = base + record.bytes.end;
+        for (index, row) in rows.iter().enumerate() {
+            let held = bytes(row);
+            let next = rows[index + 1..]
+                .iter()
+                .find(|next| !next.bytes.is_empty())
+                .map_or(record_end, |next| bytes(next).start);
+            if let Some(at) = drawn(lines, row) {
+                let line = &mut lines[at];
+                line.column = Some(column);
+                if ordered {
+                    line.start = line.start.min(held.start);
+                    line.end = next;
+                } else {
+                    let text_end = line.runs.iter().map(|run| run.start + run.len).max();
+                    let cap = blank_starts
+                        .iter()
+                        .filter(|start| Some(**start) >= text_end)
+                        .min();
+                    if let Some(cap) = cap {
+                        line.end = line.end.min(*cap);
+                    }
+                }
+            } else if blanks_alone(lines, row) {
+                let end = if ordered {
+                    next
+                } else {
+                    let tail = source[held.end..record_end]
+                        .bytes()
+                        .take_while(|b| *b == b' ' || *b == b'\t')
+                        .count();
+                    let later = blank_starts
+                        .iter()
+                        .filter(|start| **start > held.start)
+                        .min();
+                    later.map_or(held.end + tail, |later| (*later).min(held.end + tail))
+                };
+                blank.push(Line {
+                    y: record.y0 + DocY::from(row.top),
+                    h: measures.row(record.size),
+                    start: held.start,
+                    end,
+                    runs: Vec::new(),
+                    column: Some(column),
+                });
+            }
+        }
+    }
+    if !blank.is_empty() {
+        lines.append(&mut blank);
+        lines.sort_by(|a, b| a.y.total_cmp(&b.y));
+    }
+}
+
+/// The left edge of a line: of its column in a block of lines, of its
+/// first run on a page.
+fn left_edge(line: &Line) -> f32 {
+    match line.column {
+        Some(column) => column.x0,
+        None => line.runs.first().map_or(0.0, |run| run.x),
+    }
 }
 
 /// The top of the row an offset stands on. Leaving the editor seats
@@ -830,11 +977,20 @@ pub fn centered(view_h: f32, caret: CaretBox) -> DocY {
 }
 
 /// The line holding an offset. A wrap boundary belongs to the later
-/// line; a line's own end position belongs to it.
+/// line; a line's own end position belongs to it. The rows of a line
+/// of two directions can hold the same bytes, between the first and
+/// the last of their runs: the row whose run has the offset is the one.
 fn locate(lines: &[Line], offset: usize) -> Option<usize> {
+    let holds = |l: &Line| offset >= l.start && offset < l.end;
+    let in_a_run = |l: &Line| {
+        l.runs
+            .iter()
+            .any(|r| offset >= r.start && offset < r.start + r.len)
+    };
     lines
         .iter()
-        .position(|l| offset >= l.start && offset < l.end)
+        .position(|l| holds(l) && in_a_run(l))
+        .or_else(|| lines.iter().position(holds))
         .or_else(|| {
             lines
                 .iter()
@@ -920,14 +1076,18 @@ fn text_edges(line: &Line) -> (f32, f32) {
 ///
 /// On a line of one direction each of these places is the one `x_of`
 /// answers from the run alone, and `x_of` answers it.
-fn caret_x(
+///
+/// `caret_x` keeps the answer in the column of a row of lines.
+fn drawn_x(
     fonts: &mut FontStore,
     lay: &LayoutDoc,
     doc: &Document,
     line: &Line,
     offset: usize,
 ) -> Option<f32> {
-    let run = run_at(line, offset)?;
+    let Some(run) = run_at(line, offset) else {
+        return blank_x(fonts, lay, doc, line, offset);
+    };
     let end = run.start + run.len;
     if offset > run.start && offset < end {
         return Some(run.x + x_of(fonts, lay, doc, run, offset));
@@ -977,6 +1137,90 @@ fn caret_x(
         }
     }
     Some(run.x + x_of(fonts, lay, doc, run, offset))
+}
+
+/// The x of an offset on its line (`drawn_x`), kept in its column among
+/// the blanks that end a row of a block of lines. The shaper draws no
+/// blank past the column: it wraps them, and the one or two it wraps at
+/// have no glyph. Their caret is at the edge of the column, or of the
+/// row's text where the text passes it.
+fn caret_x(
+    fonts: &mut FontStore,
+    lay: &LayoutDoc,
+    doc: &Document,
+    line: &Line,
+    offset: usize,
+) -> Option<f32> {
+    let x = drawn_x(fonts, lay, doc, line, offset)?;
+    let Some(column) = line.column else {
+        return Some(x);
+    };
+    let text_end = line.runs.iter().map(|r| r.start + r.len).max();
+    if text_end.is_some_and(|end| offset <= end) {
+        return Some(x);
+    }
+    let (mut left, mut right) = (column.x0, column.x0 + column.width);
+    if !line.runs.is_empty() {
+        let (text_left, text_right) = text_edges(line);
+        (left, right) = (left.min(text_left), right.max(text_right));
+    }
+    Some(x.clamp(left, right))
+}
+
+/// The x of an offset among blanks that no run is before: on a row
+/// that holds blanks alone, from the row's start, the left edge of its
+/// column or the right one on a line read right to left, by the width
+/// of the blanks before the offset.
+fn blank_x(
+    fonts: &mut FontStore,
+    lay: &LayoutDoc,
+    doc: &Document,
+    line: &Line,
+    offset: usize,
+) -> Option<f32> {
+    let column = line.column?;
+    let width = whitespace_advance(fonts, lay, doc.source.get(line.start..offset)?);
+    Some(if column.rtl {
+        column.x0 + column.width - width
+    } else {
+        column.x0 + width
+    })
+}
+
+/// The offset whose caret is drawn nearest `x` among the blanks of a
+/// row from `from` to the row's end: the blanks that end the row after
+/// its text, or each blank of a row that holds blanks alone. The row's
+/// end is the answer for a stretch too long to try, which a row of a
+/// block of lines does not hold.
+fn nearest_blank(
+    fonts: &mut FontStore,
+    lay: &LayoutDoc,
+    doc: &Document,
+    line: &Line,
+    from: usize,
+    x: f32,
+) -> usize {
+    const MOST: usize = 512;
+    let Some(blanks) = doc
+        .source
+        .get(from..line.end)
+        .filter(|blanks| blanks.len() <= MOST)
+    else {
+        return line.end;
+    };
+    let after = blanks
+        .char_indices()
+        .map(|(at, c)| from + at + c.len_utf8());
+    let mut best = (f32::MAX, line.end);
+    for offset in std::iter::once(from).chain(after) {
+        if let Some(drawn) = caret_x(fonts, lay, doc, line, offset) {
+            let far = (x - drawn).abs();
+            if far < best.0 {
+                best = (far, offset);
+            }
+        }
+    }
+    best.1
 }
 
 /// Advance x of an offset inside a run, shaped as paint shapes: the
@@ -1040,15 +1284,30 @@ fn offset_at_x(
     x: f32,
 ) -> usize {
     if line.runs.is_empty() {
-        return line.start;
+        return nearest_blank(fonts, lay, doc, line, line.start, x);
     }
     let rtl = line_reads_rtl(lay, line);
+    // Past the end of the row's text, among the blanks that end it.
+    let text_end = line
+        .runs
+        .iter()
+        .map(|r| r.start + r.len)
+        .max()
+        .unwrap_or(line.end);
     let Some(run) = line.runs.iter().find(|r| x < r.x + r.width) else {
-        return if rtl { line.start } else { line.end };
+        return if rtl {
+            line.start
+        } else {
+            nearest_blank(fonts, lay, doc, line, text_end, x)
+        };
     };
     if x <= run.x {
         if run.start == line.runs[0].start {
-            return if rtl { line.end } else { line.start };
+            return if rtl {
+                nearest_blank(fonts, lay, doc, line, text_end, x)
+            } else {
+                line.start
+            };
         }
         let edge = if run_reads_rtl(fonts, lay, doc, run) {
             run_end(line, run)
@@ -1147,10 +1406,11 @@ fn run_reads_rtl(fonts: &mut FontStore, lay: &LayoutDoc, doc: &Document, run: &M
 /// that run's own reading. A line that ends an Arabic paragraph with a
 /// Latin word alone reads right to left.
 fn line_reads_rtl(lay: &LayoutDoc, line: &Line) -> bool {
-    line.runs
-        .iter()
-        .min_by_key(|run| run.start)
-        .is_some_and(|run| lay.runs[run.index].line_rtl)
+    match line.runs.iter().min_by_key(|run| run.start) {
+        Some(run) => lay.runs[run.index].line_rtl,
+        // A row of blanks alone: the direction of its line.
+        None => line.column.is_some_and(|column| column.rtl),
+    }
 }
 
 impl Caret {
@@ -1419,8 +1679,7 @@ impl Caret {
             if gap == 0 {
                 return None;
             }
-            let x = line.runs.first().map_or(0.0, |r| r.x)
-                + line_prefix_advance(fonts, lay, doc, line, offset)?;
+            let x = left_edge(line) + line_prefix_advance(fonts, lay, doc, line, offset)?;
             return Some(CaretBox {
                 x,
                 y: line.y + DocY::from(line.h) * gap as DocY,
@@ -1438,8 +1697,7 @@ impl Caret {
         if gap == 0 {
             return None;
         }
-        let x = below.runs.first().map_or(0.0, |r| r.x)
-            + line_prefix_advance(fonts, lay, doc, below, offset)?;
+        let x = left_edge(below) + line_prefix_advance(fonts, lay, doc, below, offset)?;
         Some(CaretBox {
             x,
             y: below.y - DocY::from(below.h) * gap as DocY,
@@ -1627,7 +1885,7 @@ fn line_prefix_advance(
         return Some(0.0);
     }
     let Some(run) = anchor.runs.first() else {
-        return Some(0.0);
+        return Some(whitespace_advance(fonts, lay, prefix));
     };
     let text_run = &lay.runs[run.index];
     let family = lay.run_family(text_run);
@@ -1716,7 +1974,7 @@ fn blank_line_at(
     // not a blank line.
     let seat = |anchor: &Line, start: usize, fonts: &mut FontStore| -> Option<usize> {
         let end = start + source[start..].find('\n').unwrap_or(source.len() - start);
-        let x0 = anchor.runs.first().map_or(0.0, |r| r.x);
+        let x0 = left_edge(anchor);
         let advance = line_prefix_advance(fonts, lay, doc, anchor, end)?;
         Some(if end > start && x > x0 + advance {
             end
@@ -1788,8 +2046,10 @@ pub fn landing(
     }
     // The highest row whole in the view, among the rows that show the
     // source's own bytes and the others.
+    // A row of blanks alone is no text to land on.
     let whole = lines
         .iter()
+        .filter(|l| !l.runs.is_empty())
         .find(|l| l.y >= view_top && l.y + DocY::from(l.h) <= bottom);
     let copied = first_copied_row(lay, doc, view_top, bottom);
     match (whole, copied) {
@@ -1800,6 +2060,7 @@ pub fn landing(
     }
     let cut = lines
         .iter()
+        .filter(|l| !l.runs.is_empty())
         .find(|l| l.y + DocY::from(l.h) > view_top && l.y < bottom);
     if let Some(line) = cut {
         return line.start;
@@ -3043,19 +3304,23 @@ mod tests {
         );
     }
 
+    /// A page of spaces has the rows the layout made of them, with no
+    /// run. The caret is seated on them, and a click lands on one.
     #[test]
     fn a_page_of_spaces_seats_its_caret_and_takes_a_click() {
         let source = " ".repeat(LONG_LINE + 808);
         let doc = text_doc(&source);
         let (l, mut fonts) = lay_of(&doc);
+        let lines = lines_of(&l, &doc);
         assert!(
-            lines_of(&l, &doc).is_empty(),
-            "the fixture draws no row: the blank page's seat answers"
+            !lines.is_empty() && lines.iter().all(|line| line.runs.is_empty()),
+            "the fixture draws no text: its rows are rows of blanks"
         );
-        assert!(Caret::at(0).geometry(&l, &doc, &mut fonts).is_some());
-        assert!(Caret::at(source.len())
+        let first = Caret::at(0).geometry(&l, &doc, &mut fonts).expect("a seat");
+        let last = Caret::at(source.len())
             .geometry(&l, &doc, &mut fonts)
-            .is_some());
+            .expect("a seat");
+        assert!(last.y > first.y, "the last space is on a lower row");
         let seat = l.code_line_seat(0, 0).expect("the table has the block");
         assert!(place(&l, &doc, &mut fonts, seat.x + 300.0, seat.y + 2.0).is_some());
     }
@@ -4123,9 +4388,10 @@ mod tests {
         }
     }
 
-    /// On a blank line under a right-to-left line, each blank moves the
-    /// caret on by its width, as under a left-to-right line. A click
-    /// lands after the blanks only when it is past them all.
+    /// A line of blanks under a right-to-left line starts at the left
+    /// edge of its column, and each blank moves the caret on by its
+    /// width, as under a left-to-right line. A click among the blanks
+    /// lands at the nearest one.
     #[test]
     fn each_blank_of_a_blank_line_under_a_right_to_left_line_moves_the_caret() {
         for blanks in ["    ", "\t\t"] {
@@ -4144,8 +4410,12 @@ mod tests {
                 let advances: Vec<f32> = (1..=blanks.len()).map(|n| x(start + n) - from).collect();
                 (advances, from, start, doc, l, fonts)
             };
-            let (under_ltr, ..) = advances("hello");
+            let (under_ltr, from_ltr, ..) = advances("hello");
             let (under_rtl, from, start, doc, l, mut fonts) = advances("שלום");
+            assert!(
+                (from - from_ltr).abs() < 0.5,
+                "{blanks:?} starts at {from} under the right-to-left line, {from_ltr} under the other"
+            );
             for (n, (rtl, ltr)) in under_rtl.iter().zip(&under_ltr).enumerate() {
                 assert!(
                     (rtl - ltr).abs() < 0.5,
@@ -4156,11 +4426,11 @@ mod tests {
                 let row = &lines_of(&l, &doc)[0];
                 let y = row.y + DocY::from(row.h) * 1.5;
                 let space = under_ltr[0];
-                let inside = place(&l, &doc, &mut fonts, from + 2.5 * space, y).unwrap();
+                let inside = place(&l, &doc, &mut fonts, from + 2.2 * space, y).unwrap();
                 let past = place(&l, &doc, &mut fonts, from + 4.5 * space, y).unwrap();
                 assert_eq!(
                     (inside.offset, past.offset),
-                    (start, start + 4),
+                    (start + 2, start + 4),
                     "a click inside the blanks, then past them"
                 );
             }
@@ -4381,5 +4651,365 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The rows of a file in the editor, as the caret walks them: lines
+    /// of Latin, Hebrew and Arabic words, with blanks between the
+    /// words, at the ends of a line and alone on a line, wrapped at a
+    /// width a window can have, as a markdown source and as a text
+    /// file.
+    ///
+    /// - Each offset has a seat. The rows of the seats of a line are
+    ///   the rows the layout gave the line.
+    /// - `Home` and `End` stay on their row.
+    /// - A caret is in the column of its line or on the ink of its row.
+    /// - `Down` goes to the next row and `Up` to the row before, to a
+    ///   seat near their column: 12 px from the nearest one, or a tab
+    ///   in a text with tabs, since a tab is measured in its run alone
+    ///   and can be wider there than in its line.
+    /// - A click on a seat lands at it, and a click beside a row lands
+    ///   on that row.
+    /// - What finds a row from an offset alone, `row_top` and the
+    ///   landing in the editor, finds the row of that offset's caret.
+    ///
+    /// A line of two directions is left out of three of them: the rows
+    /// of its seats, the seat nearest a column and the click on a seat.
+    /// The shaper fills a row from the last word of a stretch that
+    /// reads against its line, so the rows of such a line are not in
+    /// the order of its bytes, and a click where two directions meet
+    /// can land a few pixels from the caret it aimed at. A text with
+    /// right-to-left words has no tab: the stop of a tab there is
+    /// counted from its run, not from its line, and its caret can be
+    /// a tab's width off. `internal/known.md` has both.
+    #[test]
+    #[ignore]
+    fn fuzz_caret_rows() {
+        use proptest::prelude::*;
+        use proptest::test_runner::TestCaseError;
+
+        const LATIN: &[&str] = &[
+            "a",
+            "be",
+            "see",
+            "delta,",
+            "epsilon",
+            "(zeta)",
+            "eta-theta",
+            "iota.",
+            "a_word_that_is_longer_than_most_of_the_columns_of_the_measure_and_then_some",
+        ];
+        const RTL: &[&str] = &[
+            "שלום",
+            "עולם",
+            "אז",
+            "נניח,",
+            "חיובי",
+            "نص",
+            "عربي",
+            "طويل.",
+            "يعتمد",
+            "الدورة",
+        ];
+        const OTHER: &[&str] = &["5", "2026", "$x^2$", "**b**", "`code`", "-", "#", "1."];
+
+        /// 0 for Latin words with numbers and marks, 1 for Hebrew and
+        /// Arabic words alone, 2 for those with numbers and marks, 3
+        /// for the two scripts. A line of 2 or 3 has two directions.
+        fn word(script: u8, pick: usize) -> &'static str {
+            let lists: &[&[&str]] = match script {
+                0 => &[LATIN, LATIN, LATIN, OTHER],
+                1 => &[RTL],
+                2 => &[RTL, RTL, RTL, OTHER],
+                _ => &[LATIN, RTL, RTL, OTHER],
+            };
+            let list = lists[pick % lists.len()];
+            list[(pick / lists.len()) % list.len()]
+        }
+
+        fn near(a: DocY, b: DocY) -> bool {
+            (a - b).abs() < 0.5
+        }
+
+        fn check(
+            fonts: &mut FontStore,
+            text: &str,
+            width: f32,
+            plain: bool,
+            one_direction: bool,
+        ) -> Result<(), TestCaseError> {
+            let doc = if plain {
+                load::text_document(text)
+            } else {
+                load::code_document(Some("md"), text)
+            };
+            let mut media = MediaCache::offline(PathBuf::from("."));
+            let lay = layout(
+                &doc,
+                &Theme::default_dark(),
+                fonts,
+                &mut media,
+                &ViewConfig::default(),
+                width,
+            );
+            let case = format!("in {text:?} at {width}, plain {plain}");
+            let BlockKind::CodeBlock { lines: body, .. } = &doc.blocks[0].kind else {
+                unreachable!("a file in the editor is a block of lines");
+            };
+            let Some((x0, wrap)) = lay
+                .code_lines
+                .first()
+                .map(|record| (record.x0, record.wrap_width))
+            else {
+                return Ok(());
+            };
+
+            // The seats: each offset, and what `Home` and `End` add.
+            let mut seats: Vec<(Caret, CaretBox)> = Vec::new();
+            for offset in (0..=text.len()).filter(|at| text.is_char_boundary(*at)) {
+                let caret = Caret::at(offset);
+                let seat = caret.geometry(&lay, &doc, fonts);
+                prop_assert!(seat.is_some(), "no seat at {} {}", offset, case);
+                seats.push((caret, seat.unwrap()));
+            }
+            for index in 0..seats.len() {
+                let (caret, seat) = seats[index];
+                let home = caret.step(Motion::Home, &lay, &doc, fonts, 0.0);
+                let end = caret.step(Motion::End, &lay, &doc, fonts, 0.0);
+                for (name, moved) in [("Home", home), ("End", end)] {
+                    let at = moved.geometry(&lay, &doc, fonts);
+                    prop_assert!(
+                        at.is_some_and(|at| near(at.y, seat.y)),
+                        "{} leaves its row from {} to {} {}",
+                        name,
+                        caret.offset,
+                        moved.offset,
+                        case
+                    );
+                    if !seats.iter().any(|(known, _)| *known == moved) {
+                        seats.push((moved, at.unwrap()));
+                    }
+                }
+            }
+
+            let row_h = DocY::from(seats[0].1.h);
+            let count = body.len();
+            for line in 0..count {
+                let (Some(range), Some(span)) = (
+                    body.line_range(line),
+                    lay.code_rows(0, line..line + 1, count),
+                ) else {
+                    continue;
+                };
+                let rows = ((span.end - span.start) / row_h).round() as usize;
+                let mut seen: Vec<DocY> = seats
+                    .iter()
+                    .filter(|(caret, _)| caret.offset >= range.start && caret.offset <= range.end)
+                    .map(|(_, at)| at.y)
+                    .collect();
+                seen.sort_by(|a, b| a.total_cmp(b));
+                seen.dedup_by(|a, b| near(*a, *b));
+                let on_rows = seen.iter().all(|y| {
+                    let row = ((y - span.start) / row_h).round();
+                    row >= 0.0 && (row as usize) < rows && near(span.start + row * row_h, *y)
+                });
+                prop_assert!(
+                    on_rows,
+                    "a seat of line {} is off the rows of its line, {:?}: seats at {:?} {}",
+                    line,
+                    span,
+                    seen,
+                    case
+                );
+                prop_assert!(
+                    seen.len() == rows || !one_direction,
+                    "line {} has {} rows and seats on {} {}",
+                    line,
+                    rows,
+                    seen.len(),
+                    case
+                );
+            }
+
+            for (caret, at) in seats.iter().filter(|(caret, _)| !caret.row_end) {
+                // An empty line has no row for `row_top`.
+                let top = row_top(&lay, &doc, caret.offset);
+                prop_assert!(
+                    top.is_none_or(|top| near(top, at.y)),
+                    "the row of {} is at {:?} and its caret at {} {}",
+                    caret.offset,
+                    top,
+                    at.y,
+                    case
+                );
+                let kept = landing(&lay, &doc, None, Some(caret.offset), at.y, at.h);
+                prop_assert!(
+                    kept == caret.offset,
+                    "the editor opens at {} where {} was in view {}",
+                    kept,
+                    caret.offset,
+                    case
+                );
+            }
+
+            let mut blank = whitespace_advance(fonts, &lay, " ");
+            if text.contains('\t') {
+                blank = blank.max(whitespace_advance(fonts, &lay, "\t"));
+            }
+            let slack = 1.0;
+            for (caret, at) in &seats {
+                let ink = lay.runs.iter().filter(|run| near(run.y, at.y));
+                let left = ink.clone().map(|run| run.x).fold(x0, f32::min);
+                let right = ink.map(|run| run.x + run.width).fold(x0 + wrap, f32::max);
+                prop_assert!(
+                    at.x >= left - slack && at.x <= right + slack,
+                    "the caret at {} is at {}, out of {} to {} {}",
+                    caret.offset,
+                    at.x,
+                    left,
+                    right,
+                    case
+                );
+            }
+
+            let mut rows: Vec<DocY> = seats.iter().map(|(_, at)| at.y).collect();
+            rows.sort_by(|a, b| a.total_cmp(b));
+            rows.dedup_by(|a, b| near(*a, *b));
+            let nearest = |row: DocY, goal: f32| {
+                seats
+                    .iter()
+                    .filter(|(_, at)| near(at.y, row))
+                    .map(|(_, at)| (at.x - goal).abs())
+                    .fold(f32::MAX, f32::min)
+            };
+            for goal in [x0, x0 + wrap / 2.0, x0 + wrap] {
+                for (motion, name) in [(Motion::Down, "Down"), (Motion::Up, "Up")] {
+                    let mut order = rows.clone();
+                    if motion == Motion::Up {
+                        order.reverse();
+                    }
+                    let start = seats
+                        .iter()
+                        .filter(|(_, at)| near(at.y, order[0]))
+                        .min_by(|a, b| (a.1.x - goal).abs().total_cmp(&(b.1.x - goal).abs()))
+                        .map(|(caret, _)| *caret)
+                        .unwrap();
+                    let mut caret = Caret {
+                        goal: Some(goal),
+                        ..start
+                    };
+                    for pair in order.windows(2) {
+                        let next = caret.step(motion, &lay, &doc, fonts, 0.0);
+                        let at = next.geometry(&lay, &doc, fonts);
+                        prop_assert!(
+                            at.is_some_and(|at| near(at.y, pair[1])),
+                            "{} from {} lands at {} on {:?}, not on the row at {} {}",
+                            name,
+                            caret.offset,
+                            next.offset,
+                            at.map(|at| at.y),
+                            pair[1],
+                            case
+                        );
+                        let far = (at.unwrap().x - goal).abs();
+                        let best = nearest(pair[1], goal);
+                        prop_assert!(
+                            far <= best + blank.max(12.0) || !one_direction,
+                            "{} from {} lands at {}, {} from its column {} where a seat is {} from it {}",
+                            name,
+                            caret.offset,
+                            next.offset,
+                            far,
+                            goal,
+                            best,
+                            case
+                        );
+                        caret = next;
+                    }
+                }
+            }
+
+            for (caret, at) in &seats {
+                let y = at.y + DocY::from(at.h) / 2.0;
+                let placed = place(&lay, &doc, fonts, at.x, y);
+                let found = placed.and_then(|placed| placed.geometry(&lay, &doc, fonts));
+                prop_assert!(
+                    !one_direction
+                        || found.is_some_and(|found| {
+                            near(found.y, at.y) && (found.x - at.x).abs() <= 1.0
+                        }),
+                    "a click on the caret of {} at {} lands at {:?}, {:?} {}",
+                    caret.offset,
+                    at.x,
+                    placed.map(|placed| placed.offset),
+                    found.map(|found| (found.x, found.y)),
+                    case
+                );
+            }
+            for row in &rows {
+                for x in [x0 - 40.0, x0 + wrap + slack + 40.0] {
+                    let placed = place(&lay, &doc, fonts, x, row + row_h / 2.0);
+                    let found = placed.and_then(|placed| placed.geometry(&lay, &doc, fonts));
+                    prop_assert!(
+                        found.is_some_and(|found| near(found.y, *row)),
+                        "a click beside the row at {} lands at {:?} on {:?} {}",
+                        row,
+                        placed.map(|placed| placed.offset),
+                        found.map(|found| found.y),
+                        case
+                    );
+                }
+            }
+            Ok(())
+        }
+
+        let fonts = std::cell::RefCell::new(FontStore::new());
+        let config = ProptestConfig {
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        };
+        let blank = prop_oneof![
+            12 => Just(" ".to_string()),
+            2 => Just("  ".to_string()),
+            1 => (3usize..40).prop_map(|n| " ".repeat(n)),
+            1 => (1usize..6).prop_map(|n| "\t".repeat(n)),
+            1 => Just(String::new()),
+        ]
+        .boxed();
+        // Before and after the words of a line: nothing, spaces, the
+        // four spaces Tab types in a markdown file, tabs.
+        let edge = prop_oneof![
+            6 => Just(String::new()),
+            1 => (1usize..30).prop_map(|n| " ".repeat(n)),
+            1 => (1usize..5).prop_map(|n| "    ".repeat(n)),
+            1 => (1usize..8).prop_map(|n| "\t".repeat(n)),
+        ]
+        .boxed();
+        let line = (
+            edge.clone(),
+            prop::collection::vec((0usize..1000, blank), 0..14),
+            edge,
+        );
+        proptest!(config, |(
+            lines in prop::collection::vec(line, 1..5),
+            script in 0u8..4,
+            width in 240.0_f32..900.0,
+            plain in any::<bool>(),
+        )| {
+            let mut text = String::new();
+            for (lead, words, tail) in &lines {
+                text.push_str(lead);
+                for (pick, blank) in words {
+                    text.push_str(word(script, *pick));
+                    text.push_str(blank);
+                }
+                text.push_str(tail);
+                text.push('\n');
+            }
+            text.push_str("end");
+            if script > 0 {
+                text = text.replace('\t', " ");
+            }
+            check(&mut fonts.borrow_mut(), &text, width, plain, script < 2)?;
+        });
     }
 }
