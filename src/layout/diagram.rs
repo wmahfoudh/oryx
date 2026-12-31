@@ -22,7 +22,7 @@ use super::engine::visual_order;
 use super::{DocY, LayoutDoc, TextRun, ViewConfig};
 use crate::style::diagram::Palette;
 use crate::style::fonts::{
-    line_width, script_family, script_segments, shapable, FontStore, Reading,
+    line_width, row_end_levels, script_family, script_segments, shapable, FontStore, Reading,
 };
 use crate::style::theme::Rgba;
 
@@ -402,8 +402,8 @@ impl Fonts<'_> {
     /// and a Latin word is in the body's face. The levels are those of
     /// the Unicode rule on the whole line, the text of the pieces one
     /// after the other, with the blanks at its end at the level of the
-    /// line (rule L1). A part ends where its stretch does and where
-    /// the level changes, so it has one style, one face and one
+    /// line (`row_end_levels`). A part ends where its stretch does and
+    /// where the level changes, so it has one style, one face and one
     /// direction. The parts are ordered by `visual_order` and follow
     /// each other from the left, each as wide as it is shaped alone in
     /// the direction of its level, which is how the painter draws it.
@@ -439,7 +439,7 @@ impl Fonts<'_> {
         let [paragraph] = bidi.paragraphs.as_slice() else {
             return None;
         };
-        let levels = bidi.reordered_levels(paragraph, paragraph.range.clone());
+        let levels = row_end_levels(&bidi, paragraph.level);
 
         // The parts in the order of the text: the piece, the bytes of
         // its text, the level, the face.
@@ -922,6 +922,84 @@ mod tests {
         let source = format!("pie title <i>{shalom}</i>\n\"A\" : 1\n");
         let diagram = layout(&mut fonts, &cfg, &source, 4_000.0).unwrap();
         assert!(!diagram.labels().find(|l| l.text == shalom).unwrap().italic);
+    }
+
+    /// A run of a line as a painter gets it: its text, its face, how it
+    /// is read, and its width for a text of one pixel.
+    type Drawn = (String, String, Reading, f32);
+
+    /// The runs of a page of one line, from the left.
+    fn page_line(fonts: &mut FontStore, cfg: &ViewConfig, text: &str) -> Vec<Drawn> {
+        let doc = crate::doc::markdown::parse(text);
+        let theme = Theme::default_dark();
+        let mut media = crate::doc::images::MediaCache::offline(std::path::PathBuf::from("."));
+        let page = crate::layout::layout(&doc, &theme, fonts, &mut media, cfg, 4_000.0);
+        let mut runs: Vec<&TextRun> = page.runs.iter().collect();
+        runs.sort_by(|a, b| a.x.total_cmp(&b.x));
+        runs.iter()
+            .map(|run| {
+                (
+                    page.run_text(&doc, run).to_string(),
+                    page.run_family(run).to_string(),
+                    run.reading,
+                    run.width / run.size,
+                )
+            })
+            .collect()
+    }
+
+    /// The labels of the title of a pie, from the left.
+    fn title_line(fonts: &mut FontStore, cfg: &ViewConfig, text: &str) -> Vec<Drawn> {
+        let source = format!("pie title {text}\n\"A\" : 1\n");
+        let diagram = layout(fonts, cfg, &source, 4_000.0).unwrap();
+        let baseline = diagram.labels().next().unwrap().baseline;
+        let mut line: Vec<&Text> = diagram
+            .labels()
+            .filter(|label| label.baseline == baseline)
+            .collect();
+        line.sort_by(|a, b| a.x.total_cmp(&b.x));
+        line.iter()
+            .map(|label| {
+                (
+                    label.text.clone(),
+                    label.family.unwrap_or(&cfg.body_family).to_string(),
+                    label.reading,
+                    label.width / label.size,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_line_of_a_diagram_has_the_runs_of_the_same_line_on_the_page() {
+        let mut fonts = FontStore::new();
+        let cfg = ViewConfig::default();
+        for (name, text) in [
+            // The joiner gives the letter before it its initial form,
+            // the one that marks a Hijri year. In a part without the
+            // joiner the letter has its isolated form.
+            ("a joiner at the end", "Year 1445 \u{647}\u{200d}"),
+            ("a joiner on each side", "Forms \u{200d}\u{647}\u{200d}"),
+            ("a soft hyphen at the end", "Year 1445 \u{647}\u{ad}"),
+        ] {
+            let page = page_line(&mut fonts, &cfg, text);
+            let title = title_line(&mut fonts, &cfg, text);
+            let shape = |line: &[Drawn]| -> Vec<(String, String, Reading)> {
+                line.iter()
+                    .map(|(text, family, reading, _)| (text.clone(), family.clone(), *reading))
+                    .collect()
+            };
+            assert_eq!(shape(&title), shape(&page), "{name}");
+            for (label, run) in title.iter().zip(&page) {
+                assert!(
+                    (label.3 - run.3).abs() < 0.001,
+                    "{name}: {:?} is {} wide, and {} on the page",
+                    label.0,
+                    label.3,
+                    run.3
+                );
+            }
+        }
     }
 
     #[test]

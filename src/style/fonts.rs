@@ -534,8 +534,11 @@ pub fn open_spans_at_wide_words(line: &mut ShapeLine, size: f32, width: f32) {
 
 /// The level of each byte of a text, the blanks that end it and its
 /// separators put back at the level of the paragraph (rule L1), as the
-/// shaper does for a line it builds (`ShapeLine::adjust_levels`).
-fn row_end_levels(bidi: &unicode_bidi::BidiInfo, paragraph: Level) -> Vec<Level> {
+/// shaper does for a line it builds (`ShapeLine::adjust_levels`). A
+/// joiner that ends the text keeps the level of the letter before it,
+/// whose form depends on it: `BidiInfo::reordered_levels` gives such a
+/// joiner the level of the paragraph.
+pub(crate) fn row_end_levels(bidi: &unicode_bidi::BidiInfo, paragraph: Level) -> Vec<Level> {
     use unicode_bidi::BidiClass::{B, BN, FSI, LRE, LRI, LRO, PDF, PDI, RLE, RLI, RLO, S, WS};
     let mut levels = bidi.levels.clone();
     let mut reset_from = Some(0);
