@@ -7626,9 +7626,12 @@ struct LineBoxes<'a> {
 /// shaper's wrap does not keep alone on one. A row starts at the margin
 /// and cuts the paragraph: the text before the row and the text after
 /// it are two stretches, each laid out as a paragraph, the second one
-/// under the row, from its first character that is no space. A picture
-/// that follows a row with blanks alone between them joins the row
-/// when it fits, whatever its height.
+/// under the row, from its first character that is no space. Pictures
+/// with blanks alone between them are a run. A run that holds a
+/// picture of a row has its pictures on rows from that one on, and
+/// from its first one when the run opens its line: each joins the open
+/// row when it fits, whatever its height, and opens a row when it does
+/// not.
 #[allow(clippy::too_many_arguments)]
 fn layout_flow(
     fonts: &mut FontStore,
@@ -7682,6 +7685,36 @@ fn layout_flow(
             scale_math_layout(&mut formula, s);
         }
         of_span.push(Some(LineBox::Formula(formula, literals)));
+    }
+    // The runs of pictures. `run` is where the open one starts,
+    // `opens_line` says that blanks alone are before it in its line,
+    // and `on_rows` that it has met a picture of a row.
+    let mut run: Option<usize> = None;
+    let (mut opens_line, mut run_opens, mut on_rows) = (true, false, false);
+    for (at, span) in spans.iter().enumerate() {
+        match &of_span[at] {
+            Some(LineBox::Picture { .. }) => {
+                let start = *run.get_or_insert(at);
+                if start == at {
+                    (run_opens, on_rows) = (opens_line, false);
+                }
+                if of_row[at] && !on_rows {
+                    on_rows = true;
+                    if run_opens {
+                        for before in start..at {
+                            of_row[before] = of_span[before].is_some();
+                        }
+                    }
+                }
+                of_row[at] |= on_rows;
+            }
+            Some(LineBox::Formula(..)) => (run, opens_line) = (None, false),
+            None => match span.text(source) {
+                "\n" => (run, opens_line) = (None, true),
+                text if !text.trim().is_empty() => (run, opens_line) = (None, false),
+                _ => {}
+            },
+        }
     }
     let mut boxes = LineBoxes {
         theme,
@@ -7739,7 +7772,7 @@ fn layout_flow(
                 width,
                 height,
                 loaded,
-            }) if of_row[i] || fits(row, *width) => {
+            }) if of_row[i] => {
                 let (top, x, row_height) = match row {
                     Some((top, row_height, end)) if fits(row, *width) => {
                         (top, end + gap, row_height.max(*height))
@@ -7801,13 +7834,7 @@ fn layout_flow(
         let mut blank = true;
         while i < spans.len() {
             match &boxes.of_span[i] {
-                Some(LineBox::Picture { width, .. }) => {
-                    if of_row[i] || (blank && fits(row, *width)) {
-                        break;
-                    }
-                    blank = false;
-                }
-                Some(LineBox::Formula(..)) => {
+                Some(_) => {
                     if of_row[i] {
                         break;
                     }

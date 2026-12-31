@@ -8502,6 +8502,86 @@ fn a_list_item_in_syriac_has_its_bullet_at_the_right() {
     );
 }
 
+/// Pictures 60 px wide of the heights given, with a space between
+/// them.
+fn pictures_of(heights: &[u32]) -> String {
+    heights
+        .iter()
+        .map(|height| format!("<img src=\"small.png\" width=\"60\" height=\"{height}\">"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[test]
+fn pictures_that_open_their_line_are_one_row_with_a_tall_one_among_them() {
+    // A picture no taller than a row of text is a character of its
+    // line. Before a taller one, with blanks alone between them, it
+    // was alone on a row of text and the others were under it.
+    let dir = picture_dir("one-row");
+    let mut fonts = fonts();
+    let mut lay = |src: &str, width: f32| {
+        let doc = markdown::parse(src);
+        let mut media = MediaCache::offline(dir.clone());
+        let l = layout(
+            &doc,
+            &Theme::default_dark(),
+            &mut fonts,
+            &mut media,
+            &cfg(),
+            width,
+        );
+        (doc, l)
+    };
+    let cases = [
+        pictures_of(&[30, 40, 30, 40]),
+        pictures_of(&[30, 30, 40]),
+        format!("Some words\\\n{}", pictures_of(&[30, 40])),
+        format!("{} more words", pictures_of(&[30, 40])),
+    ];
+    for src in &cases {
+        let (_, l) = lay(&format!("{src}\n"), 700.0);
+        let top = l.images[0].y;
+        assert!(
+            l.images.iter().all(|image| (image.y - top).abs() < 0.01),
+            "the pictures of {src:?} are on one row: {:?}",
+            l.images.iter().map(|image| image.y).collect::<Vec<_>>()
+        );
+    }
+    // Where the row is full, the next picture opens a row of pictures,
+    // whatever its height: five fit at 400 px.
+    let heights: Vec<u32> = (0..12).map(|k| if k % 2 == 0 { 30 } else { 40 }).collect();
+    let (_, l) = lay(&format!("{}\n", pictures_of(&heights)), 400.0);
+    let mut tops: Vec<i64> = l
+        .images
+        .iter()
+        .map(|image| (image.y * 10.0) as i64)
+        .collect();
+    tops.dedup();
+    assert_eq!(tops.len(), 3, "twelve pictures are on three rows: {tops:?}");
+    // After words, a small picture stays in their line, and the row
+    // of pictures starts at the tall one.
+    for src in [
+        format!("Some words {} more words\n", pictures_of(&[30, 40])),
+        format!("{} more words {}\n", pictures_of(&[30]), pictures_of(&[40])),
+    ] {
+        let (doc, l) = lay(&src, 700.0);
+        let words = run_with(&l, &doc, "words");
+        let (small, tall) = (&l.images[0], &l.images[1]);
+        assert!(
+            small.y >= words.y - 0.01 && small.y < words.y + DocY::from(words.line_height),
+            "the small picture of {src:?} is in the words' line: {} for a row at {}",
+            small.y,
+            words.y
+        );
+        assert!(
+            tall.y >= words.y + DocY::from(words.line_height) - 0.01,
+            "the tall picture of {src:?} is under the words' line: {}",
+            tall.y
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Random paragraphs of words of one script, or of two, with formulas
 /// and pictures in their lines, some glued to a word and some after a
 /// hard break, at random widths, justified or not, in each direction,
@@ -9508,10 +9588,13 @@ fn the_gap_beside_a_small_picture_is_the_space_typed() {
 }
 
 #[test]
-fn a_small_picture_before_a_tall_one_is_on_the_row_above_it() {
+fn a_small_picture_before_a_tall_one_opens_their_row() {
+    // The two pictures open their line with a space between them: they
+    // are one row of pictures, from the margin, and the words are
+    // under it.
     let margin = lay("text", 800.0).runs[0].x;
     let tall = "<img src=\"small.png\" width=\"200\" height=\"100\">";
-    let (_, l) = lay_lone(
+    let (doc, l) = lay_lone(
         &format!("{SMALL} {tall} then words.\n"),
         800.0,
         DirectionMode::Auto,
@@ -9524,15 +9607,22 @@ fn a_small_picture_before_a_tall_one_is_on_the_row_above_it() {
         tall.width
     );
     assert!(
-        small.y + DocY::from(small.height) <= tall.y + 0.5,
-        "the small picture ends at {}, the tall one starts at {}",
-        small.y + DocY::from(small.height),
+        (small.y - tall.y).abs() < 0.01,
+        "the small picture starts at {}, the tall one at {}",
+        small.y,
         tall.y
     );
     assert!(
-        (tall.x - margin).abs() < 0.5,
-        "the tall picture is at the margin: {}",
+        (small.x - margin).abs() < 0.5 && tall.x > small.x + small.width,
+        "the small picture is at the margin and the tall one after it: {} and {}",
+        small.x,
         tall.x
+    );
+    let words = run_with(&l, &doc, "then words");
+    assert!(
+        words.y >= tall.y + DocY::from(tall.height) - 0.5,
+        "the words are under the row: {}",
+        words.y
     );
 }
 
