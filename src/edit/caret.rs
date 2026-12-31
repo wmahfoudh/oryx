@@ -4626,6 +4626,53 @@ mod tests {
         }
     }
 
+    /// A document in the editor with its colors, as the highlighter gives
+    /// them: a word in bold or in italics is then of another face than
+    /// the text around it.
+    fn colored(mut doc: Document) -> Document {
+        let source = std::sync::Arc::clone(&doc.source);
+        let BlockKind::CodeBlock {
+            language, lines, ..
+        } = &doc.blocks[0].kind
+        else {
+            unreachable!("a file in the editor is a block of lines");
+        };
+        let spans = crate::style::highlight::spans(&source, lines, language.as_deref());
+        crate::style::seams::Table::default().fold(
+            &mut doc,
+            &crate::style::highlight::Arrival {
+                block: 0,
+                start_line: 0,
+                spans,
+                seam: None,
+                converged: false,
+                reach: 0,
+                speculative: false,
+                slow: Vec::new(),
+            },
+        );
+        doc
+    }
+
+    /// In a right-to-left text, a no-break space before or after a word
+    /// in bold has its width, and the caret goes past it.
+    #[test]
+    fn the_caret_goes_past_a_no_break_space_beside_a_word_in_bold() {
+        for source in ["שלום\u{a0}**עולם**\n", "hello **שלום**\u{a0}עולם\n"] {
+            let doc = colored(load::code_document(Some("md"), source));
+            let (l, mut fonts) = lay_at(&doc, 700.0, false);
+            let space = at(&doc, "\u{a0}");
+            let mut x = |offset| Caret::at(offset).geometry(&l, &doc, &mut fonts).unwrap().x;
+            let (before, after) = (x(space), x(space + '\u{a0}'.len_utf8()));
+            let wide = whitespace_advance(&mut fonts, &l, "\u{a0}");
+            assert!(
+                wide > 1.0 && (before - after - wide).abs() < 0.5,
+                "{source:?}: the caret is at {before} before the space and at {after} after it, \
+                 {wide} px wide"
+            );
+        }
+    }
+
     /// A line of one direction has no such place: the caret at each of
     /// its offsets is where its run puts it, bit for bit.
     #[test]
@@ -4657,7 +4704,7 @@ mod tests {
     /// of Latin, Hebrew and Arabic words, some with vowel marks, with
     /// blanks between the words, at the ends of a line and alone on a
     /// line, wrapped at a width a window can have, as a markdown source
-    /// and as a text file.
+    /// in its colors and as a text file.
     ///
     /// - Each offset has a seat. The rows of the seats of a line are
     ///   the rows the layout gave the line.
@@ -4665,6 +4712,8 @@ mod tests {
     /// - A caret is in the column of its line or on the ink of its row,
     ///   unless it is among blanks that the shaper left out of the row
     ///   (`left_out`).
+    /// - A no-break space has its width: the caret goes past it, up to
+    ///   the edge of the column.
     /// - `Down` goes to the next row and `Up` to the row before, to a
     ///   seat near their column: 12 px from the nearest one, or a tab
     ///   in a text with tabs, since a tab is measured in its run alone
@@ -4674,8 +4723,9 @@ mod tests {
     /// - What finds a row from an offset alone, `row_top` and the
     ///   landing in the editor, finds the row of that offset's caret.
     ///
-    /// A line of two directions is left out of three of them: the rows
-    /// of its seats, the seat nearest a column and the click on a seat.
+    /// A line of two directions is left out of four of them: the rows
+    /// of its seats, the width of a no-break space, the seat nearest a
+    /// column and the click on a seat.
     /// The shaper fills a row from the last word of a stretch that
     /// reads against its line, so the rows of such a line are not in
     /// the order of its bytes, and a click where two directions meet
@@ -4713,6 +4763,9 @@ mod tests {
             "الدورة",
             "\u{5d5}\u{5b0}\u{5d0}\u{5b8}\u{5d4}",
             "\u{25cc}\u{5b8}",
+            "**עולם**",
+            "*نص*",
+            "!",
         ];
         const OTHER: &[&str] = &[
             "5",
@@ -4747,16 +4800,17 @@ mod tests {
         }
 
         /// Whether an offset is among blanks that the shaper left out
-        /// inside a row: it adds a word to a full row, past the margin,
-        /// without the blanks before it. Their caret has no place, and
-        /// can be past the column when they are many
+        /// inside a row: it adds a word to a full row, past the column
+        /// (`from` to `to`), without the blanks before it. Their caret
+        /// has no place, and can be past the column when they are many
         /// (`internal/known.md`).
-        fn left_out(lines: &[Line], offset: usize) -> bool {
+        fn left_out(lines: &[Line], offset: usize, from: f32, to: f32) -> bool {
             lines.iter().any(|line| {
                 let before = line.runs.iter().any(|run| run.start + run.len < offset);
                 let after = line.runs.iter().any(|run| run.start > offset);
                 let on = |run: &MappedRun| run.start <= offset && offset <= run.start + run.len;
-                before && after && !line.runs.iter().any(on)
+                let past = |run: &MappedRun| run.x < from - 0.5 || run.x + run.width > to + 0.5;
+                before && after && !line.runs.iter().any(on) && line.runs.iter().any(past)
             })
         }
 
@@ -4770,7 +4824,7 @@ mod tests {
             let doc = if plain {
                 load::text_document(text)
             } else {
-                load::code_document(Some("md"), text)
+                colored(load::code_document(Some("md"), text))
             };
             let mut media = MediaCache::offline(PathBuf::from("."));
             let lay = layout(
@@ -4888,7 +4942,7 @@ mod tests {
             let slack = 1.0;
             let lines = lines_of(&lay, &doc);
             for (caret, at) in &seats {
-                if left_out(&lines, caret.offset) {
+                if left_out(&lines, caret.offset, x0, x0 + wrap) {
                     continue;
                 }
                 let ink = lay.runs.iter().filter(|run| near(run.y, at.y));
@@ -4901,6 +4955,25 @@ mod tests {
                     at.x,
                     left,
                     right,
+                    case
+                );
+            }
+
+            for (space, wide) in text.match_indices('\u{a0}') {
+                let seat = |offset: usize| {
+                    let of = |(caret, _): &&(Caret, CaretBox)| *caret == Caret::at(offset);
+                    seats.iter().find(of).map(|(_, at)| *at).unwrap()
+                };
+                let (before, after) = (seat(space), seat(space + wide.len()));
+                let at_edge = (after.x - x0).abs() < slack || (after.x - x0 - wrap).abs() < slack;
+                prop_assert!(
+                    (after.x - before.x).abs() > 1.0
+                        || at_edge
+                        || !near(before.y, after.y)
+                        || !one_direction,
+                    "the no-break space at {} has no width, the caret is at {} on its two sides {}",
+                    space,
+                    after.x,
                     case
                 );
             }
@@ -5004,6 +5077,7 @@ mod tests {
         let blank = prop_oneof![
             12 => Just(" ".to_string()),
             2 => Just("  ".to_string()),
+            2 => Just("\u{a0}".to_string()),
             1 => (3usize..40).prop_map(|n| " ".repeat(n)),
             1 => (1usize..6).prop_map(|n| "\t".repeat(n)),
             1 => Just(String::new()),

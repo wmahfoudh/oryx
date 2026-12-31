@@ -9562,21 +9562,26 @@ fn utf8_len(first: u8) -> usize {
     }
 }
 
-/// Drops line-trailing whitespace glyphs so run widths match visible text.
+/// The glyphs of a row without the blanks that end its text, so that a
+/// run is as wide as what it shows. The end of the list is not always
+/// the end of the text: the shaper gives the styles of a right-to-left
+/// word in the wrong order, and the last glyph can then be a blank from
+/// inside the text, such as a no-break space between two styles. A
+/// blank is dropped when the row has nothing but blanks after it.
 fn trim_trailing_spaces<'a>(
     glyphs: &'a [cosmic_text::LayoutGlyph],
     line_text: &str,
 ) -> &'a [cosmic_text::LayoutGlyph] {
-    let mut end = glyphs.len();
-    while end > 0 {
-        let g = &glyphs[end - 1];
-        if line_text[g.start..g.end].trim().is_empty() {
-            end -= 1;
-        } else {
-            break;
-        }
+    let blank =
+        |glyph: &cosmic_text::LayoutGlyph| line_text[glyph.start..glyph.end].trim().is_empty();
+    // Most rows end with a letter: no other glyph is read.
+    if !glyphs.last().is_some_and(blank) {
+        return glyphs;
     }
-    &glyphs[..end]
+    let letters = glyphs.iter().filter(|glyph| !blank(glyph));
+    let text_end = letters.map(|glyph| glyph.end).max().unwrap_or(0);
+    let last = glyphs.iter().rposition(|glyph| glyph.start < text_end);
+    &glyphs[..last.map_or(0, |at| at + 1)]
 }
 
 #[cfg(test)]
@@ -11641,6 +11646,10 @@ mod tests {
         ("Hebrew, a thin space, Arabic", &[("\u{5e2}\u{5d1}\u{5e8}\u{5d9}\u{5ea}\u{2009}\u{639}\u{631}\u{628}\u{64a}", false, false)]),
         ("a style inside a word", &[("\u{622}\u{6cc}\u{641}\u{648}", false, false), ("\u{646}", true, false)]),
         ("an italic mark among Hebrew", &[("\u{5d0} ", false, false), ("<", false, true), (" \u{5d1}", false, false)]),
+        ("a no-break space, a bold word", &[("\u{5e9}\u{5dc}\u{5d5}\u{5dd}\u{a0}", false, false), ("\u{5e2}\u{5d5}\u{5dc}\u{5dd}", true, false)]),
+        ("a space, a bold mark", &[("\u{5e9}\u{5dc}\u{5d5}\u{5dd} ", false, false), ("!", true, false)]),
+        ("a no-break space that opens the line", &[("\u{a0}", false, false), ("\u{5e2}\u{5d5}\u{5dc}\u{5dd}", true, false)]),
+        ("a bold word, a no-break space, in a Latin line", &[("hello ", false, false), ("\u{5e9}\u{5dc}\u{5d5}\u{5dd}", true, false), ("\u{a0}\u{5e2}\u{5d5}\u{5dc}\u{5dd}", false, false)]),
     ];
 
     /// A paragraph of both directions and three styles, for lines that
@@ -11749,7 +11758,8 @@ mod tests {
     /// inside the line: the rule has that blank at the line's end. The
     /// places of a justified row past the margin are not judged: the
     /// shaper gives its spaces a width under zero. `unjudged` counts
-    /// both, and the lines that lack a space.
+    /// both, and the lines that lack a space. The blanks trimmed from a
+    /// line are those that end its text, and no other.
     fn order_off(
         fonts: &mut FontStore,
         pieces: &[Styled],
@@ -11786,8 +11796,8 @@ mod tests {
             starts
         };
         let mut off = Vec::new();
-        for (rtl, glyphs) in &lines {
-            let glyphs = trim_trailing_spaces(glyphs, &text);
+        for (rtl, laid) in &lines {
+            let glyphs = trim_trailing_spaces(laid, &text);
             // The glyphs in the order of the text.
             let mut kept: Vec<&cosmic_text::LayoutGlyph> = glyphs.iter().collect();
             kept.sort_by_key(|gl| gl.start);
@@ -11797,6 +11807,16 @@ mod tests {
             let blank_end = text[last.start..last.end].trim().is_empty();
             let held = stretches(&mut kept.iter().copied());
             let line = held[0].start..held[held.len() - 1].end;
+            for gl in laid[glyphs.len()..].iter().filter(|gl| gl.start < line.end) {
+                off.push(format!(
+                    "the blank at {} is trimmed, and {:?} goes on after it",
+                    gl.start,
+                    &text[line.clone()]
+                ));
+            }
+            if blank_end && glyphs.last().is_some_and(|gl| gl.start == last.start) {
+                off.push(format!("{:?} ends with a blank", &text[line.clone()]));
+            }
             let mut work = LineWork::default();
             let runs = line_runs(&mut work, glyphs, &text, *rtl, justify, &[]);
             // The start edge, and the way the runs go from it.

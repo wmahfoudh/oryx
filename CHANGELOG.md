@@ -12,6 +12,7 @@
 - `Ctrl+U` no longer changes the case of a code span or a link address between two prices when the second price is in bold.
 - In a justified line of Arabic or Hebrew text, a bracket or a quotation mark between two spaces is now turned towards its word. Before, it was turned away from it. Two marks in a row, such as `?!`, are now in the order of the line.
 - In Arabic or Hebrew text, a digit after a word in bold now has its space before it. Before, it touched the word.
+- In Arabic or Hebrew text, a word in bold after a no-break space now has its space before it at the end of a line. Before, the two words touched and were in the wrong order. A mark in bold after a space, such as `!`, had the same fault.
 - In Arabic or Hebrew text, a comma or a period after a word in bold is now after the word. Before, it was before the word.
 - In an Arabic or Hebrew line, inline code after a Latin word is now in one piece: in `npm` then `install .`, the period stays with `install`. Before, it was drawn on the other side of `npm`.
 - In an Arabic or Hebrew paragraph, a line of Latin text after a line break is now on the right, with the rest of the paragraph. Before, it was on the left. In a Latin paragraph, an Arabic or Hebrew line is now on the left.

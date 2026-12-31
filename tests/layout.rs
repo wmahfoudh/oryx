@@ -8611,9 +8611,10 @@ fn pictures_that_open_their_line_are_one_row_with_a_tall_one_among_them() {
 }
 
 /// Random paragraphs of words of one script, or of two, with formulas
-/// and pictures in their lines, some glued to a word and some after a
-/// hard break, at random widths, justified or not, in each direction,
-/// as a paragraph, as a list item or as a quote.
+/// and pictures in their lines, some glued to a word, some after a
+/// no-break space and some after a hard break, at random widths,
+/// justified or not, in each direction, as a paragraph, as a list item
+/// or as a quote.
 /// Two of the pictures are no taller than a row and one is, which the
 /// flow sets on a row of pictures. One formula and one picture are
 /// wider than a column, and the flow sets each on a row too. One
@@ -8624,10 +8625,11 @@ fn pictures_that_open_their_line_are_one_row_with_a_tall_one_among_them() {
 /// the rows of text a box reaches into are one row, in which a picture
 /// starts, less than a row is empty between two rows, and the bullet
 /// of an item and the bar of a quote are on the side the lines start
-/// at. The shaper squeezes
-/// a justified row that it filled past the margin, where the direction
-/// changes: with no justification a run of such a paragraph passes the
-/// margin. Its places are passed over, and counted.
+/// at. In a paragraph of one row, the runs hold the blanks too, except
+/// those that end the text. The shaper squeezes a justified row that it
+/// filled past the margin, where the direction changes: with no
+/// justification a word of such a paragraph, or a box beside a word,
+/// passes the margin. Its places are passed over, and counted.
 #[test]
 #[ignore]
 fn fuzz_line_boxes() {
@@ -8676,6 +8678,7 @@ fn fuzz_line_boxes() {
     let fonts = std::cell::RefCell::new(fonts());
     let theme = Theme::default_dark();
     let (cases, squeezed) = (std::cell::Cell::new(0u32), std::cell::Cell::new(0u32));
+    let of_one_row = std::cell::Cell::new(0u32);
     proptest!(config, |(
         tokens in prop::collection::vec(
             (0usize..LATIN.len() + FORMULAS.len() + PICTURES.len() + 1, 0u8..10, 0u8..6),
@@ -8707,6 +8710,7 @@ fn fuzz_line_boxes() {
                 match gap {
                     0 if !(formula && after_formula) => {}
                     1 => src.push_str("\\\n"),
+                    2 | 3 => src.push_str("&nbsp;"),
                     _ => src.push(' '),
                 }
             }
@@ -8765,6 +8769,53 @@ fn fuzz_line_boxes() {
             .collect();
         shown.sort_unstable();
         prop_assert_eq!(shown, letters, "the letters of {:?} at {}", src, width);
+        // Whether the shaper filled a row of words past the margin. A
+        // formula wider than its column passes the margin too, alone on
+        // its row.
+        let too_full = |l: &LayoutDoc| {
+            let margin = metrics::MARGIN_RATIO * width;
+            let past = |from: f32, to: f32| from < margin - 0.5 || to > width - margin + 0.5;
+            let words = || l.runs.iter().filter(|run| run.span != usize::MAX);
+            let beside_a_word = |top: DocY, bottom: DocY| {
+                words().any(|run| {
+                    run.y < bottom - 0.5 && top < run.y + DocY::from(run.line_height) - 0.5
+                })
+            };
+            words().any(|run| past(run.x, run.x + run.width))
+                || formula_boxes(l).iter().any(|of| past(of.0, of.1) && beside_a_word(of.2, of.3))
+                || l.images.iter().any(|image| {
+                    past(image.x, image.x + image.width)
+                        && beside_a_word(image.y, image.y + DocY::from(image.height))
+                })
+        };
+        let mut runs: Vec<&TextRun> = l.runs.iter().filter(|run| run.span != usize::MAX).collect();
+        // A paragraph has one row when its runs are at one height and
+        // each box reaches into their row. The shaper leaves a space out
+        // of a row that it filled too much.
+        let one_row = !too_full(&l) && runs.first().is_some_and(|first| {
+            let (top, bottom) = (first.y, first.y + DocY::from(first.line_height));
+            let into = |from: DocY, to: DocY| from < bottom - 0.5 && top < to - 0.5;
+            runs.iter().all(|run| (run.y - top).abs() < 0.5)
+                && formula_boxes(&l).iter().all(|of| into(of.2, of.3))
+                && l.images.iter().all(|image| into(image.y, image.y + DocY::from(image.height)))
+        });
+        if one_row {
+            runs.sort_by_key(|run| match run.text {
+                TextRef::Model { start, .. } => (run.span, start),
+                TextRef::Side { start, .. } => (usize::MAX, start),
+            });
+            let shown: String = runs.iter().map(|run| l.run_text(&doc, run)).collect();
+            let of_words = |at: &usize| !spans[*at].math && spans[*at].image.is_none();
+            let mut written: String =
+                (0..spans.len()).filter(of_words).map(|at| spans[at].text(&doc.source)).collect();
+            // A box after the last words is of the row: the space before
+            // it does not end the text.
+            if of_words(&(spans.len() - 1)) {
+                written.truncate(written.trim_end().len());
+            }
+            prop_assert_eq!(shown, written, "the text of the row of {:?} at {}", src, width);
+            of_one_row.set(of_one_row.get() + 1);
+        }
         let reads_rtl = l.runs.iter().find(|run| run.span != usize::MAX).map(|run| run.line_rtl);
         let marker = match shape {
             1 => l.runs.iter().find(|run| run.span == usize::MAX).map(|run| run.x),
@@ -8855,8 +8906,8 @@ fn fuzz_line_boxes() {
             Ok(())
         };
         if let Err(fault) = places() {
-            // With no justification, a run of a paragraph that the
-            // shaper squeezed passes the margin.
+            // With no justification, a row that the shaper squeezed
+            // passes the margin.
             let squeezed_row = justify && {
                 let plain = ViewConfig { justify: false, ..c.clone() };
                 let mut media = MediaCache::offline(dir.clone());
@@ -8868,10 +8919,7 @@ fn fuzz_line_boxes() {
                     &plain,
                     width,
                 );
-                let margin = oryx::layout::metrics::MARGIN_RATIO * width;
-                l.runs.iter().any(|run| {
-                    run.x < margin - 0.5 || run.x + run.width > width - margin + 0.5
-                })
+                too_full(&l)
             };
             prop_assert!(squeezed_row, "{}", fault);
             squeezed.set(squeezed.get() + 1);
@@ -8884,9 +8932,10 @@ fn fuzz_line_boxes() {
         cases.get()
     );
     println!(
-        "{} paragraphs, {} with a squeezed row",
+        "{} paragraphs, {} with a squeezed row, {} of one row",
         cases.get(),
-        squeezed.get()
+        squeezed.get(),
+        of_one_row.get()
     );
 }
 
@@ -11491,6 +11540,61 @@ fn a_mark_after_a_bold_right_to_left_word_is_at_its_left() {
 }
 
 #[test]
+fn a_space_that_no_line_can_break_is_drawn_before_another_style() {
+    // The shaper gives the styles of a right-to-left word in the wrong
+    // order, and the last glyph of the line can be a space from inside
+    // its text. It was dropped as a blank that ends the line, and the
+    // two words touched. A blank that does end the text is dropped.
+    let mut fonts = fonts();
+    for (src, want) in [
+        ("שלום&nbsp;**עולם**\n", "שלום\u{a0}עולם"),
+        ("שלום&nbsp;&nbsp;**עולם**\n", "שלום\u{a0}\u{a0}עולם"),
+        ("שלום **!**\n", "שלום !"),
+        ("שלום&nbsp;`קוד`\n", "שלום\u{a0}קוד"),
+        ("שלום&nbsp;مرحبا\n", "שלום\u{a0}مرحبا"),
+        ("~~שלום&nbsp;**עולם**~~\n", "שלום\u{a0}עולם"),
+        ("&nbsp;**עולם**\n", "\u{a0}עולם"),
+        ("hello **שלום**&nbsp;עולם\n", "hello שלום\u{a0}עולם"),
+        ("hello **שלום** !עולם\n", "hello שלום !עולם"),
+        ("שלום&nbsp;**עולם**&nbsp;\n", "שלום\u{a0}עולם"),
+        ("**שלום**&nbsp;\n", "שלום"),
+        ("hello&nbsp;\n", "hello"),
+    ] {
+        let doc = markdown::parse(src);
+        for justify in [false, true] {
+            let c = ViewConfig { justify, ..cfg() };
+            let mut media = MediaCache::offline(PathBuf::from("."));
+            let l = layout(&doc, &theme(), &mut fonts, &mut media, &c, 700.0);
+            let mut runs: Vec<&TextRun> = l.runs.iter().collect();
+            runs.sort_by_key(|run| match run.text {
+                TextRef::Model { start, .. } => (run.span, start),
+                TextRef::Side { start, .. } => (usize::MAX, start),
+            });
+            let text: String = runs.iter().map(|run| l.run_text(&doc, run)).collect();
+            assert_eq!(text, want, "the text of {src:?}, justified {justify}");
+            // The runs tile their line: each starts where one ends.
+            let mut boxes: Vec<(f32, f32)> = l.runs.iter().map(|run| (run.x, run.width)).collect();
+            boxes.sort_by(|a, b| a.0.total_cmp(&b.0));
+            for pair in boxes.windows(2) {
+                let gap = pair[1].0 - (pair[0].0 + pair[0].1);
+                assert!(gap.abs() < 0.01, "a gap of {gap} in {src:?}: {boxes:?}");
+            }
+        }
+    }
+    // A formula is a piece of its line, as a word of another style is.
+    let (doc, l) = lay2("נניח&nbsp;$x$\n", 700.0);
+    let word = run_with(&l, &doc, "נניח");
+    assert_eq!(l.run_text(&doc, word), "נניח\u{a0}");
+    let formula = formula_boxes(&l)[0];
+    assert!(
+        (word.x - formula.1).abs() < 0.5,
+        "the space is between the formula, which ends at {}, and the word, from {}",
+        formula.1,
+        word.x
+    );
+}
+
+#[test]
 fn inline_code_beside_a_latin_word_on_a_right_to_left_line_is_one_run() {
     // The period of the code has no direction of its own and takes the
     // line's, where the word before the code shares the direction of
@@ -11721,8 +11825,9 @@ fn a_word_with_a_cut_glyph_is_read_run_by_run() {
 /// letters that the shaper joins in one glyph: ligatures, a mark and
 /// its base (a letter, a dotted circle or a dash), an emoji sequence,
 /// Arabic letters. The layout takes each, each run reads its text, and
-/// the runs of a span hold each of its letters once. A reader finds the
-/// letters of a run's word in the runs beside it.
+/// the runs of a span hold each of its letters once, and each no-break
+/// space between two letters of a row. A reader finds the letters of a
+/// run's word in the runs beside it.
 #[test]
 #[ignore]
 fn fuzz_glyphs_of_two_spans() {
@@ -11751,7 +11856,7 @@ fn fuzz_glyphs_of_two_spans() {
         "\u{200d}",
         "\u{1f469}",
         " ",
-        " ",
+        "\u{a0}",
         "\\\n",
         "x",
         "\u{25cc}",
@@ -11767,13 +11872,14 @@ fn fuzz_glyphs_of_two_spans() {
     const PLAIN: [&str; 32] = [
         "m", "i", "n", "o", "l", "on", "ice", "e", ",", "a", ".", "\u{5e9}", "\u{5d0}", "\u{644}",
         "\u{627}", "\u{623}", "\u{628}", "\u{62a}", "\u{643}", "\u{64a}", "\u{648}", "\u{646}",
-        " ", " ", "\\\n", "x", "\u{25cc}", "-", "5", "\u{5d3}", "\u{631}", "(",
+        " ", "\u{a0}", "\\\n", "x", "\u{25cc}", "-", "5", "\u{5d3}", "\u{631}", "(",
     ];
     let config = ProptestConfig {
         failure_persistence: None,
         ..ProptestConfig::default()
     };
     let fonts = std::cell::RefCell::new(fonts());
+    let spaces = std::cell::Cell::new(0usize);
     proptest!(config, |(
         pieces in prop::collection::vec((prop::collection::vec(0usize..32, 1..4), 0u8..6), 2..14),
         width in 500.0f32..1600.0,
@@ -11782,12 +11888,13 @@ fn fuzz_glyphs_of_two_spans() {
     )| {
         let atoms_of = if plain { &PLAIN } else { &ATOMS };
         // A word stays shorter than its line: the row of a word wider
-        // than the line lacks letters, whatever its spans.
+        // than the line lacks letters, whatever its spans. No line can
+        // break at a no-break space, which counts as a letter.
         let mut src = String::new();
         let mut word = 0;
         for (atoms, style) in &pieces {
             let text: String = atoms.iter().map(|at| atoms_of[*at]).collect();
-            word = match text.rfind(char::is_whitespace) {
+            word = match text.rfind([' ', '\n']) {
                 Some(at) => text[at..].chars().count(),
                 None => word + text.chars().count(),
             };
@@ -11849,7 +11956,8 @@ fn fuzz_glyphs_of_two_spans() {
             let text: String = spans.iter().map(|span| span.text(&doc.source)).collect();
             let before: usize = spans[..run.span].iter().map(|span| span.text(&doc.source).len()).sum();
             let at = before + start as usize;
-            let from = text[..at].rfind(char::is_whitespace).map_or(0, |blank| blank + 1);
+            let letters = text[..at].chars().rev().take_while(|c| !c.is_whitespace());
+            let from = at - letters.map(char::len_utf8).sum::<usize>();
             let to = text[at..].find(char::is_whitespace).map_or(text.len(), |blank| at + blank);
             let joins_in_a_glyph = |c: char| {
                 matches!(
@@ -11900,8 +12008,37 @@ fn fuzz_glyphs_of_two_spans() {
                     );
                 }
             }
+            // The row of each byte of the paragraph. A row past the
+            // margin is left out: the shaper drops a blank of it.
+            let text: String = spans.iter().map(|span| span.text(&doc.source)).collect();
+            let mut row_of: Vec<Option<DocY>> = vec![None; text.len()];
+            let mut past: Vec<DocY> = Vec::new();
+            let margin = metrics::MARGIN_RATIO * width;
+            for run in l.runs.iter().filter(|run| run.block == block_at) {
+                let TextRef::Model { start, len } = run.text else {
+                    continue;
+                };
+                let before: usize = spans[..run.span].iter().map(|span| span.text(&doc.source).len()).sum();
+                let from = before + start as usize;
+                row_of[from..from + len as usize].fill(Some(run.y));
+                if run.x < margin - 0.5 || run.x + run.width > width - margin + 0.5 {
+                    past.push(run.y);
+                }
+            }
+            for (at, _) in text.match_indices('\u{a0}') {
+                let letter = |(_, c): &(usize, char)| !c.is_whitespace();
+                let before = text[..at].char_indices().rfind(letter).and_then(|(of, _)| row_of[of]);
+                let after = text[at..].char_indices().find(letter).and_then(|(of, _)| row_of[at + of]);
+                let of_row = before.is_some_and(|row| after == Some(row) && !past.contains(&row));
+                prop_assert!(
+                    !of_row || row_of[at].is_some(),
+                    "the no-break space at {at} is not drawn, in {src:?} at {width}, justified {justify}"
+                );
+                spaces.set(spaces.get() + usize::from(of_row));
+            }
         }
     });
+    assert!(spaces.get() > 0, "no space is between two letters of a row");
 }
 
 #[test]

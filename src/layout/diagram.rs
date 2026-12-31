@@ -1069,8 +1069,7 @@ mod tests {
 
     /// The glyphs of the same line on the page. None when the page
     /// differs from a diagram by a known line of `internal/known.md`:
-    /// the letters of a word join across two of its styles, or a blank
-    /// inside the line is not drawn.
+    /// the letters of a word join across two of its styles.
     fn glyphs_of_the_page(
         fonts: &mut FontStore,
         cfg: &ViewConfig,
@@ -1093,22 +1092,16 @@ mod tests {
         // at the right of the page, and the steps of an `f32` grow with
         // the place.
         let page = crate::layout::layout(&doc, &theme, fonts, &mut media, cfg, 4_000.0);
-        let line: String = pieces.iter().map(|piece| piece.0.as_str()).collect();
-        let mut held = vec![false; line.trim_end().len()];
         let mut glyphs = Vec::new();
         for run in &page.runs {
             if run.before > 0 || run.after > 0 {
                 return None;
             }
-            let crate::layout::TextRef::Model { start, len } = run.text else {
+            let crate::layout::TextRef::Model { start, .. } = run.text else {
                 panic!("a run of the paragraph is of the model");
             };
             let before: usize = pieces[..run.span].iter().map(|piece| piece.0.len()).sum();
             let from = before + start as usize;
-            held.iter_mut()
-                .skip(from)
-                .take(len as usize)
-                .for_each(|byte| *byte = true);
             let shaped = crate::style::fonts::shape(
                 fonts,
                 page.run_text(&doc, run),
@@ -1122,7 +1115,7 @@ mod tests {
             let of_run = shaped.glyphs.iter();
             glyphs.extend(of_run.map(|g| (from + g.start, g.glyph_id, g.font_id, x + g.x)));
         }
-        held.iter().all(|byte| *byte).then_some(glyphs)
+        Some(glyphs)
     }
 
     /// Random lines of one to three styles, of Latin, Hebrew and Arabic
