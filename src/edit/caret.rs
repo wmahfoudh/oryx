@@ -18,6 +18,11 @@ use std::ops::Range;
 pub struct Caret {
     pub offset: usize,
     pub goal: Option<f32>,
+    /// Where a line wraps, one offset ends a row and starts the next
+    /// one. True puts the caret on the row that ends there, where
+    /// `End`, a vertical step or a click left it. False puts it on the
+    /// row that starts there, and is the value at any other offset.
+    pub row_end: bool,
 }
 
 /// The motion set: the bare keys, plus the document and word jumps
@@ -837,6 +842,32 @@ fn locate(lines: &[Line], offset: usize) -> Option<usize> {
         })
 }
 
+/// Whether row `row` ends at `offset` and its line wraps there: the
+/// next row starts at that offset.
+fn wraps_at(lines: &[Line], row: usize, offset: usize) -> bool {
+    lines[row].end == offset
+        && lines[row].start < offset
+        && lines.get(row + 1).is_some_and(|next| next.start == offset)
+}
+
+/// The line a caret is on: the row that ends at its offset when the
+/// caret is at a row's end and the line wraps there, the line of its
+/// offset otherwise.
+fn locate_caret(lines: &[Line], caret: Caret) -> Option<usize> {
+    let ended = (0..lines.len()).find(|&row| caret.row_end && wraps_at(lines, row, caret.offset));
+    ended.or_else(|| locate(lines, caret.offset))
+}
+
+/// The caret that lands at `offset` on row `row`. At the end of a row
+/// that wraps it stays on that row.
+fn landed(lines: &[Line], row: usize, offset: usize, goal: Option<f32>) -> Caret {
+    Caret {
+        offset,
+        goal,
+        row_end: wraps_at(lines, row, offset),
+    }
+}
+
 fn run_at(line: &Line, offset: usize) -> Option<&MappedRun> {
     line.runs
         .iter()
@@ -1124,7 +1155,11 @@ fn line_reads_rtl(lay: &LayoutDoc, line: &Line) -> bool {
 
 impl Caret {
     pub fn at(offset: usize) -> Caret {
-        Caret { offset, goal: None }
+        Caret {
+            offset,
+            goal: None,
+            row_end: false,
+        }
     }
 
     /// One motion through the runs. `page_h` sizes PageUp and PageDown;
@@ -1148,7 +1183,7 @@ impl Caret {
             _ => {}
         }
         let lines = lines_of(lay, doc);
-        let Some(li) = locate(&lines, self.offset) else {
+        let Some(li) = locate_caret(&lines, self) else {
             // Between lines, on a blank row: arrows step by source
             // character so blank lines stay reachable and leavable.
             return match motion {
@@ -1174,13 +1209,15 @@ impl Caret {
                     // wrapped paragraph on its last visual line.
                     let q = doc.source[..p].rfind('\n').map_or(0, |i| i + 1);
                     let goal = self.goal.unwrap_or(0.0);
-                    let offset = match locate(&lines, p) {
-                        Some(above) => offset_at_x(fonts, lay, doc, &lines[above], goal),
-                        None => q,
-                    };
-                    Caret {
-                        offset,
-                        goal: Some(goal),
+                    match locate(&lines, p) {
+                        Some(above) => {
+                            let offset = offset_at_x(fonts, lay, doc, &lines[above], goal);
+                            landed(&lines, above, offset, Some(goal))
+                        }
+                        None => Caret {
+                            goal: Some(goal),
+                            ..Caret::at(q)
+                        },
                     }
                 }
                 Motion::Down => {
@@ -1192,13 +1229,15 @@ impl Caret {
                         return self;
                     }
                     let goal = self.goal.unwrap_or(0.0);
-                    let offset = match locate(&lines, r) {
-                        Some(below) => offset_at_x(fonts, lay, doc, &lines[below], goal),
-                        None => r,
-                    };
-                    Caret {
-                        offset,
-                        goal: Some(goal),
+                    match locate(&lines, r) {
+                        Some(below) => {
+                            let offset = offset_at_x(fonts, lay, doc, &lines[below], goal);
+                            landed(&lines, below, offset, Some(goal))
+                        }
+                        None => Caret {
+                            goal: Some(goal),
+                            ..Caret::at(r)
+                        },
                     }
                 }
                 _ => self,
@@ -1232,7 +1271,7 @@ impl Caret {
                 }
             }
             Motion::Home => Caret::at(line.start),
-            Motion::End => Caret::at(line.end),
+            Motion::End => landed(&lines, li, line.end, None),
             Motion::DocStart | Motion::DocEnd | Motion::WordLeft | Motion::WordRight => {
                 unreachable!("returned before the line lookup")
             }
@@ -1244,16 +1283,17 @@ impl Caret {
                         None => return self,
                     },
                 };
+                let beside = |offset: usize| Caret {
+                    goal: Some(x),
+                    ..Caret::at(offset)
+                };
                 let target = match motion {
                     // A blank row between this line and its neighbor is
                     // a stop of its own; the goal column rides along.
                     Motion::Up => {
                         if li == 0 {
                             if line.start > 0 {
-                                return Caret {
-                                    offset: line.start - 1,
-                                    goal: Some(x),
-                                };
+                                return beside(line.start - 1);
                             }
                             // No line above the first: its start, the
                             // file's, as editors do.
@@ -1262,10 +1302,7 @@ impl Caret {
                         let prev = &lines[li - 1];
                         let sep = doc.source.get(prev.end.min(line.start)..line.start);
                         if sep.is_some_and(|s| s.matches('\n').count() >= 2) {
-                            return Caret {
-                                offset: line.start - 1,
-                                goal: Some(x),
-                            };
+                            return beside(line.start - 1);
                         }
                         li - 1
                     }
@@ -1276,10 +1313,7 @@ impl Caret {
                             .get(line.end..below.max(line.end))
                             .map_or(0, |s| s.matches('\n').count());
                         if blanks >= 2 {
-                            return Caret {
-                                offset: line.end + 1,
-                                goal: Some(x),
-                            };
+                            return beside(line.end + 1);
                         }
                         // No line below the last: its end, the file's.
                         if li + 1 >= lines.len() {
@@ -1303,10 +1337,7 @@ impl Caret {
                     }
                 };
                 let offset = offset_at_x(fonts, lay, doc, &lines[target], x);
-                Caret {
-                    offset,
-                    goal: Some(x),
-                }
+                landed(&lines, target, offset, Some(x))
             }
         }
     }
@@ -1320,7 +1351,7 @@ impl Caret {
     pub fn face<'a>(self, lay: &'a LayoutDoc, doc: &Document) -> Face<'a> {
         let offset = self.offset;
         let lines = lines_of(lay, doc);
-        let run = match locate(&lines, offset) {
+        let run = match locate_caret(&lines, self) {
             Some(li) => run_at(&lines[li], offset),
             None => lines
                 .iter()
@@ -1365,7 +1396,7 @@ impl Caret {
         if lines.is_empty() {
             return seat_without_rows(fonts, lay, doc, offset);
         }
-        if let Some(li) = locate(&lines, offset) {
+        if let Some(li) = locate_caret(&lines, self) {
             let line = &lines[li];
             let x = caret_x(fonts, lay, doc, line, offset)?;
             return Some(CaretBox {
@@ -1627,7 +1658,8 @@ pub fn place(
         .iter()
         .position(|l| y >= l.y && y < l.y + DocY::from(l.h))
     {
-        return Some(Caret::at(offset_at_x(fonts, lay, doc, &lines[li], x)));
+        let offset = offset_at_x(fonts, lay, doc, &lines[li], x);
+        return Some(landed(&lines, li, offset, None));
     }
     if let Some(offset) = blank_line_at(fonts, lay, doc, &lines, x, y) {
         return Some(Caret::at(offset));
@@ -1641,7 +1673,8 @@ pub fn place(
                 .total_cmp(&(b.1.y + DocY::from(b.1.h / 2.0) - y).abs())
         })
         .map(|(i, _)| i)?;
-    Some(Caret::at(offset_at_x(fonts, lay, doc, &lines[li], x)))
+    let offset = offset_at_x(fonts, lay, doc, &lines[li], x);
+    Some(landed(&lines, li, offset, None))
 }
 
 /// The blank source line a y between rows falls on, as an offset: the
@@ -2568,8 +2601,8 @@ mod tests {
         assert_eq!(c.offset, end, "down from a longer line");
         let below = at(&doc, "after") + "after".len();
         let c = Caret {
-            offset: below,
             goal: Some(r.x + r.width + 200.0),
+            ..Caret::at(below)
         };
         let c = step(c, Motion::Up, &l, &doc, &mut fonts);
         assert_eq!(c.offset, end, "up with a goal past the end");
@@ -3973,6 +4006,121 @@ mod tests {
             assert_eq!(seat.y, before.0, "offset {offset} is on the row of its run");
         }
         assert!(gaps > 0, "the line has an offset that no run has");
+    }
+
+    /// A line of the editor that wraps into several rows.
+    fn wrapped(source: &str) -> (Document, LayoutDoc, FontStore) {
+        let doc = load::code_document(Some("md"), source);
+        let (l, fonts) = lay_at(&doc, 400.0, false);
+        assert!(lines_of(&l, &doc).len() >= 3, "the line wraps twice");
+        (doc, l, fonts)
+    }
+
+    const WORDS: &str = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega\n";
+    const HEBREW: &str = "שלום עולם אז נניח חיובי שלום עולם אז נניח חיובי שלום עולם אז נניח חיובי שלום עולם אז נניח חיובי שלום עולם אז נניח חיובי\n";
+
+    /// Where a line wraps, one offset ends a row and starts the next.
+    /// `End` leaves the caret on its row, after the blank that ends it,
+    /// and after the hyphen of a row that ends with no blank. `Home`
+    /// from there is that row's start, and a step to the left is a
+    /// caret like any other.
+    #[test]
+    fn end_on_a_row_that_wraps_stays_on_its_row() {
+        let hyphens = "alpha-beta-gamma-delta-epsilon-zeta-eta-theta-iota-kappa-lambda-mu-nu-xi-omicron-pi-rho-sigma-tau-upsilon\n";
+        for (source, blank, rtl) in [
+            (WORDS, true, false),
+            (hyphens, false, false),
+            (HEBREW, true, true),
+        ] {
+            let (doc, l, mut fonts) = wrapped(source);
+            let lines = lines_of(&l, &doc);
+            let (first, second) = (&lines[0], &lines[1]);
+            assert_eq!(first.end, second.start, "one offset for two rows");
+            let end = step(
+                Caret::at(first.start + 2),
+                Motion::End,
+                &l,
+                &doc,
+                &mut fonts,
+            );
+            assert_eq!((end.offset, end.row_end), (first.end, true));
+            let seat = end.geometry(&l, &doc, &mut fonts).unwrap();
+            assert_eq!(seat.y, first.y, "the caret is on the row it was on");
+            let ink = first.runs.iter().map(|r| r.x + r.width).fold(0.0, f32::max);
+            let left = first.runs.iter().map(|r| r.x).fold(f32::MAX, f32::min);
+            if rtl {
+                assert!(
+                    seat.x < left - 1.0,
+                    "left of the row: {} and {left}",
+                    seat.x
+                );
+            } else if blank {
+                assert!(seat.x > ink + 1.0, "after the blank: {} and {ink}", seat.x);
+            } else {
+                assert!(
+                    (seat.x - ink).abs() < 0.5,
+                    "after the hyphen: {} and {ink}",
+                    seat.x
+                );
+            }
+            let unmarked = Caret::at(first.end).geometry(&l, &doc, &mut fonts).unwrap();
+            assert_eq!(
+                unmarked.y, second.y,
+                "the same offset is the next row's start"
+            );
+            assert_eq!(step(end, Motion::End, &l, &doc, &mut fonts), end);
+            assert_eq!(
+                step(end, Motion::Home, &l, &doc, &mut fonts),
+                Caret::at(first.start)
+            );
+            assert!(!step(end, Motion::Left, &l, &doc, &mut fonts).row_end);
+            assert!(!step(end, Motion::Right, &l, &doc, &mut fonts).row_end);
+        }
+    }
+
+    /// `Up` and `Down` with a column past the end of the rows land at
+    /// the end of each row in turn, and skip none.
+    #[test]
+    fn up_and_down_past_the_end_of_a_row_that_wraps_take_each_row() {
+        for (source, past) in [(WORDS, 5000.0), (HEBREW, -5000.0)] {
+            up_and_down_take_each_row(source, past);
+        }
+    }
+
+    fn up_and_down_take_each_row(source: &str, past: f32) {
+        let (doc, l, mut fonts) = wrapped(source);
+        let lines = lines_of(&l, &doc);
+        let last = lines.len() - 1;
+        let mut caret = Caret {
+            goal: Some(past),
+            ..Caret::at(lines[last].end)
+        };
+        for (row, line) in lines[..last].iter().enumerate().rev() {
+            caret = step(caret, Motion::Up, &l, &doc, &mut fonts);
+            let seat = caret.geometry(&l, &doc, &mut fonts).unwrap();
+            assert_eq!(seat.y, line.y, "Up reaches row {row}");
+            assert_eq!(caret.offset, line.end, "at its end");
+        }
+        for (row, line) in lines.iter().enumerate().skip(1) {
+            caret = step(caret, Motion::Down, &l, &doc, &mut fonts);
+            let seat = caret.geometry(&l, &doc, &mut fonts).unwrap();
+            assert_eq!(seat.y, line.y, "Down reaches row {row}");
+        }
+    }
+
+    /// A click past the end of a row that wraps lands at the end of
+    /// that row.
+    #[test]
+    fn a_click_past_the_end_of_a_row_that_wraps_lands_on_that_row() {
+        for (source, past) in [(WORDS, 5000.0), (HEBREW, -5000.0)] {
+            let (doc, l, mut fonts) = wrapped(source);
+            let lines = lines_of(&l, &doc);
+            let row = &lines[1];
+            let placed = place(&l, &doc, &mut fonts, past, row.y + 1.0).unwrap();
+            assert_eq!((placed.offset, placed.row_end), (row.end, true));
+            let seat = placed.geometry(&l, &doc, &mut fonts).unwrap();
+            assert_eq!(seat.y, row.y);
+        }
     }
 
     /// On a blank line under a right-to-left line, each blank moves the
