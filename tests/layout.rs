@@ -8152,12 +8152,14 @@ fn a_paragraph_shaped_in_chunks_places_each_formula_once() {
     assert_eq!(places.len(), count, "each formula has a place of its own");
 }
 
-/// Random paragraphs of words of one script with formulas in their
-/// lines, some glued to a word and some after a hard break, at random
-/// widths, justified or not, in each direction. Each formula of the
+/// Random paragraphs of words of one script with formulas and
+/// pictures in their lines, some glued to a word and some after a hard
+/// break, at random widths, justified or not, in each direction. Two
+/// of the pictures are no taller than a row and one is, which the flow
+/// sets on a row of pictures. Each formula and each picture of the
 /// paragraph is placed once, the runs hold each letter of its text
-/// once, no formula is over a run of its row or over another formula,
-/// and the ink of a formula holds the baseline of no other row. The
+/// once, no box is over a run of its row or over another box, and a
+/// box holds the baseline of no other row. The
 /// shaper squeezes a justified row that it filled past the margin,
 /// where the direction changes: the places of such a paragraph are
 /// passed over, and counted.
@@ -8193,14 +8195,20 @@ fn fuzz_line_boxes() {
         "$\\sum_{i=0}^{n} i$",
         "$\\sqrt{x}$",
     ];
+    const PICTURES: [&str; 3] = [
+        "<img src=\"small.png\" width=\"14\" height=\"14\">",
+        "<img src=\"small.png\" width=\"60\" height=\"20\">",
+        "<img src=\"small.png\" width=\"120\" height=\"60\">",
+    ];
     let config = ProptestConfig {
         failure_persistence: None,
         ..ProptestConfig::default()
     };
+    let dir = picture_dir("boxes");
     let fonts = std::cell::RefCell::new(fonts());
     let (cases, squeezed) = (std::cell::Cell::new(0u32), std::cell::Cell::new(0u32));
     proptest!(config, |(
-        tokens in prop::collection::vec((0usize..14, 0u8..10), 2..40),
+        tokens in prop::collection::vec((0usize..17, 0u8..10), 2..40),
         width in 320.0f32..900.0,
         justify in any::<bool>(),
         right_to_left in any::<bool>(),
@@ -8210,7 +8218,8 @@ fn fuzz_line_boxes() {
         let mut src = String::new();
         let mut after_formula = false;
         for (at, (token, gap)) in tokens.iter().enumerate() {
-            let formula = *token >= words.len();
+            let picture = token.checked_sub(words.len() + FORMULAS.len());
+            let formula = *token >= words.len() && picture.is_none();
             if at > 0 {
                 // Two formulas with nothing between them are one span.
                 match gap {
@@ -8219,7 +8228,11 @@ fn fuzz_line_boxes() {
                     _ => src.push(' '),
                 }
             }
-            src.push_str(if formula { FORMULAS[token - words.len()] } else { words[*token] });
+            src.push_str(match picture {
+                Some(picture) => PICTURES[picture],
+                None if formula => FORMULAS[token - words.len()],
+                None => words[*token],
+            });
             after_formula = formula;
         }
         src.push('\n');
@@ -8232,9 +8245,10 @@ fn fuzz_line_boxes() {
             _ => return Ok(()),
         };
         let formulas = spans.iter().filter(|span| span.math).count();
+        let pictures = spans.iter().filter(|span| span.image.is_some()).count();
         let mut letters: Vec<char> = spans
             .iter()
-            .filter(|span| !span.math)
+            .filter(|span| !span.math && span.image.is_none())
             .flat_map(|span| span.text(&doc.source).chars())
             .filter(|c| !c.is_whitespace())
             .collect();
@@ -8245,7 +8259,7 @@ fn fuzz_line_boxes() {
             justify,
             ..cfg()
         };
-        let mut media = MediaCache::offline(PathBuf::from("."));
+        let mut media = MediaCache::offline(dir.clone());
         let l = layout(
             &doc,
             &Theme::default_dark(),
@@ -8254,8 +8268,12 @@ fn fuzz_line_boxes() {
             &c,
             width,
         );
-        let boxes = formula_boxes(&l);
+        let mut boxes = formula_boxes(&l);
         prop_assert_eq!(boxes.len(), formulas, "the formulas of {:?} at {}", src, width);
+        prop_assert_eq!(l.images.len(), pictures, "the pictures of {:?} at {}", src, width);
+        boxes.extend(l.images.iter().map(|image| {
+            (image.x, image.x + image.width, image.y, image.y + DocY::from(image.height))
+        }));
         let mut shown: Vec<char> = l
             .runs
             .iter()
@@ -8276,7 +8294,7 @@ fn fuzz_line_boxes() {
                 let over = run.x < right - 0.5 && left < run.x + run.width - 0.5;
                 prop_assert!(
                     !(on_row && over),
-                    "in {:?} at {}, the formula {} to {} ({} to {}) is over {:?}, {} to {} on {}",
+                    "in {:?} at {}, the box {} to {} ({} to {}) is over {:?}, {} to {} on {}",
                     src, width, left, right, top, bottom,
                     l.run_text(&doc, run), run.x, run.x + run.width, baseline
                 );
@@ -8286,7 +8304,7 @@ fn fuzz_line_boxes() {
                 let over = left < other_right - 0.5 && other_left < right - 0.5;
                 prop_assert!(
                     !(rows && over),
-                    "in {:?} at {}, two formulas overlap: {} to {} ({} to {}) and {} to {} ({} to {})",
+                    "in {:?} at {}, two boxes overlap: {} to {} ({} to {}) and {} to {} ({} to {})",
                     src, width, left, right, top, bottom,
                     other_left, other_right, other_top, other_bottom
                 );
@@ -8727,9 +8745,8 @@ fn the_words_that_fit_after_a_picture_stay_on_its_line() {
 fn no_line_starts_with_a_space_under_a_picture_on_a_line_of_text() {
     // The sentence of the formula's sweep, a small picture in place of
     // each formula, from 400 to 1200 wide: the line under a line of
-    // text that holds a picture starts with a word. A picture alone on
-    // its row is no part of a line of text, and the text under it keeps
-    // its space.
+    // text that holds a picture starts with a word, or with a picture
+    // and the space typed after it.
     let dir = picture_dir("sweep");
     let source = format!(
         "A pendulum of length {SMALL} takes the same time for each swing. The period {SMALL} depends on the length and on gravity {SMALL}:\n"
@@ -8768,7 +8785,11 @@ fn no_line_starts_with_a_space_under_a_picture_on_a_line_of_text() {
                 .iter()
                 .any(|other| other.y > base && other.y + DocY::from(other.height) < *next - 8.0);
             let text = l.run_text(&doc, runs[0]);
-            if !row_between && text.starts_with(' ') {
+            let after_a_picture = l.images.iter().any(|other| {
+                let foot = other.y + DocY::from(other.height);
+                (*next - foot).abs() < 8.0 && other.x < runs[0].x
+            });
+            if !row_between && !after_a_picture && text.starts_with(' ') {
                 faults.push((w, text.to_string()));
             }
         }
@@ -8920,10 +8941,9 @@ fn words_follow_the_second_of_two_pictures_on_their_line() {
 }
 
 #[test]
-fn right_to_left_words_after_a_picture_start_the_next_line() {
-    // Shaped alone, a right-to-left line is laid out from the right
-    // edge: it does not join the picture's line. It starts the next
-    // line from its first word.
+fn right_to_left_words_after_a_picture_are_on_its_line() {
+    // A small picture is a character of its paragraph: the words after
+    // it go on in its line, whichever way they read.
     let (doc, l) = lay_lone(
         &format!("Text {SMALL} يعتمد على الطول والجاذبية\n"),
         800.0,
@@ -8931,19 +8951,22 @@ fn right_to_left_words_after_a_picture_start_the_next_line() {
     );
     let text = run_with(&l, &doc, "Text");
     let arabic = run_with(&l, &doc, "يعتمد");
+    let picture = &l.images[0];
     assert!(
-        arabic.baseline > text.baseline + 5.0,
-        "under the picture's line"
+        (arabic.baseline - text.baseline).abs() < 1.0,
+        "the words are at baseline {}, the picture's line at {}",
+        arabic.baseline,
+        text.baseline
     );
     assert!(
-        !l.run_text(&doc, arabic).starts_with(' '),
-        "from its first word: {:?}",
-        l.run_text(&doc, arabic)
+        arabic.x >= picture.x + picture.width - 0.5,
+        "after the picture"
     );
 }
 
 #[test]
-fn a_small_picture_that_opens_a_paragraph_keeps_its_row() {
+fn a_small_picture_that_opens_a_paragraph_is_in_its_line() {
+    let margin = lay("text", 800.0).runs[0].x;
     let (doc, l) = lay_lone(
         &format!("{SMALL} A picture first, then words.\n"),
         800.0,
@@ -8951,11 +8974,243 @@ fn a_small_picture_that_opens_a_paragraph_keeps_its_row() {
     );
     let picture = &l.images[0];
     let words = run_with(&l, &doc, "picture first");
+    let foot = picture.y + DocY::from(picture.height);
     assert!(
-        words.y >= picture.y + DocY::from(picture.height) - 0.5,
-        "the words are under the picture: {} against {}",
-        words.y,
-        picture.y + DocY::from(picture.height)
+        (picture.x - margin).abs() < 0.5,
+        "the picture is at the margin: {}",
+        picture.x
+    );
+    assert!(
+        (words.baseline - foot).abs() < 8.0,
+        "the words are on the picture's row: a baseline at {} against a foot at {foot}",
+        words.baseline
+    );
+    assert!(
+        words.x >= picture.x + picture.width - 0.5,
+        "after the picture"
+    );
+}
+
+#[test]
+fn a_small_picture_among_words_is_on_a_row_with_words() {
+    // The sentence of the formula's sweep, a small picture in place of
+    // each formula, from 400 to 1200 wide: a picture with no room at
+    // the end of a row starts the next one with the words after it,
+    // and none has a row of its own.
+    let dir = picture_dir("rows");
+    let source = format!(
+        "A pendulum of length {SMALL} takes the same time for each swing. The period {SMALL} depends on the length and on gravity {SMALL}:\n"
+    );
+    let doc = markdown::parse(source.as_str());
+    let mut fonts = fonts();
+    let mut faults = Vec::new();
+    for w in (400..=1200).step_by(3) {
+        let mut media = MediaCache::offline(dir.clone());
+        let l = layout(
+            &doc,
+            &Theme::default_dark(),
+            &mut fonts,
+            &mut media,
+            &cfg(),
+            w as f32,
+        );
+        assert_eq!(l.images.len(), 3, "the three pictures at {w}");
+        let lines = text_lines(&l);
+        for picture in &l.images {
+            let foot = picture.y + DocY::from(picture.height);
+            if !lines.iter().any(|(base, _)| (*base - foot).abs() < 8.0) {
+                faults.push(w);
+            }
+        }
+    }
+    assert!(
+        faults.is_empty(),
+        "a picture alone on a row at the widths {faults:?}"
+    );
+}
+
+#[test]
+fn the_gap_beside_a_small_picture_is_the_space_typed() {
+    let one = lay("Text", 800.0).runs[0].width;
+    let two = lay("Text Text", 800.0).runs[0].width;
+    let space = two - 2.0 * one;
+    let (doc, l) = lay_lone(
+        &format!("Text {SMALL} {SMALL} two pictures then words.\n"),
+        800.0,
+        DirectionMode::Auto,
+    );
+    let text = run_with(&l, &doc, "Text");
+    let (first, second) = (&l.images[0], &l.images[1]);
+    let before = first.x - text.x - one;
+    let between = second.x - (first.x + first.width);
+    assert!(
+        (before - space).abs() < 0.1 && (between - space).abs() < 0.1,
+        "a space of the text is {space}: {before} before the first picture, {between} between the two"
+    );
+}
+
+#[test]
+fn a_small_picture_before_a_tall_one_is_on_the_row_above_it() {
+    let margin = lay("text", 800.0).runs[0].x;
+    let tall = "<img src=\"small.png\" width=\"200\" height=\"100\">";
+    let (_, l) = lay_lone(
+        &format!("{SMALL} {tall} then words.\n"),
+        800.0,
+        DirectionMode::Auto,
+    );
+    let (small, tall) = (&l.images[0], &l.images[1]);
+    assert!(
+        (small.width - 14.0).abs() < 0.5 && (tall.width - 200.0).abs() < 0.5,
+        "the small picture then the tall one: {} and {} wide",
+        small.width,
+        tall.width
+    );
+    assert!(
+        small.y + DocY::from(small.height) <= tall.y + 0.5,
+        "the small picture ends at {}, the tall one starts at {}",
+        small.y + DocY::from(small.height),
+        tall.y
+    );
+    assert!(
+        (tall.x - margin).abs() < 0.5,
+        "the tall picture is at the margin: {}",
+        tall.x
+    );
+}
+
+#[test]
+fn the_words_under_a_tall_picture_keep_the_direction_of_their_paragraph() {
+    // The row of a tall picture cuts its paragraph in two stretches,
+    // and the paragraph has one direction: under the picture of a
+    // paragraph that opens with Latin text, Arabic words start at the
+    // left, after the space typed before them.
+    let margin = lay("text", 800.0).runs[0].x;
+    let tall = "<img src=\"small.png\" width=\"200\" height=\"100\">";
+    let (doc, l) = lay_lone(
+        &format!("Text {tall} يعتمد على الطول والجاذبية\n"),
+        800.0,
+        DirectionMode::Auto,
+    );
+    let arabic = run_with(&l, &doc, "يعتمد");
+    assert!(
+        arabic.y >= l.images[0].y + DocY::from(l.images[0].height) - 0.5,
+        "the words are under the picture"
+    );
+    assert!(
+        arabic.x - margin < 12.0,
+        "the words start at {}, the margin is at {margin}",
+        arabic.x
+    );
+}
+
+#[test]
+fn a_small_picture_is_in_its_line_in_a_right_to_left_paragraph() {
+    let (_, l) = lay_lone(
+        &format!("נניח ש {SMALL} אז חיובי.\n"),
+        700.0,
+        DirectionMode::Auto,
+    );
+    let picture = &l.images[0];
+    let lines = text_lines(&l);
+    assert_eq!(lines.len(), 1, "one row of text");
+    let (base, runs) = &lines[0];
+    let foot = picture.y + DocY::from(picture.height);
+    assert!(
+        (*base - foot).abs() < 8.0,
+        "the picture is on the row: a foot at {foot} against a baseline at {base}"
+    );
+    assert!(
+        runs.iter().any(|r| r.x + r.width <= picture.x + 0.5)
+            && runs.iter().any(|r| r.x >= picture.x + picture.width - 0.5),
+        "words on the two sides of the picture"
+    );
+}
+
+#[test]
+fn the_spaces_of_a_justified_line_with_a_picture_are_even() {
+    // The same word before and after the picture of a full row, each
+    // with its stretched space, has one width.
+    let dir = picture_dir("even");
+    let words = "aa bb ".repeat(2) + SMALL + " " + &"aa bb ".repeat(30);
+    let source = format!("{}\n", words.trim_end());
+    let doc = markdown::parse(source.as_str());
+    let mut media = MediaCache::offline(dir);
+    let config = ViewConfig {
+        justify: true,
+        ..cfg()
+    };
+    let l = layout(
+        &doc,
+        &Theme::default_dark(),
+        &mut fonts(),
+        &mut media,
+        &config,
+        432.0,
+    );
+    let top = l.runs.iter().map(|r| r.baseline).fold(DocY::MAX, DocY::min);
+    let left = l.images[0].x;
+    let row: Vec<&TextRun> = l
+        .runs
+        .iter()
+        .filter(|r| (r.baseline - top).abs() < 0.5 && l.run_text(&doc, r) == "aa ")
+        .collect();
+    let before: Vec<f32> = row.iter().filter(|r| r.x < left).map(|r| r.width).collect();
+    let after: Vec<f32> = row.iter().filter(|r| r.x > left).map(|r| r.width).collect();
+    assert!(
+        before.len() == 2 && !after.is_empty(),
+        "the first row has the picture and words on its two sides: {before:?} and {after:?}"
+    );
+    let natural = l
+        .runs
+        .iter()
+        .filter(|r| l.run_text(&doc, r) == "aa ")
+        .map(|r| r.width)
+        .fold(f32::MAX, f32::min);
+    assert!(
+        before[0] > natural + 0.2,
+        "the first row is stretched: {} for {natural}",
+        before[0]
+    );
+    for width in before.iter().chain(&after) {
+        assert!(
+            (width - before[0]).abs() < 0.05,
+            "the words of the row have one width: {before:?} and {after:?}"
+        );
+    }
+}
+
+#[test]
+fn a_small_picture_has_one_place_in_its_row_with_words_or_alone() {
+    // The foot of a picture shorter than its row is at one height of
+    // the row, beside words and in a row of pictures alone. A picture
+    // as tall as its row, the box of one that is not there, starts at
+    // the top of its row.
+    let badge = "<img src=\"small.png\" width=\"40\" height=\"20\">";
+    let top = lay("x\n", 800.0).runs[0].y;
+    let (doc, beside) = lay_lone(&format!("x {badge}\n"), 800.0, DirectionMode::Auto);
+    let (_, alone) = lay_lone(&format!("{badge} {badge}\n"), 800.0, DirectionMode::Auto);
+    let row = run_with(&beside, &doc, "x").y;
+    assert!(
+        (row - top).abs() < 0.5,
+        "the two paragraphs start at one height"
+    );
+    assert!(
+        (alone.images[0].y - beside.images[0].y).abs() < 0.5,
+        "alone the picture is at {}, beside a word at {}",
+        alone.images[0].y,
+        beside.images[0].y
+    );
+    let (doc, l) = lay_lone(
+        "Text ![alt](missing.png) after.\n",
+        800.0,
+        DirectionMode::Auto,
+    );
+    let text = run_with(&l, &doc, "Text");
+    assert!(
+        (l.images[0].y - text.y).abs() < 0.5,
+        "the box starts at {}, its row at {}",
+        l.images[0].y,
+        text.y
     );
 }
 

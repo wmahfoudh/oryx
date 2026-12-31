@@ -815,10 +815,6 @@ impl Span {
         self.owned = Some(text.into());
     }
 
-    pub(crate) fn clear_text(&mut self) {
-        self.owned = Some(String::new());
-    }
-
     /// The text before `seal` decided ownership; the builder reads and
     /// merges through this, and every span still owns its text then.
     pub(crate) fn raw_text(&self) -> &str {

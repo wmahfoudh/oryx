@@ -5032,17 +5032,14 @@ fn shape_block(
         x0,
         y0,
         content_width,
-        false,
         None,
         out,
     )
 }
 
-/// As `shape_block`; with `first_line_only`, the first visual line is
-/// shaped and emitted and the rest of the block is left, for a chunk
-/// whose first line joins an open line of the flow. With `boxes`, a
-/// span that is a box is a mark in the text of its line, and the rows
-/// place it (`LineBoxes`).
+/// As `shape_block`; with `boxes`, the spans of the stretch are laid
+/// out, and a span that is a box is a mark in the text of its line,
+/// which the rows place (`LineBoxes`).
 #[allow(clippy::too_many_arguments)]
 fn shape_block_lines(
     fonts: &mut FontStore,
@@ -5055,7 +5052,6 @@ fn shape_block_lines(
     x0: f32,
     y0: DocY,
     content_width: f32,
-    first_line_only: bool,
     boxes: Option<&LineBoxes>,
     out: &mut LayoutDoc,
 ) -> DocY {
@@ -5073,6 +5069,9 @@ fn shape_block_lines(
     let mut styles: Vec<SpanStyle> = Vec::new();
     let mut model: Vec<bool> = Vec::new();
     for (si, span) in spans.iter().enumerate() {
+        if boxes.is_some_and(|boxes| !boxes.stretch.contains(&si)) {
+            continue;
+        }
         if boxes.is_some_and(|boxes| boxes.of_span[si].is_some()) {
             shaped.push(Span::plain(BOX_MARK.to_string()));
             origins.push(si);
@@ -5142,14 +5141,15 @@ fn shape_block_lines(
     }
 
     // The direction of the paragraph, decided once for its lines after
-    // a hard break and for the chunks of a long one: the forced one, or
-    // that of the block's first strong character.
+    // a hard break, for the chunks of a long one and for its stretches
+    // around a row of pictures: the forced one, or that of the block's
+    // first strong character.
     let rtl = match cfg.direction {
         DirectionMode::Rtl => true,
         DirectionMode::Ltr => false,
-        DirectionMode::Auto => {
+        DirectionMode::Auto => boxes.and_then(|boxes| boxes.rtl).unwrap_or_else(|| {
             crate::style::fonts::paragraph_rtl(shaped.iter().map(|piece| piece.text(source)))
-        }
+        }),
     };
 
     let mut height: DocY = 0.0;
@@ -5174,20 +5174,16 @@ fn shape_block_lines(
                     y0 + height,
                     content_width,
                     line_height,
-                    first_line_only,
                     boxes,
                     out,
                 );
                 segment.clear();
-                if first_line_only && height > 0.0 {
-                    break;
-                }
             } else if i < shaped.len() {
                 height += DocY::from(line_height);
             }
         } else if !shaped[i].text(source).is_empty() {
-            // A piece with no text (a span the flow masked out) joins no
-            // segment: alone after a break it would make an empty line.
+            // A piece with no text joins no segment: alone after a
+            // break it would make an empty line.
             segment.push(i);
         }
         i += 1;
@@ -5235,7 +5231,6 @@ fn shape_segment(
     y0: DocY,
     content_width: f32,
     line_height: f32,
-    first_line_only: bool,
     boxes: Option<&LineBoxes>,
     out: &mut LayoutDoc,
 ) -> DocY {
@@ -5262,7 +5257,6 @@ fn shape_segment(
             y0,
             content_width,
             line_height,
-            first_line_only,
             boxes,
             out,
         )
@@ -5305,7 +5299,7 @@ fn shape_segment(
         let cut = ChunkCut {
             head: (from - offsets[first]) as usize,
             tail: (to - offsets[last]) as usize,
-            leave_last: to < acc && !first_line_only,
+            leave_last: to < acc,
         };
         let (chunk_height, next) = shape_segment_chunk(
             fonts,
@@ -5325,14 +5319,10 @@ fn shape_segment(
             y0 + height,
             content_width,
             line_height,
-            first_line_only,
             boxes,
             out,
         );
         height += chunk_height;
-        if first_line_only && height > 0.0 {
-            break;
-        }
         let at = next.unwrap_or(to);
         debug_assert!(at > from, "a chunk of a long segment moves on");
         from = at;
@@ -5370,7 +5360,6 @@ fn shape_segment_chunk(
     y0: DocY,
     content_width: f32,
     line_height: f32,
-    first_line_only: bool,
     boxes: Option<&LineBoxes>,
     out: &mut LayoutDoc,
 ) -> (DocY, Option<u32>) {
@@ -5564,9 +5553,6 @@ fn shape_segment_chunk(
     // the line touch.
     let mut word_starts: (usize, Vec<usize>) = (usize::MAX, Vec::new());
     for (visual_line, run) in lines.rows().enumerate() {
-        if first_line_only && visual_line > 0 {
-            break;
-        }
         if resume.is_some_and(|(line, _)| line == visual_line) {
             break;
         }
@@ -5584,13 +5570,15 @@ fn shape_segment_chunk(
             &pieces,
             run.rtl,
         );
-        // The boxes of the row, read before its runs are made. A box
-        // taller than the row's ascent moves the row down, so that
-        // nothing reaches the row above, and a box deeper than the row
-        // moves the next row down, further by `under`. A row of boxes
-        // alone is a row of its own: it has the baseline and the depth
-        // of one, since the mark's size says nothing of a row of text,
-        // and the row after it in the paragraph starts `under` lower.
+        // The boxes of the row, read before its runs are made. A
+        // formula taller than the row's ascent moves the row down, so
+        // that nothing reaches the row above, and one deeper than the
+        // row moves the next row down, further by `under`. A row of
+        // formulas alone is a row of its own: it has the baseline and
+        // the depth of one, since the mark's size says nothing of a
+        // row of text, and the row after it in the paragraph starts
+        // `under` lower. A picture is set from the top of its row and
+        // moves no row: a row of pictures alone is a row of text.
         let mut line_y = run.line_y;
         let mut deeper: DocY = 0.0;
         if let Some(boxes) = boxes {
@@ -5602,18 +5590,24 @@ fn shape_segment_chunk(
                 .filter_map(|glyph| box_of(glyph.metadata))
                 .peekable();
             if row_boxes.peek().is_some() {
-                let alone = glyphs.iter().all(|glyph| {
-                    box_of(glyph.metadata).is_some()
-                        || line_text[glyph.start..glyph.end].trim().is_empty()
-                });
+                let alone = glyphs
+                    .iter()
+                    .any(|glyph| matches!(box_of(glyph.metadata), Some(LineBox::Formula(..))))
+                    && glyphs.iter().all(|glyph| {
+                        box_of(glyph.metadata).is_some()
+                            || line_text[glyph.start..glyph.end].trim().is_empty()
+                    });
                 if alone {
                     line_y = run.line_top + 0.75 * line_height;
                 }
                 let room = run.line_top + line_height - line_y;
                 let (mut above, mut below) = (0.0_f32, 0.0_f32);
                 for of_box in row_boxes {
-                    above = above.max(of_box.ascent() - (line_y - run.line_top));
-                    below = below.max(of_box.descent() + if alone { 0.0 } else { under } - room);
+                    let LineBox::Formula(formula, _) = of_box else {
+                        continue;
+                    };
+                    above = above.max(formula.ascent - (line_y - run.line_top));
+                    below = below.max(formula.descent + if alone { 0.0 } else { under } - room);
                 }
                 lowered += DocY::from(above);
                 deeper = DocY::from(below);
@@ -5681,7 +5675,6 @@ fn shape_segment_chunk(
                 } else {
                     x0 + group.x
                 };
-                let baseline = row_y0 + DocY::from(line_y);
                 match of_box {
                     LineBox::Formula(formula, literals) => emit_math_layout(
                         fonts,
@@ -5690,10 +5683,37 @@ fn shape_segment_chunk(
                         formula,
                         literals,
                         x,
-                        baseline,
+                        row_y0 + DocY::from(line_y),
                         base.block_index,
                         out,
                     ),
+                    LineBox::Picture {
+                        span,
+                        image,
+                        width,
+                        height,
+                        loaded,
+                    } => {
+                        // The foot of a picture is at 0.85 of its row,
+                        // and a picture taller than that starts at the
+                        // top of the row.
+                        let top = run.line_top + (0.85 * line_height - height).max(0.0);
+                        place_image(
+                            fonts,
+                            cfg,
+                            source,
+                            out,
+                            boxes.theme,
+                            span,
+                            image,
+                            base.block_index,
+                            x,
+                            row_y0 + DocY::from(top),
+                            *width,
+                            *height,
+                            *loaded,
+                        );
+                    }
                 }
                 open_pill = None;
                 continue;
@@ -7481,289 +7501,6 @@ fn flow_or_shape(
     }
 }
 
-/// Where a flow line's content starts in the layout vectors: everything
-/// appended past these marks belongs to the open line, which is what
-/// lets a tall joining equation shift the whole line down.
-struct LineMarks {
-    runs: usize,
-    rects: usize,
-    images: usize,
-    math: usize,
-}
-
-/// One line images and equations may join: its top, height, pen x, the
-/// text baseline when it carries one, and whether it is a standalone row
-/// rather than a text line.
-struct FlowLine {
-    top: DocY,
-    height: DocY,
-    end_x: f32,
-    /// Present on text lines and equation rows; image rows have none.
-    baseline: Option<DocY>,
-    row: bool,
-    marks: LineMarks,
-}
-
-/// Moves an open line's content down, TeX's baselineskip stretching to
-/// admit taller ink.
-fn shift_line_down(out: &mut LayoutDoc, marks: &LineMarks, dy: DocY) {
-    for run in &mut out.runs[marks.runs..] {
-        run.y += dy;
-        run.baseline += dy;
-    }
-    for rect in &mut out.rects[marks.rects..] {
-        rect.y += dy;
-    }
-    for image in &mut out.images[marks.images..] {
-        image.y += dy;
-    }
-    for g in &mut out.math_glyphs[marks.math..] {
-        g.y += dy;
-        g.top += dy;
-        g.bottom += dy;
-    }
-}
-
-/// A shaped chunk's last visual line: its top, its right edge, and its
-/// baseline, read off the chunk's runs by their line box, so that a
-/// subscript, a superscript or a footnote mark counts with its line.
-fn chunk_metrics(runs: &[TextRun], x0: f32, y: DocY) -> (DocY, f32, DocY) {
-    let line_top = |r: &TextRun| r.y + DocY::from(r.rise);
-    let last_top = runs.iter().map(line_top).fold(y, DocY::max);
-    let on_last = |r: &&TextRun| (line_top(r) - last_top).abs() < 1.0;
-    let end_x = runs
-        .iter()
-        .filter(on_last)
-        .map(|r| r.x + r.width)
-        .fold(x0, f32::max);
-    let last_base = runs
-        .iter()
-        .filter(on_last)
-        .map(|r| r.baseline + DocY::from(r.rise))
-        .fold(0.0, DocY::max);
-    debug_assert!(
-        runs.iter()
-            .filter(on_last)
-            .all(|r| (r.baseline + DocY::from(r.rise) - last_base).abs() < 0.5),
-        "the runs of a line share its baseline once their rise is counted"
-    );
-    (last_top, end_x, last_base)
-}
-
-/// Lays out the text chunk after a box, an equation or a picture, on an
-/// open line with a baseline. The chunk holds no hard break. It is
-/// shaped in the room left, first visual line only, and that line joins
-/// the open line as shaped, so a justified paragraph stretches it to
-/// the margin. The remainder is shaped again at the full width, from
-/// the first word after the cut, the model offsets of the cut span
-/// shifted by the bytes skipped, so selection and copy stay exact. The
-/// chunk starts a new line whole, from its first word, when no word
-/// fits, when the first word fits only without the blank before it,
-/// when the first line would end inside a word, or when the chunk reads
-/// right to left: shaped alone, such a line is laid out right to left
-/// and lands over the text before the box. Answers the
-/// remainder's marks and height; marks at the end of the runs mean the
-/// whole chunk joined the line.
-#[allow(clippy::too_many_arguments)]
-fn split_after_box(
-    fonts: &mut FontStore,
-    theme: &Theme,
-    cfg: &ViewConfig,
-    source: &str,
-    masked: &[Span],
-    start: usize,
-    end: usize,
-    line: &mut FlowLine,
-    base: &BlockStyle,
-    x0: f32,
-    y: DocY,
-    avail: f32,
-    runs_mark: usize,
-    rects_mark: usize,
-    out: &mut LayoutDoc,
-) -> (usize, usize, DocY) {
-    let lb = line.baseline.expect("an open line with a baseline");
-    let room = x0 + avail - line.end_x;
-    out.runs.truncate(runs_mark);
-    out.rects.truncate(rects_mark);
-    let rtl = match cfg.direction {
-        DirectionMode::Rtl => true,
-        DirectionMode::Ltr => false,
-        DirectionMode::Auto => masked[start..end]
-            .iter()
-            .flat_map(|s| s.text(source).chars())
-            .find_map(crate::style::fonts::strong_rtl)
-            .unwrap_or(false),
-    };
-    // The cut: where the first visual line of the chunk, shaped in the
-    // room left, ends. No cut when nothing fits (a first line of a blank
-    // alone, which shaping trims, or wider than the room, a word that
-    // cannot break), when the first word fits only without its blank,
-    // or when the line would end inside a word.
-    let mut cut: Option<(usize, usize)> = None;
-    if room > 0.0 && !rtl {
-        shape_block_lines(
-            fonts, theme, cfg, source, masked, true, base, x0, y, room, true, None, out,
-        );
-        let runs = &out.runs[runs_mark..];
-        let left = runs.iter().map(|r| r.x).fold(f32::MAX, f32::min);
-        let right = runs.iter().map(|r| r.x + r.width).fold(x0, f32::max);
-        let last = runs
-            .iter()
-            .map(|r| {
-                let len = masked[r.span].text(source).len();
-                match r.text {
-                    TextRef::Model { start: s, len: l } => (r.span, ((s + l) as usize).min(len)),
-                    TextRef::Side { .. } => (r.span, len),
-                }
-            })
-            .max();
-        // The shaper leaves out the blank that opens the chunk when the
-        // first word fits the room only without it, and lays that word
-        // out at the start of the line: the word goes to the next line.
-        let opening = (start..end).find(|&s| !masked[s].text(source).is_empty());
-        let blank_left_out = opening.is_some_and(|s| {
-            masked[s].text(source).starts_with(char::is_whitespace)
-                && !runs
-                    .iter()
-                    .any(|r| r.span == s && matches!(r.text, TextRef::Model { start: 0, .. }))
-        });
-        if let Some(c) = last {
-            let fits = left >= x0 - 0.5 && right - left <= room + 0.5;
-            if fits && !blank_left_out && cut_at_a_break(masked, source, c, end) {
-                cut = Some(c);
-            }
-        }
-    }
-    let (mut span, mut byte) = match cut {
-        Some(c) => {
-            // The first line joins the open line. Its baseline is the
-            // line box's, which any run gives whatever its own raise.
-            let runs = &out.runs[runs_mark..];
-            let pb = runs.first().map_or(y, |r| y + r.baseline - r.y);
-            let pw = runs.iter().map(|r| r.x + r.width).fold(x0, f32::max) - x0;
-            let dx = line.end_x - x0;
-            let dy = lb - pb;
-            for run in &mut out.runs[runs_mark..] {
-                run.x += dx;
-                run.y += dy;
-                run.baseline += dy;
-            }
-            for rect in &mut out.rects[rects_mark..] {
-                rect.x += dx;
-                rect.y += dy;
-            }
-            line.end_x += pw;
-            c
-        }
-        None => {
-            out.runs.truncate(runs_mark);
-            out.rects.truncate(rects_mark);
-            (start, 0)
-        }
-    };
-    // The remainder starts at the first word after the cut.
-    loop {
-        let text = masked[span].text(source);
-        byte += text[byte..]
-            .chars()
-            .take_while(|c| c.is_whitespace())
-            .map(char::len_utf8)
-            .sum::<usize>();
-        if byte < text.len() || span + 1 >= end {
-            break;
-        }
-        span += 1;
-        byte = 0;
-    }
-    let rmark_runs = out.runs.len();
-    let rmark_rects = out.rects.len();
-    if byte >= masked[span].text(source).len() {
-        return (rmark_runs, rmark_rects, 0.0);
-    }
-    let mut rest_spans = masked.to_vec();
-    for s in &mut rest_spans[start..span] {
-        s.clear_text();
-    }
-    let tail = masked[span].text(source)[byte..].to_string();
-    rest_spans[span].set_text(tail);
-    let h = shape_block(
-        fonts,
-        theme,
-        cfg,
-        source,
-        &rest_spans,
-        true,
-        base,
-        x0,
-        y,
-        avail,
-        out,
-    );
-    for run in &mut out.runs[rmark_runs..] {
-        if run.span == span {
-            if let TextRef::Model { start: s, .. } = &mut run.text {
-                *s += byte as u32;
-            }
-        }
-    }
-    (rmark_runs, rmark_rects, h)
-}
-
-/// Whether a cut of the chunk at `(span, byte)` is a place where a line
-/// may break: whitespace follows it, the chunk ends there, or the Unicode
-/// line-breaking rules allow a break there in the span's text (after a
-/// hyphen or a dash, between Chinese characters), the rules the shaper
-/// breaks by. A cut anywhere else is inside a word wider than the room,
-/// which shaping breaks between glyphs.
-fn cut_at_a_break(
-    masked: &[Span],
-    source: &str,
-    (mut span, mut byte): (usize, usize),
-    end: usize,
-) -> bool {
-    loop {
-        let text = masked[span].text(source);
-        if byte < text.len() {
-            return text[byte..].starts_with(char::is_whitespace)
-                || unicode_linebreak::linebreaks(text).any(|(i, _)| i == byte);
-        }
-        span += 1;
-        if span >= end {
-            return true;
-        }
-        byte = 0;
-    }
-}
-
-/// Closes the flow's open line: a row of its own, whose height the flow
-/// books when the line closes, moves the pen below it, `under` further
-/// (`Measures::small_gap`).
-fn close_line(line: &mut Option<FlowLine>, y: &mut DocY, under: f32) {
-    if let Some(l) = line.take() {
-        if l.row {
-            *y = l.top + l.height + DocY::from(under);
-        }
-    }
-}
-
-/// A hard break in the flow: it closes the open line, and with no line
-/// open after another break it leaves a blank line.
-fn hard_break(
-    line: &mut Option<FlowLine>,
-    y: &mut DocY,
-    under: f32,
-    line_height: f32,
-    broke: &mut bool,
-) {
-    if line.is_some() {
-        close_line(line, y, under);
-    } else if *broke {
-        *y += DocY::from(line_height);
-    }
-    *broke = true;
-}
-
 /// Where a box alone on its row sits in the room left: at the left, in
 /// the middle or at the right, by the block's alignment.
 fn align_factor(align: Option<Align>) -> f32 {
@@ -7789,30 +7526,28 @@ const BOX_MARK: &str = "\u{fffc}";
 const BOX_MARK_SIZE: f32 = 1.0;
 
 /// A box of a line: a formula laid out, with its literals as the
-/// shaper placed them.
-enum LineBox {
+/// shaper placed them, or a picture with its size. A picture taller
+/// than a row of text is no box of a line: the flow sets it on a row
+/// of pictures (`layout_flow`).
+enum LineBox<'a> {
     Formula(noad::layout::MathLayout, ShapedLiterals),
+    Picture {
+        span: &'a Span,
+        image: &'a SpanImage,
+        width: f32,
+        height: f32,
+        /// The picture's pixels are at hand: without them a box holds
+        /// its place (`place_image`).
+        loaded: bool,
+    },
 }
 
-impl LineBox {
+impl LineBox<'_> {
     /// The width the box takes in its line.
     fn width(&self) -> f32 {
         match self {
             LineBox::Formula(formula, _) => formula.width.max(1.0),
-        }
-    }
-
-    /// How far the box reaches above the baseline of its row.
-    fn ascent(&self) -> f32 {
-        match self {
-            LineBox::Formula(formula, _) => formula.ascent,
-        }
-    }
-
-    /// How far the box reaches under the baseline of its row.
-    fn descent(&self) -> f32 {
-        match self {
-            LineBox::Formula(formula, _) => formula.descent,
+            LineBox::Picture { width, .. } => width.max(1.0),
         }
     }
 }
@@ -7822,18 +7557,30 @@ impl LineBox {
 /// a span of text.
 struct LineBoxes<'a> {
     theme: &'a Theme,
-    of_span: Vec<Option<LineBox>>,
-    /// The last row placed was a row of boxes alone: the next row of
-    /// the paragraph starts a small gap lower, whichever chunk or
+    of_span: Vec<Option<LineBox<'a>>>,
+    /// The spans the shaper lays out: the whole paragraph, or its
+    /// stretch between two rows of pictures.
+    stretch: Range<usize>,
+    /// The direction of a paragraph that a row of pictures cuts, read
+    /// in its whole text: each stretch is laid out with it. None for a
+    /// paragraph of one stretch, which the shaper reads.
+    rtl: Option<bool>,
+    /// The last row placed was a row of formulas alone: the next row
+    /// of the paragraph starts a small gap lower, whichever chunk or
     /// line after a hard break it is of. The rows take it in turn.
     after_alone: std::cell::Cell<bool>,
 }
 
-/// Text with formulas or pictures in its lines. A formula is a
-/// character of its paragraph, the mark, as wide as the formula: the
-/// shaper wraps, orders and justifies the line with it, and the rows
-/// set the formula where its mark is (`shape_segment_chunk`). A
-/// paragraph that holds a picture is laid out by `layout_flow_pen`.
+/// Text with formulas or pictures in its lines. A formula, or a picture
+/// no taller than a row of text and 2 px, is a character of its
+/// paragraph, the mark, as wide as its box: the shaper wraps, orders
+/// and justifies the line with it, and the rows set the box where its
+/// mark is (`shape_segment_chunk`). A taller picture is on a row of
+/// pictures, which starts at the margin and cuts the paragraph: the
+/// text before the row and the text after it are two stretches, each
+/// laid out as a paragraph, the second one under the row. A picture
+/// that follows a row with blanks alone between them joins the row
+/// when it fits, whatever its height.
 #[allow(clippy::too_many_arguments)]
 fn layout_flow(
     fonts: &mut FontStore,
@@ -7848,13 +7595,23 @@ fn layout_flow(
     avail: f32,
     out: &mut LayoutDoc,
 ) -> DocY {
-    if spans.iter().any(|span| span.image.is_some()) {
-        return layout_flow_pen(
-            fonts, theme, cfg, source, media, spans, base, x0, y0, avail, out,
-        );
-    }
+    let line_height = cfg.measures.row(base.size);
+    let tall = |height: f32| DocY::from(height) > DocY::from(line_height) + 2.0;
     let mut of_span = Vec::with_capacity(spans.len());
+    let mut rows = false;
     for span in spans {
+        if let Some(image) = &span.image {
+            let (width, height, loaded) = image_size(fonts, media, span, image, cfg, source, avail);
+            rows |= tall(height);
+            of_span.push(Some(LineBox::Picture {
+                span,
+                image,
+                width,
+                height,
+                loaded,
+            }));
+            continue;
+        }
         if !span.math {
             of_span.push(None);
             continue;
@@ -7876,374 +7633,155 @@ fn layout_flow(
         }
         of_span.push(Some(LineBox::Formula(formula, literals)));
     }
-    let boxes = LineBoxes {
+    let mut boxes = LineBoxes {
         theme,
         of_span,
+        stretch: 0..spans.len(),
+        rtl: None,
         after_alone: std::cell::Cell::new(false),
     };
-    let height = shape_block_lines(
-        fonts,
-        theme,
-        cfg,
-        source,
-        spans,
-        true,
-        base,
-        x0,
-        y0,
-        avail,
-        false,
-        Some(&boxes),
-        out,
-    );
-    height.max(DocY::from(cfg.measures.row(base.size)))
-}
-
-/// Text with inline images or equations. Text shapes normally; an image
-/// or equation joins the last text line when it fits there, otherwise it
-/// opens its own row. The text that follows a box on an open line with a
-/// baseline goes on from the box, so a sentence flows around its math and
-/// its small pictures: the words that fit join the line and the rest
-/// starts below (`split_after_box`). A picture alone on its row has no
-/// baseline, and the text after it starts a line under it.
-#[allow(clippy::too_many_arguments)]
-fn layout_flow_pen(
-    fonts: &mut FontStore,
-    theme: &Theme,
-    cfg: &ViewConfig,
-    source: &str,
-    media: &mut MediaCache,
-    spans: &[Span],
-    base: &BlockStyle,
-    x0: f32,
-    y0: DocY,
-    avail: f32,
-    out: &mut LayoutDoc,
-) -> DocY {
-    let line_height = cfg.measures.row(base.size);
+    if !rows {
+        let height = shape_block_lines(
+            fonts,
+            theme,
+            cfg,
+            source,
+            spans,
+            true,
+            base,
+            x0,
+            y0,
+            avail,
+            Some(&boxes),
+            out,
+        );
+        return height.max(DocY::from(line_height));
+    }
+    if cfg.direction == DirectionMode::Auto {
+        let texts = spans
+            .iter()
+            .zip(&boxes.of_span)
+            .filter(|(_, of_box)| of_box.is_none())
+            .map(|(span, _)| span.text(source));
+        boxes.rtl = Some(crate::style::fonts::paragraph_rtl(texts));
+    }
     let gap = 8.0 * cfg.zoom;
-    // The space under a row of its own, a formula's or a picture's.
-    let under = cfg.measures.small_gap(base.size);
+    // The space under a row of pictures.
+    let under = DocY::from(cfg.measures.small_gap(base.size));
+    let is_break = |span: &Span| span.image.is_none() && !span.math && span.text(source) == "\n";
+    // A hard break beside a row of pictures is the flow's: it closes
+    // the row, and with no row open it leaves a blank line.
+    let break_at = |row: &mut Option<(DocY, f32, f32)>, y: &mut DocY| match row.take() {
+        Some((top, height, _)) => *y = top + DocY::from(height) + under,
+        None => *y += DocY::from(line_height),
+    };
+    let fits = |row: Option<(DocY, f32, f32)>, width: f32| {
+        row.is_some_and(|(_, _, end)| end + gap + width <= x0 + avail)
+    };
     let mut y = y0;
-    let mut line: Option<FlowLine> = None;
-    // The last thing the flow met was a hard break: the next one in a
-    // row is a blank line. The paragraph's start counts as one, so a
-    // break that opens the paragraph leaves a blank line, as it does in
-    // a paragraph of text alone.
-    let mut broke = true;
-    let is_break = |s: &Span| s.image.is_none() && !s.math && s.text(source) == "\n";
-
+    // The open row of pictures: its top, its height and its right edge.
+    let mut row: Option<(DocY, f32, f32)> = None;
     let mut i = 0;
     while i < spans.len() {
         if is_break(&spans[i]) {
-            // A hard break that opens a piece of text is the flow's own:
-            // it closes the open line, so the text after it starts a line
-            // below at the margin and is no part of a formula's line.
-            hard_break(&mut line, &mut y, under, line_height, &mut broke);
+            break_at(&mut row, &mut y);
             i += 1;
-        } else if spans[i].image.is_none() && !spans[i].math {
-            // The text chunk up to the next image or equation, masked into
-            // a full-length span list so run span indices keep mapping to
-            // the model.
-            let start = i;
-            // An open line with a baseline is the line of the box before
-            // the chunk. The chunk then ends at its first hard break,
-            // which the flow takes itself: the split skips the blanks
-            // after its cut, and a break is a blank for it.
-            let on_line = line.as_ref().is_some_and(|l| l.baseline.is_some());
-            while i < spans.len()
-                && spans[i].image.is_none()
-                && !spans[i].math
-                && !(on_line && is_break(&spans[i]))
-            {
-                i += 1;
-            }
-            // A hard break closes the open line: the next box starts a
-            // line of its own below it, as the text after the break does.
-            let ends_with_break = spans[i - 1].text(source) == "\n";
-            if spans[start..i]
-                .iter()
-                .all(|s| s.text(source).trim().is_empty())
-            {
-                let breaks = spans[start..i].iter().filter(|s| is_break(s)).count();
-                for _ in 0..breaks {
-                    hard_break(&mut line, &mut y, under, line_height, &mut broke);
-                }
-                if breaks > 0 {
-                } else if let Some(l) = line.as_mut() {
-                    // Whitespace between two placed boxes keeps its word gap.
-                    if l.baseline.is_some() {
-                        l.end_x += 0.25 * base.size;
+            continue;
+        }
+        if let Some(LineBox::Picture {
+            span,
+            image,
+            width,
+            height,
+            loaded,
+        }) = &boxes.of_span[i]
+        {
+            let joins = fits(row, *width);
+            if joins || tall(*height) {
+                let (top, x, row_height) = match row {
+                    Some((top, row_height, end)) if joins => {
+                        (top, end + gap, row_height.max(*height))
                     }
-                }
+                    _ => {
+                        if let Some((top, row_height, _)) = row {
+                            y = top + DocY::from(row_height) + under;
+                        }
+                        (y, x0, *height)
+                    }
+                };
+                place_image(
+                    fonts,
+                    cfg,
+                    source,
+                    out,
+                    theme,
+                    span,
+                    image,
+                    base.block_index,
+                    x,
+                    top,
+                    *width,
+                    *height,
+                    *loaded,
+                );
+                row = Some((top, row_height, x + width));
+                i += 1;
                 continue;
             }
-            let masked: Vec<Span> = spans
-                .iter()
-                .enumerate()
-                .map(|(si, s)| {
-                    let mut c = s.clone();
-                    if si < start || si >= i || s.image.is_some() || s.math {
-                        c.clear_text();
-                        c.image = None;
-                        c.math = false;
+        }
+        // A stretch: the spans up to the next picture of a row.
+        let start = i;
+        let mut blank = true;
+        while i < spans.len() {
+            match &boxes.of_span[i] {
+                Some(LineBox::Picture { width, height, .. }) => {
+                    if tall(*height) || (blank && fits(row, *width)) {
+                        break;
                     }
-                    c
-                })
-                .collect();
-            let runs_mark = out.runs.len();
-            let rects_mark = out.rects.len();
-            // After a box on an open line with a baseline, the split lays
-            // the chunk out: the words that fit join the line, and the
-            // rest flows below from its first word. Under a picture alone
-            // on its row, which has no baseline, the chunk starts a line.
-            let (h, runs_mark, rects_mark) = if on_line {
-                let l = line.as_mut().expect("an open line with a baseline");
-                let (rm, rcm, rh) = split_after_box(
-                    fonts, theme, cfg, source, &masked, start, i, l, base, x0, y, avail, runs_mark,
-                    rects_mark, out,
-                );
-                if out.runs.len() == rm {
-                    // The whole chunk joined the line, which stays open.
-                    broke = false;
-                    continue;
+                    blank = false;
                 }
-                (rh, rm, rcm)
-            } else {
-                let h = shape_block(
-                    fonts, theme, cfg, source, &masked, true, base, x0, y, avail, out,
-                );
-                (h, runs_mark, rects_mark)
-            };
-            let (mut last_top, end_x, mut last_base) = chunk_metrics(&out.runs[runs_mark..], x0, y);
-            if let Some(l) = line.take() {
-                if l.row {
-                    let below = l.top + l.height + DocY::from(under);
-                    if below > y {
-                        // The chunk shaped over the open row; it moves
-                        // below, and the line metrics move with it so
-                        // the next box joins the real line, not a stale
-                        // baseline over the row.
-                        let dy = below - y;
-                        for run in &mut out.runs[runs_mark..] {
-                            run.y += dy;
-                            run.baseline += dy;
-                        }
-                        for rect in &mut out.rects[rects_mark..] {
-                            rect.y += dy;
-                        }
-                        last_top += dy;
-                        last_base += dy;
-                        y = below;
-                    }
-                }
-            }
-            y += h;
-            // The open line is the chunk's last visual line; raised
-            // marks like footnote references sit within half a size
-            // of its top.
-            let line_runs = (runs_mark..out.runs.len())
-                .find(|&r| out.runs[r].y >= last_top - DocY::from(0.5 * base.size))
-                .unwrap_or(runs_mark);
-            let line_rects = (rects_mark..out.rects.len())
-                .find(|&r| out.rects[r].y >= last_top - DocY::from(0.5 * base.size))
-                .unwrap_or(out.rects.len());
-            line = Some(FlowLine {
-                top: last_top,
-                height: DocY::from(line_height),
-                end_x,
-                baseline: Some(last_base),
-                row: false,
-                marks: LineMarks {
-                    runs: line_runs,
-                    rects: line_rects,
-                    images: out.images.len(),
-                    math: out.math_glyphs.len(),
-                },
-            });
-            broke = false;
-            if ends_with_break {
-                hard_break(&mut line, &mut y, under, line_height, &mut broke);
-            }
-        } else if spans[i].math {
-            broke = false;
-            let span = &spans[i];
-            let style = if span.display {
-                noad::layout::MathStyle::Display
-            } else {
-                noad::layout::MathStyle::Text
-            };
-            let tex = span.text(source).trim();
-            let (mut m, shaped) = layout_formula(fonts, cfg, tex, style, base.size);
-            // A formula wider than the width at hand (a table cell, a
-            // narrow column) shrinks into it, down to the half-size floor,
-            // as a display block wider than the column does; past the
-            // floor it overflows.
-            if m.width > avail {
-                let s = (avail / m.width).max(0.5);
-                scale_math_layout(&mut m, s);
-            }
-            let w = m.width.max(1.0);
-            // A space the author typed before the equation is the trailing
-            // byte of the preceding text chunk, and shaping drops trailing
-            // whitespace at the chunk's line end; the pen restores it.
-            let spaced = (span.range.start as usize)
-                .checked_sub(1)
-                .and_then(|i| source.as_bytes().get(i))
-                .is_some_and(|b| b.is_ascii_whitespace());
-            let space = if spaced { 0.3 * base.size } else { 0.0 };
-            let joins = line
-                .as_ref()
-                .is_some_and(|l| l.baseline.is_some() && l.end_x + space + w <= x0 + avail);
-            if joins {
-                let l = line.as_mut().expect("open line");
-                let lb = l.baseline.expect("checked");
-                // Ink taller than the line's ascent shifts the whole line
-                // down, TeX's baselineskip stretching, so nothing reaches
-                // the line above.
-                let dy = (DocY::from(m.ascent) - (lb - l.top)).max(0.0);
-                if dy > 0.0 {
-                    shift_line_down(out, &l.marks, dy);
-                    l.baseline = Some(lb + dy);
-                    l.height += dy;
-                }
-                let lb = lb + dy;
-                l.end_x += space;
-                emit_math_layout(
-                    fonts,
-                    theme,
-                    cfg,
-                    &m,
-                    &shaped,
-                    l.end_x,
-                    lb,
-                    base.block_index,
-                    out,
-                );
-                l.end_x += w;
-                // Ink deeper than the line box pushes what follows below.
-                if l.row {
-                    l.height = l
-                        .height
-                        .max((lb - l.top) + DocY::from(m.descent.max(0.25 * line_height)));
-                } else {
-                    y = y.max(lb + DocY::from(m.descent) + DocY::from(under));
-                }
-            } else {
-                if let Some(l) = line.take() {
-                    if l.row {
-                        y = l.top + l.height + DocY::from(under);
-                    }
-                }
-                let marks = LineMarks {
-                    runs: out.runs.len(),
-                    rects: out.rects.len(),
-                    images: out.images.len(),
-                    math: out.math_glyphs.len(),
-                };
-                let baseline = y + DocY::from(m.ascent.max(0.75 * line_height));
-                // A row of its own follows the block's alignment, as the
-                // text lines do: centered or at the right under a mark.
-                let x = x0 + (avail - w).max(0.0) * align_factor(base.align);
-                emit_math_layout(
-                    fonts,
-                    theme,
-                    cfg,
-                    &m,
-                    &shaped,
-                    x,
-                    baseline,
-                    base.block_index,
-                    out,
-                );
-                let height = (baseline - y) + DocY::from(m.descent.max(0.25 * line_height));
-                line = Some(FlowLine {
-                    top: y,
-                    height,
-                    end_x: x + w,
-                    baseline: Some(baseline),
-                    row: true,
-                    marks,
-                });
+                Some(LineBox::Formula(..)) => blank = false,
+                None => blank &= spans[i].text(source).trim().is_empty(),
             }
             i += 1;
-        } else {
-            broke = false;
-            let span = &spans[i];
-            let image = span.image.as_ref().expect("image span");
-            let (w, h, loaded) = image_size(fonts, media, span, image, cfg, source, avail);
-            let joins = line.as_ref().is_some_and(|l| {
-                l.end_x + gap + w <= x0 + avail && (l.row || DocY::from(h) <= l.height + 2.0)
-            });
-            if joins {
-                let l = line.as_mut().expect("open line");
-                let iy = if l.row {
-                    l.top
-                } else {
-                    l.top + 0.85 * l.height - DocY::from(h)
-                };
-                place_image(
-                    fonts,
-                    cfg,
-                    source,
-                    out,
-                    theme,
-                    span,
-                    image,
-                    base.block_index,
-                    l.end_x + gap,
-                    iy,
-                    w,
-                    h,
-                    loaded,
-                );
-                l.end_x += gap + w;
-                if l.row && DocY::from(h) > l.height {
-                    l.height = DocY::from(h);
+        }
+        if blank {
+            // Blanks between two pictures of a row are no line of
+            // text. A hard break among them is the flow's.
+            for span in &spans[start..i] {
+                if is_break(span) {
+                    break_at(&mut row, &mut y);
                 }
-            } else {
-                if let Some(l) = line.take() {
-                    if l.row {
-                        y = l.top + l.height + DocY::from(under);
-                    }
-                }
-                let marks = LineMarks {
-                    runs: out.runs.len(),
-                    rects: out.rects.len(),
-                    images: out.images.len(),
-                    math: out.math_glyphs.len(),
-                };
-                place_image(
-                    fonts,
-                    cfg,
-                    source,
-                    out,
-                    theme,
-                    span,
-                    image,
-                    base.block_index,
-                    x0,
-                    y,
-                    w,
-                    h,
-                    loaded,
-                );
-                line = Some(FlowLine {
-                    top: y,
-                    height: DocY::from(h),
-                    end_x: x0 + w,
-                    baseline: None,
-                    row: true,
-                    marks,
-                });
             }
-            i += 1;
+            continue;
+        }
+        if let Some((top, height, _)) = row.take() {
+            y = top + DocY::from(height) + under;
+        }
+        boxes.stretch = start..i;
+        boxes.after_alone.set(false);
+        y += shape_block_lines(
+            fonts,
+            theme,
+            cfg,
+            source,
+            spans,
+            true,
+            base,
+            x0,
+            y,
+            avail,
+            Some(&boxes),
+            out,
+        );
+        // A row of pictures under a row of formulas alone starts the
+        // small gap lower, as a row of text does.
+        if boxes.after_alone.take() && i < spans.len() {
+            y += under;
         }
     }
-    if let Some(l) = line {
-        if l.row {
-            y = l.top + l.height;
-        }
+    if let Some((top, height, _)) = row {
+        y = top + DocY::from(height);
     }
     (y - y0).max(DocY::from(line_height))
 }
