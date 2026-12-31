@@ -5152,12 +5152,16 @@ fn shape_block_lines(
         }),
     };
 
+    // The first line of a stretch under a row of the flow starts at
+    // its first character that is no space.
+    let mut under_row = boxes.is_some_and(|boxes| boxes.under_row);
     let mut height: DocY = 0.0;
     let mut segment: Vec<usize> = Vec::new();
     let mut i = 0;
     while i <= shaped.len() {
         let is_break = i == shaped.len() || shaped[i].text(source) == "\n";
         if is_break {
+            let skip_spaces = std::mem::take(&mut under_row);
             if !segment.is_empty() {
                 height += shape_segment(
                     fonts,
@@ -5168,6 +5172,7 @@ fn shape_block_lines(
                     &styles,
                     &origins,
                     &segment,
+                    skip_spaces,
                     rtl,
                     base,
                     x0,
@@ -5213,8 +5218,11 @@ struct ChunkCut {
 }
 
 /// Shapes one hard-break segment of a block: the pieces `segment`
-/// indexes, as one buffer or as stacked chunks. `rtl` is the direction
-/// of the segment's paragraph. Returns the height.
+/// indexes, as one buffer or as stacked chunks. With `skip_spaces`,
+/// the spaces that open the segment are not laid out: it is shaped
+/// from its first other character, as a chunk that starts inside a
+/// piece is. `rtl` is the direction of the segment's paragraph.
+/// Returns the height.
 #[allow(clippy::too_many_arguments)]
 fn shape_segment(
     fonts: &mut FontStore,
@@ -5225,6 +5233,7 @@ fn shape_segment(
     styles: &[SpanStyle],
     origins: &[usize],
     segment: &[usize],
+    skip_spaces: bool,
     rtl: bool,
     base: &BlockStyle,
     x0: f32,
@@ -5238,7 +5247,20 @@ fn shape_segment(
     // length pass here and builds its own piece table inside the chunk
     // shaper, nothing more.
     let total: usize = segment.iter().map(|&si| spans[si].text(source).len()).sum();
-    if segment.len() <= LONG_SEGMENT_PIECES && total <= LONG_SEGMENT_BYTES {
+    // The bytes of the spaces that open the segment, when they are left
+    // out. The mark of a box is no space.
+    let mut head = 0;
+    if skip_spaces {
+        for &si in segment {
+            let text = spans[si].text(source);
+            let spaces = text.len() - text.trim_start_matches(' ').len();
+            head += spaces;
+            if spaces < text.len() {
+                break;
+            }
+        }
+    }
+    if head == 0 && segment.len() <= LONG_SEGMENT_PIECES && total <= LONG_SEGMENT_BYTES {
         return shape_segment_chunk(
             fonts,
             cfg,
@@ -5266,8 +5288,8 @@ fn shape_segment(
     // first piece of each origin span: the pieces of a split span
     // concatenate to the span's text, so a model reference counts from
     // where the origin starts, not where the piece does. Only a
-    // segment big enough to shape in chunks needs the tables over the
-    // whole of it.
+    // segment big enough to shape in chunks, or one laid out from
+    // inside its first pieces, needs the tables over the whole of it.
     let mut offsets: Vec<u32> = Vec::with_capacity(segment.len());
     let mut origin_starts: HashMap<usize, u32> = HashMap::new();
     let mut acc = 0u32;
@@ -5277,7 +5299,7 @@ fn shape_segment(
         acc += spans[si].text(source).len() as u32;
     }
     let mut height: DocY = 0.0;
-    let mut from = 0u32;
+    let mut from = head as u32;
     while from < acc {
         let first = offsets.partition_point(|&at| at <= from) - 1;
         let mut to = (from as usize + LONG_SEGMENT_BYTES).min(acc as usize) as u32;
@@ -5668,13 +5690,12 @@ fn shape_segment_chunk(
                 "a run holds the bytes of its own piece: {start_byte}..{end_byte} of piece {span_index}"
             );
             if let (Some(of_box), Some(boxes)) = (box_of(span_index), boxes) {
-                // A box wider than its line starts at the margin,
-                // whichever side its row starts at.
-                let x = if of_box.width() > content_width {
-                    x0
-                } else {
-                    x0 + group.x
-                };
+                debug_assert!(
+                    of_box.width() < content_width,
+                    "a box as wide as its line is a row of the flow: {} in {content_width}",
+                    of_box.width()
+                );
+                let x = x0 + group.x;
                 match of_box {
                     LineBox::Formula(formula, literals) => emit_math_layout(
                         fonts,
@@ -7526,9 +7547,9 @@ const BOX_MARK: &str = "\u{fffc}";
 const BOX_MARK_SIZE: f32 = 1.0;
 
 /// A box of a line: a formula laid out, with its literals as the
-/// shaper placed them, or a picture with its size. A picture taller
-/// than a row of text is no box of a line: the flow sets it on a row
-/// of pictures (`layout_flow`).
+/// shaper placed them, or a picture with its size. A box as wide as
+/// its column, and a picture taller than a row of text and 2 px, are
+/// no boxes of a line: the flow sets each on a row (`layout_flow`).
 enum LineBox<'a> {
     Formula(noad::layout::MathLayout, ShapedLiterals),
     Picture {
@@ -7565,20 +7586,26 @@ struct LineBoxes<'a> {
     /// in its whole text: each stretch is laid out with it. None for a
     /// paragraph of one stretch, which the shaper reads.
     rtl: Option<bool>,
+    /// The stretch is under a row of the flow: the spaces that open it
+    /// are not laid out, and its text starts at the margin.
+    under_row: bool,
     /// The last row placed was a row of formulas alone: the next row
     /// of the paragraph starts a small gap lower, whichever chunk or
     /// line after a hard break it is of. The rows take it in turn.
     after_alone: std::cell::Cell<bool>,
 }
 
-/// Text with formulas or pictures in its lines. A formula, or a picture
-/// no taller than a row of text and 2 px, is a character of its
-/// paragraph, the mark, as wide as its box: the shaper wraps, orders
-/// and justifies the line with it, and the rows set the box where its
-/// mark is (`shape_segment_chunk`). A taller picture is on a row of
-/// pictures, which starts at the margin and cuts the paragraph: the
-/// text before the row and the text after it are two stretches, each
-/// laid out as a paragraph, the second one under the row. A picture
+/// Text with formulas or pictures in its lines. A formula or a picture
+/// is a character of its paragraph, the mark, as wide as its box: the
+/// shaper wraps, orders and justifies the line with it, and the rows
+/// set the box where its mark is (`shape_segment_chunk`). Two kinds of
+/// box are no character of a line, and the flow sets them on a row
+/// itself: a picture taller than a row of text and 2 px, and a box as
+/// wide as its column, which shares its row with no word and which the
+/// shaper's wrap does not keep alone on one. A row starts at the margin
+/// and cuts the paragraph: the text before the row and the text after
+/// it are two stretches, each laid out as a paragraph, the second one
+/// under the row, from its first character that is no space. A picture
 /// that follows a row with blanks alone between them joins the row
 /// when it fits, whatever its height.
 #[allow(clippy::too_many_arguments)]
@@ -7598,11 +7625,12 @@ fn layout_flow(
     let line_height = cfg.measures.row(base.size);
     let tall = |height: f32| DocY::from(height) > DocY::from(line_height) + 2.0;
     let mut of_span = Vec::with_capacity(spans.len());
-    let mut rows = false;
-    for span in spans {
+    // The boxes the flow sets on a row.
+    let mut of_row = vec![false; spans.len()];
+    for (at, span) in spans.iter().enumerate() {
         if let Some(image) = &span.image {
             let (width, height, loaded) = image_size(fonts, media, span, image, cfg, source, avail);
-            rows |= tall(height);
+            of_row[at] = tall(height) || width >= avail;
             of_span.push(Some(LineBox::Picture {
                 span,
                 image,
@@ -7627,6 +7655,7 @@ fn layout_flow(
         // narrow column) shrinks into it, down to the half-size floor,
         // as a display block wider than the column does; past the
         // floor it overflows.
+        of_row[at] = formula.width >= avail;
         if formula.width > avail {
             let s = (avail / formula.width).max(0.5);
             scale_math_layout(&mut formula, s);
@@ -7638,9 +7667,10 @@ fn layout_flow(
         of_span,
         stretch: 0..spans.len(),
         rtl: None,
+        under_row: false,
         after_alone: std::cell::Cell::new(false),
     };
-    if !rows {
+    if !of_row.contains(&true) {
         let height = shape_block_lines(
             fonts,
             theme,
@@ -7666,10 +7696,10 @@ fn layout_flow(
         boxes.rtl = Some(crate::style::fonts::paragraph_rtl(texts));
     }
     let gap = 8.0 * cfg.zoom;
-    // The space under a row of pictures.
+    // The space under a row of the flow.
     let under = DocY::from(cfg.measures.small_gap(base.size));
     let is_break = |span: &Span| span.image.is_none() && !span.math && span.text(source) == "\n";
-    // A hard break beside a row of pictures is the flow's: it closes
+    // A hard break beside a row of the flow is the flow's: it closes
     // the row, and with no row open it leaves a blank line.
     let break_at = |row: &mut Option<(DocY, f32, f32)>, y: &mut DocY| match row.take() {
         Some((top, height, _)) => *y = top + DocY::from(height) + under,
@@ -7679,7 +7709,8 @@ fn layout_flow(
         row.is_some_and(|(_, _, end)| end + gap + width <= x0 + avail)
     };
     let mut y = y0;
-    // The open row of pictures: its top, its height and its right edge.
+    // The open row, of pictures or of one formula: its top, its height
+    // and its right edge.
     let mut row: Option<(DocY, f32, f32)> = None;
     let mut i = 0;
     while i < spans.len() {
@@ -7688,18 +7719,16 @@ fn layout_flow(
             i += 1;
             continue;
         }
-        if let Some(LineBox::Picture {
-            span,
-            image,
-            width,
-            height,
-            loaded,
-        }) = &boxes.of_span[i]
-        {
-            let joins = fits(row, *width);
-            if joins || tall(*height) {
+        match &boxes.of_span[i] {
+            Some(LineBox::Picture {
+                span,
+                image,
+                width,
+                height,
+                loaded,
+            }) if of_row[i] || fits(row, *width) => {
                 let (top, x, row_height) = match row {
-                    Some((top, row_height, end)) if joins => {
+                    Some((top, row_height, end)) if fits(row, *width) => {
                         (top, end + gap, row_height.max(*height))
                     }
                     _ => {
@@ -7728,26 +7757,56 @@ fn layout_flow(
                 i += 1;
                 continue;
             }
+            Some(of_box @ LineBox::Formula(formula, literals)) if of_row[i] => {
+                // A row of its own, with the baseline and the depth of
+                // a row of formulas alone (`shape_segment_chunk`). No
+                // picture fits beside it.
+                if let Some((top, row_height, _)) = row {
+                    y = top + DocY::from(row_height) + under;
+                }
+                let ascent = formula.ascent.max(0.75 * line_height);
+                emit_math_layout(
+                    fonts,
+                    theme,
+                    cfg,
+                    formula,
+                    literals,
+                    x0,
+                    y + DocY::from(ascent),
+                    base.block_index,
+                    out,
+                );
+                let row_height = ascent + formula.descent.max(0.25 * line_height);
+                row = Some((y, row_height, x0 + of_box.width()));
+                i += 1;
+                continue;
+            }
+            _ => {}
         }
-        // A stretch: the spans up to the next picture of a row.
+        // A stretch: the spans up to the next box of a row.
         let start = i;
         let mut blank = true;
         while i < spans.len() {
             match &boxes.of_span[i] {
-                Some(LineBox::Picture { width, height, .. }) => {
-                    if tall(*height) || (blank && fits(row, *width)) {
+                Some(LineBox::Picture { width, .. }) => {
+                    if of_row[i] || (blank && fits(row, *width)) {
                         break;
                     }
                     blank = false;
                 }
-                Some(LineBox::Formula(..)) => blank = false,
+                Some(LineBox::Formula(..)) => {
+                    if of_row[i] {
+                        break;
+                    }
+                    blank = false;
+                }
                 None => blank &= spans[i].text(source).trim().is_empty(),
             }
             i += 1;
         }
         if blank {
-            // Blanks between two pictures of a row are no line of
-            // text. A hard break among them is the flow's.
+            // Blanks between two boxes of rows are no line of text. A
+            // hard break among them is the flow's.
             for span in &spans[start..i] {
                 if is_break(span) {
                     break_at(&mut row, &mut y);
@@ -7755,6 +7814,7 @@ fn layout_flow(
             }
             continue;
         }
+        boxes.under_row = row.is_some();
         if let Some((top, height, _)) = row.take() {
             y = top + DocY::from(height) + under;
         }

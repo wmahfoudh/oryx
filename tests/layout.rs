@@ -8152,17 +8152,201 @@ fn a_paragraph_shaped_in_chunks_places_each_formula_once() {
     assert_eq!(places.len(), count, "each formula has a place of its own");
 }
 
-/// Random paragraphs of words of one script with formulas and
-/// pictures in their lines, some glued to a word and some after a hard
-/// break, at random widths, justified or not, in each direction. Two
-/// of the pictures are no taller than a row and one is, which the flow
-/// sets on a row of pictures. Each formula and each picture of the
-/// paragraph is placed once, the runs hold each letter of its text
-/// once, no box is over a run of its row or over another box, and a
-/// box holds the baseline of no other row. The
-/// shaper squeezes a justified row that it filled past the margin,
-/// where the direction changes: the places of such a paragraph are
-/// passed over, and counted.
+/// A formula wider than a column of 700 px: a sum of eighteen terms.
+fn wide_sum() -> String {
+    (1..=9)
+        .flat_map(|k| [format!("a_{k}"), format!("b_{k}")])
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
+#[test]
+fn a_formula_wider_than_its_line_has_no_empty_row_above_it() {
+    // The formula reads the other way than its paragraph, between two
+    // words that do. Scaled to its column it was a rounding wider than
+    // its line, and past the half-size floor it is wider by pixels: the
+    // shaper left an empty row above the mark of such a formula.
+    let sum = wide_sum();
+    let mut fonts = fonts();
+    let cases = [
+        (format!("שלום abc ${sum}$ def עולם\n"), 1),
+        (format!("Word שלום ${sum}$ עולם after\n"), 1),
+        (
+            format!("| a | b |\n|---|---|\n| שלום abc ${sum}$ def | x |\n"),
+            4,
+        ),
+    ];
+    for (src, pace) in &cases {
+        let doc = markdown::parse(src.as_str());
+        for step in (0..260).step_by(*pace) {
+            let width = 420.0 + 1.3 * step as f32;
+            let l = lay_doc(&doc, width, &mut fonts);
+            let above = run_with(&l, &doc, "שלום");
+            let (_, _, top, _) = formula_boxes(&l)[0];
+            let rows = (top - above.y) / DocY::from(above.line_height);
+            assert!(
+                (0.99..2.0).contains(&rows),
+                "at {width} wide, the formula of {src:?} starts {rows} rows under the first row"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_formula_as_wide_as_its_column_is_on_the_row_under_a_tall_picture() {
+    // The space between the picture and the formula is no line of
+    // text: it was a row with nothing on it.
+    let dir = picture_dir("wide-under");
+    let src = format!(
+        "<img src=\"small.png\" width=\"120\" height=\"60\"> ${}$\n",
+        wide_sum()
+    );
+    let l = lay_with_images(&src, 420.0, dir.clone());
+    let _ = std::fs::remove_dir_all(&dir);
+    let picture = &l.images[0];
+    let (_, _, top, _) = formula_boxes(&l)[0];
+    let under = top - (picture.y + DocY::from(picture.height));
+    assert!(
+        (0.0..33.0).contains(&under),
+        "the formula starts {under} px under the picture"
+    );
+}
+
+#[test]
+fn two_formulas_as_wide_as_their_column_have_a_row_each_between_two_directions() {
+    // Under a forced direction the Hebrew word reads the other way
+    // than its line, and the shaper added it, then the second formula,
+    // to the row of the first one. Justified, the two formulas were at
+    // one place.
+    let sum = wide_sum();
+    let src = format!("${sum}$ שלום ${sum}$ a\n");
+    let doc = markdown::parse(src.as_str());
+    let mut media = MediaCache::offline(PathBuf::from("."));
+    let c = ViewConfig {
+        direction: DirectionMode::Ltr,
+        justify: true,
+        ..cfg()
+    };
+    let l = layout(
+        &doc,
+        &Theme::default_dark(),
+        &mut fonts(),
+        &mut media,
+        &c,
+        655.0,
+    );
+    let boxes = formula_boxes(&l);
+    assert_eq!(boxes.len(), 2, "each formula has a place: {boxes:?}");
+    let word = run_with(&l, &doc, "שלום");
+    let (first, second) = if boxes[0].2 < boxes[1].2 {
+        (boxes[0], boxes[1])
+    } else {
+        (boxes[1], boxes[0])
+    };
+    assert!(
+        first.3 <= word.y + 0.5 && word.y + DocY::from(word.line_height) <= second.2 + 0.5,
+        "the word is between the two formulas: {first:?}, {} and {second:?}",
+        word.y
+    );
+}
+
+#[test]
+fn a_formula_as_wide_as_its_column_is_under_the_word_stuck_to_it() {
+    // The word and the formula read two ways under a forced direction.
+    let (doc, l) = lay_dir(
+        &format!("שלום${}$\n", wide_sum()),
+        320.0,
+        DirectionMode::Ltr,
+    );
+    let word = run_with(&l, &doc, "שלום");
+    let (left, _, top, _) = formula_boxes(&l)[0];
+    assert!(
+        top >= word.y + DocY::from(word.line_height) - 0.5,
+        "the formula is under the word's row: {top} for a row at {}",
+        word.y
+    );
+    assert!(
+        (left - word.x).abs() < 0.01,
+        "the formula starts at the margin: {left} for {}",
+        word.x
+    );
+}
+
+#[test]
+fn the_text_under_a_row_of_the_flow_starts_at_the_margin() {
+    // The space typed after a formula as wide as its column, or after
+    // a tall picture, opens the text under the row: it is not laid
+    // out, and each run still reads the letters it shows.
+    let (doc, l) = lay2(&format!("Before it ${}$ after it\n", wide_sum()), 330.0);
+    let before = find_text(&l, &doc, "Before it");
+    let after = find_text(&l, &doc, "after it");
+    assert!(
+        (after.x - before.x).abs() < 0.01,
+        "the text under the formula starts at {} for a margin at {}",
+        after.x,
+        before.x
+    );
+    let dir = picture_dir("under-row");
+    let src = "<img src=\"small.png\" width=\"120\" height=\"60\">  *more* words\n";
+    let doc = markdown::parse(src);
+    let mut media = MediaCache::offline(dir.clone());
+    let l = layout(
+        &doc,
+        &Theme::default_dark(),
+        &mut fonts(),
+        &mut media,
+        &cfg(),
+        700.0,
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    let picture = &l.images[0];
+    let more = find_text(&l, &doc, "more");
+    assert!(
+        (more.x - picture.x).abs() < 0.01,
+        "the text under the picture starts at {} for a margin at {}",
+        more.x,
+        picture.x
+    );
+    find_text(&l, &doc, " words");
+}
+
+#[test]
+fn a_space_and_a_hard_break_after_a_tall_picture_leave_no_empty_line() {
+    let dir = picture_dir("space-break");
+    let src = "<img src=\"small.png\" width=\"120\" height=\"60\"> <br>words under it\n";
+    let doc = markdown::parse(src);
+    let mut media = MediaCache::offline(dir.clone());
+    let l = layout(
+        &doc,
+        &Theme::default_dark(),
+        &mut fonts(),
+        &mut media,
+        &cfg(),
+        700.0,
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    let picture = &l.images[0];
+    let words = find_text(&l, &doc, "words under it");
+    let under = words.y - (picture.y + DocY::from(picture.height));
+    assert!(
+        (0.0..33.0).contains(&under),
+        "the words start {under} px under the picture"
+    );
+}
+
+/// Random paragraphs of words of one script, or of two, with formulas
+/// and pictures in their lines, some glued to a word and some after a
+/// hard break, at random widths, justified or not, in each direction.
+/// Two of the pictures are no taller than a row and one is, which the
+/// flow sets on a row of pictures. One formula and one picture are
+/// wider than a column, and the flow sets each on a row too.
+/// Each formula and each picture of the paragraph is placed once, the
+/// runs hold each letter of its text once, no box is over a run of its
+/// row or over another box, a box holds the baseline of no other row,
+/// and less than a row is empty between two rows. The shaper squeezes
+/// a justified row that it filled past the margin, where the direction
+/// changes: with no justification a run of such a paragraph passes the
+/// margin. Its places are passed over, and counted.
 #[test]
 #[ignore]
 fn fuzz_line_boxes() {
@@ -8187,18 +8371,20 @@ fn fuzz_line_boxes() {
         "عربي",
         "طويل.",
     ];
-    const FORMULAS: [&str; 6] = [
+    const FORMULAS: [&str; 7] = [
         "$x$",
         "$a+b$",
         "$\\frac{a}{b}$",
         "$\\dfrac{\\dfrac{a}{b}}{c}$",
         "$\\sum_{i=0}^{n} i$",
         "$\\sqrt{x}$",
+        "$a_1+b_1+a_2+b_2+a_3+b_3+a_4+b_4+a_5+b_5+a_6+b_6+a_7+b_7+a_8+b_8+a_9+b_9$",
     ];
-    const PICTURES: [&str; 3] = [
+    const PICTURES: [&str; 4] = [
         "<img src=\"small.png\" width=\"14\" height=\"14\">",
         "<img src=\"small.png\" width=\"60\" height=\"20\">",
         "<img src=\"small.png\" width=\"120\" height=\"60\">",
+        "<img src=\"small.png\" width=\"2000\" height=\"20\">",
     ];
     let config = ProptestConfig {
         failure_persistence: None,
@@ -8208,16 +8394,25 @@ fn fuzz_line_boxes() {
     let fonts = std::cell::RefCell::new(fonts());
     let (cases, squeezed) = (std::cell::Cell::new(0u32), std::cell::Cell::new(0u32));
     proptest!(config, |(
-        tokens in prop::collection::vec((0usize..17, 0u8..10), 2..40),
+        tokens in prop::collection::vec(
+            (0usize..LATIN.len() + FORMULAS.len() + PICTURES.len(), 0u8..10, 0u8..6),
+            2..40,
+        ),
         width in 320.0f32..900.0,
         justify in any::<bool>(),
-        right_to_left in any::<bool>(),
+        script in 0u8..3,
         direction in 0u8..3,
     )| {
-        let words = if right_to_left { &RIGHT_TO_LEFT } else { &LATIN };
         let mut src = String::new();
         let mut after_formula = false;
-        for (at, (token, gap)) in tokens.iter().enumerate() {
+        for (at, (token, gap, pick)) in tokens.iter().enumerate() {
+            // A paragraph of two scripts draws the script of each word.
+            let words = match script {
+                0 => &LATIN,
+                1 => &RIGHT_TO_LEFT,
+                _ if pick % 2 == 0 => &LATIN,
+                _ => &RIGHT_TO_LEFT,
+            };
             let picture = token.checked_sub(words.len() + FORMULAS.len());
             let formula = *token >= words.len() && picture.is_none();
             if at > 0 {
@@ -8268,12 +8463,7 @@ fn fuzz_line_boxes() {
             &c,
             width,
         );
-        let mut boxes = formula_boxes(&l);
-        prop_assert_eq!(boxes.len(), formulas, "the formulas of {:?} at {}", src, width);
         prop_assert_eq!(l.images.len(), pictures, "the pictures of {:?} at {}", src, width);
-        boxes.extend(l.images.iter().map(|image| {
-            (image.x, image.x + image.width, image.y, image.y + DocY::from(image.height))
-        }));
         let mut shown: Vec<char> = l
             .runs
             .iter()
@@ -8283,32 +8473,78 @@ fn fuzz_line_boxes() {
         shown.sort_unstable();
         prop_assert_eq!(shown, letters, "the letters of {:?} at {}", src, width);
         cases.set(cases.get() + 1);
-        if l.runs.iter().any(|run| run.width < 0.0) {
+        let places = || -> Result<(), String> {
+            let mut boxes = formula_boxes(&l);
+            if boxes.len() != formulas {
+                return Err(format!(
+                    "in {src:?} at {width}, {} formulas have a place of {formulas}",
+                    boxes.len()
+                ));
+            }
+            boxes.extend(l.images.iter().map(|image| {
+                (image.x, image.x + image.width, image.y, image.y + DocY::from(image.height))
+            }));
+            for (at, &(left, right, top, bottom)) in boxes.iter().enumerate() {
+                for run in &l.runs {
+                    let baseline = run.baseline + DocY::from(run.rise);
+                    let on_row = top - 0.01 < baseline && baseline < bottom + 0.5;
+                    let over = run.x < right - 0.5 && left < run.x + run.width - 0.5;
+                    if on_row && over {
+                        return Err(format!(
+                            "in {src:?} at {width}, the box {left} to {right} ({top} to {bottom}) is over {:?}, {} to {} on {baseline}",
+                            l.run_text(&doc, run), run.x, run.x + run.width
+                        ));
+                    }
+                }
+                for &(other_left, other_right, other_top, other_bottom) in &boxes[at + 1..] {
+                    let rows = top < other_bottom - 0.5 && other_top < bottom - 0.5;
+                    let over = left < other_right - 0.5 && other_left < right - 0.5;
+                    if rows && over {
+                        return Err(format!(
+                            "in {src:?} at {width}, two boxes overlap: {left} to {right} ({top} to {bottom}) and {other_left} to {other_right} ({other_top} to {other_bottom})"
+                        ));
+                    }
+                }
+            }
+            // A row of boxes alone leaves up to 0.86 of a row empty
+            // above and under its boxes. A row with no glyph leaves a
+            // whole row more.
+            let row = DocY::from(c.measures.row(c.body_size * c.zoom));
+            let mut bands: Vec<(DocY, DocY)> = boxes.iter().map(|b| (b.2, b.3)).collect();
+            bands.extend(l.runs.iter().map(|run| (run.y, run.y + DocY::from(run.line_height))));
+            bands.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut reach = bands.first().map_or(0.0, |band| band.1);
+            for &(top, bottom) in &bands {
+                if top - reach >= row {
+                    return Err(format!(
+                        "in {src:?} at {width}, nothing is between {reach} and {top}"
+                    ));
+                }
+                reach = reach.max(bottom);
+            }
+            Ok(())
+        };
+        if let Err(fault) = places() {
+            // With no justification, a run of a paragraph that the
+            // shaper squeezed passes the margin.
+            let squeezed_row = justify && {
+                let plain = ViewConfig { justify: false, ..c.clone() };
+                let mut media = MediaCache::offline(dir.clone());
+                let l = layout(
+                    &doc,
+                    &Theme::default_dark(),
+                    &mut fonts.borrow_mut(),
+                    &mut media,
+                    &plain,
+                    width,
+                );
+                let margin = oryx::layout::metrics::MARGIN_RATIO * width;
+                l.runs.iter().any(|run| {
+                    run.x < margin - 0.5 || run.x + run.width > width - margin + 0.5
+                })
+            };
+            prop_assert!(squeezed_row, "{}", fault);
             squeezed.set(squeezed.get() + 1);
-            return Ok(());
-        }
-        for (at, &(left, right, top, bottom)) in boxes.iter().enumerate() {
-            for run in &l.runs {
-                let baseline = run.baseline + DocY::from(run.rise);
-                let on_row = top - 0.01 < baseline && baseline < bottom + 0.5;
-                let over = run.x < right - 0.5 && left < run.x + run.width - 0.5;
-                prop_assert!(
-                    !(on_row && over),
-                    "in {:?} at {}, the box {} to {} ({} to {}) is over {:?}, {} to {} on {}",
-                    src, width, left, right, top, bottom,
-                    l.run_text(&doc, run), run.x, run.x + run.width, baseline
-                );
-            }
-            for &(other_left, other_right, other_top, other_bottom) in &boxes[at + 1..] {
-                let rows = top < other_bottom - 0.5 && other_top < bottom - 0.5;
-                let over = left < other_right - 0.5 && other_left < right - 0.5;
-                prop_assert!(
-                    !(rows && over),
-                    "in {:?} at {}, two boxes overlap: {} to {} ({} to {}) and {} to {} ({} to {})",
-                    src, width, left, right, top, bottom,
-                    other_left, other_right, other_top, other_bottom
-                );
-            }
         }
     });
     assert!(
@@ -9083,7 +9319,7 @@ fn the_words_under_a_tall_picture_keep_the_direction_of_their_paragraph() {
     // The row of a tall picture cuts its paragraph in two stretches,
     // and the paragraph has one direction: under the picture of a
     // paragraph that opens with Latin text, Arabic words start at the
-    // left, after the space typed before them.
+    // left, at the margin.
     let margin = lay("text", 800.0).runs[0].x;
     let tall = "<img src=\"small.png\" width=\"200\" height=\"100\">";
     let (doc, l) = lay_lone(
@@ -9097,7 +9333,7 @@ fn the_words_under_a_tall_picture_keep_the_direction_of_their_paragraph() {
         "the words are under the picture"
     );
     assert!(
-        arabic.x - margin < 12.0,
+        (arabic.x - margin).abs() < 0.5,
         "the words start at {}, the margin is at {margin}",
         arabic.x
     );
