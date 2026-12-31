@@ -8334,16 +8334,101 @@ fn a_space_and_a_hard_break_after_a_tall_picture_leave_no_empty_line() {
     );
 }
 
+#[test]
+fn a_picture_a_little_taller_than_its_row_stays_out_of_the_row_under_it() {
+    // A picture up to 2 px taller than a row of text is in its line.
+    // It reached into the row under it, and the centering then took the
+    // two rows for one line: the first one was not centered.
+    let dir = picture_dir("taller");
+    let mut fonts = fonts();
+    for height in [33, 34, 35] {
+        let src = format!(
+            "<p align=\"center\">See <img src=\"small.png\" width=\"60\" height=\"{height}\"> here<br>a second line of it that is longer than the first</p>\n"
+        );
+        let doc = markdown::parse(src.as_str());
+        let mut media = MediaCache::offline(dir.clone());
+        let l = layout(
+            &doc,
+            &Theme::default_dark(),
+            &mut fonts,
+            &mut media,
+            &cfg(),
+            700.0,
+        );
+        let picture = &l.images[0];
+        let see = find_text(&l, &doc, "See ");
+        let here = find_text(&l, &doc, " here");
+        let second = run_with(&l, &doc, "a second line");
+        let under = second.y - (picture.y + DocY::from(picture.height));
+        assert!(
+            under > -0.01,
+            "at {height} px, the row under the picture starts {under} px under it"
+        );
+        let first_middle = (see.x + here.x + here.width) / 2.0;
+        let second_middle = second.x + second.width / 2.0;
+        assert!(
+            (first_middle - second_middle).abs() < 1.0,
+            "at {height} px, the first line is centered at {first_middle} and the second at {second_middle}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn rows_with_a_picture_a_little_taller_than_a_row_go_over_the_pages() {
+    // In a PDF each such row reached into the next one, so the
+    // paragraph was one item, which no page break cuts, and its text
+    // ran off the page.
+    use oryx::export::paginate::paginate;
+    use oryx::export::{Orientation, PageGeometry, PageSize};
+    let dir = picture_dir("taller-pages");
+    let row = "some words of text <img src=\"small.png\" width=\"36\" height=\"35\"> ";
+    let src = format!("{}\n", row.repeat(500).trim_end());
+    let doc = markdown::parse(src.as_str());
+    let mut media = MediaCache::offline(dir.clone());
+    let config = ViewConfig {
+        body_size: 11.0,
+        code_size: 9.0,
+        zoom: 1.0,
+        print: true,
+        ..cfg()
+    };
+    let geometry = PageGeometry::new(PageSize::A4, Orientation::Portrait, 11.0);
+    let l = layout(
+        &doc,
+        &Theme::default_dark(),
+        &mut fonts(),
+        &mut media,
+        &config,
+        geometry.width,
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    let pages = paginate(&doc, &l, &geometry);
+    assert!(pages.len() > 1, "the paragraph is on {} page", pages.len());
+    let room = DocY::from(geometry.content_height());
+    for page in &pages {
+        for run in &l.runs[page.runs.clone()] {
+            let bottom = run.y + DocY::from(run.line_height) - page.top;
+            assert!(
+                bottom <= room + 0.5,
+                "a row ends {bottom} px under the top of a page of {room}"
+            );
+        }
+    }
+}
+
 /// Random paragraphs of words of one script, or of two, with formulas
 /// and pictures in their lines, some glued to a word and some after a
 /// hard break, at random widths, justified or not, in each direction.
 /// Two of the pictures are no taller than a row and one is, which the
 /// flow sets on a row of pictures. One formula and one picture are
-/// wider than a column, and the flow sets each on a row too.
+/// wider than a column, and the flow sets each on a row too. One
+/// picture is as tall as a row within 3 px.
 /// Each formula and each picture of the paragraph is placed once, the
 /// runs hold each letter of its text once, no box is over a run of its
 /// row or over another box, a box holds the baseline of no other row,
-/// and less than a row is empty between two rows. The shaper squeezes
+/// the rows of text a box reaches into are one row, in which a picture
+/// starts, and less than a row is empty between two rows. The shaper squeezes
 /// a justified row that it filled past the margin, where the direction
 /// changes: with no justification a run of such a paragraph passes the
 /// margin. Its places are passed over, and counted.
@@ -8395,7 +8480,7 @@ fn fuzz_line_boxes() {
     let (cases, squeezed) = (std::cell::Cell::new(0u32), std::cell::Cell::new(0u32));
     proptest!(config, |(
         tokens in prop::collection::vec(
-            (0usize..LATIN.len() + FORMULAS.len() + PICTURES.len(), 0u8..10, 0u8..6),
+            (0usize..LATIN.len() + FORMULAS.len() + PICTURES.len() + 1, 0u8..10, 0u8..6),
             2..40,
         ),
         width in 320.0f32..900.0,
@@ -8423,8 +8508,13 @@ fn fuzz_line_boxes() {
                     _ => src.push(' '),
                 }
             }
+            // The last picture is 31 to 36 px tall, for a row of 33.
+            let near_a_row = format!(
+                "<img src=\"small.png\" width=\"40\" height=\"{}\">",
+                31 + pick
+            );
             src.push_str(match picture {
-                Some(picture) => PICTURES[picture],
+                Some(picture) => PICTURES.get(picture).copied().unwrap_or(&near_a_row),
                 None if formula => FORMULAS[token - words.len()],
                 None => words[*token],
             });
@@ -8504,6 +8594,25 @@ fn fuzz_line_boxes() {
                             "in {src:?} at {width}, two boxes overlap: {left} to {right} ({top} to {bottom}) and {other_left} to {other_right} ({other_top} to {other_bottom})"
                         ));
                     }
+                }
+            }
+            // A box stays in its row. A picture taller than a row of
+            // text is on a row of its own, and reaches into no row.
+            for (at, &(_, _, top, bottom)) in boxes.iter().enumerate() {
+                let mut row: Option<DocY> = None;
+                for run in &l.runs {
+                    let (run_top, run_bottom) = (run.y, run.y + DocY::from(run.line_height));
+                    if top >= run_bottom - 0.5 || run_top >= bottom - 0.5 {
+                        continue;
+                    }
+                    let picture_above = at >= formulas && top < run_top - 0.5;
+                    if picture_above || row.is_some_and(|row| (row - run_top).abs() > 0.5) {
+                        return Err(format!(
+                            "in {src:?} at {width}, the box from {top} to {bottom} reaches into the row of {:?} at {run_top}",
+                            l.run_text(&doc, run)
+                        ));
+                    }
+                    row = Some(run_top);
                 }
             }
             // A row of boxes alone leaves up to 0.86 of a row empty

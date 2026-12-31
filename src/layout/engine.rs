@@ -5567,6 +5567,8 @@ fn shape_segment_chunk(
     // How far the rows are moved down, for the boxes taller or deeper
     // than their row.
     let mut lowered: DocY = 0.0;
+    // Where the row above ends, with what its boxes pass under it.
+    let mut floor = y0;
     let under = cfg.measures.small_gap(base.size);
     let mut work = LineWork::default();
     let mut parted = Vec::new();
@@ -5592,17 +5594,17 @@ fn shape_segment_chunk(
             &pieces,
             run.rtl,
         );
-        // The boxes of the row, read before its runs are made. A
-        // formula taller than the row's ascent moves the row down, so
-        // that nothing reaches the row above, and one deeper than the
-        // row moves the next row down, further by `under`. A row of
-        // formulas alone is a row of its own: it has the baseline and
-        // the depth of one, since the mark's size says nothing of a
-        // row of text, and the row after it in the paragraph starts
-        // `under` lower. A picture is set from the top of its row and
-        // moves no row: a row of pictures alone is a row of text.
+        // The boxes of the row, read before its runs are made. A box
+        // stays in its row: what passes above the row moves it down,
+        // so that nothing reaches the row above, and what passes under
+        // it moves the next row down. A formula on a row of text has
+        // `under` below it. A row of formulas alone is a row of its
+        // own: it has the baseline and the depth of one, since the
+        // mark's size says nothing of a row of text, and the row after
+        // it in the paragraph starts `under` lower. A row of pictures
+        // alone is a row of text.
         let mut line_y = run.line_y;
-        let mut deeper: DocY = 0.0;
+        let (mut above, mut below) = (0.0_f32, 0.0_f32);
         if let Some(boxes) = boxes {
             if boxes.after_alone.take() {
                 lowered += DocY::from(under);
@@ -5622,22 +5624,27 @@ fn shape_segment_chunk(
                 if alone {
                     line_y = run.line_top + 0.75 * line_height;
                 }
-                let room = run.line_top + line_height - line_y;
-                let (mut above, mut below) = (0.0_f32, 0.0_f32);
                 for of_box in row_boxes {
-                    let LineBox::Formula(formula, _) = of_box else {
-                        continue;
+                    let (top, bottom) = of_box.extent(line_y - run.line_top, line_height);
+                    let gap = match of_box {
+                        LineBox::Formula(..) if !alone => under,
+                        _ => 0.0,
                     };
-                    above = above.max(formula.ascent - (line_y - run.line_top));
-                    below = below.max(formula.descent + if alone { 0.0 } else { under } - room);
+                    above = above.max(-top);
+                    below = below.max(bottom + gap - line_height);
                 }
-                lowered += DocY::from(above);
-                deeper = DocY::from(below);
                 boxes.after_alone.set(alone);
             }
         }
+        lowered += DocY::from(above);
         let row_y0 = y0 + lowered;
-        lowered += deeper;
+        debug_assert!(
+            boxes.is_none() || row_y0 + DocY::from(run.line_top - above) >= floor - 0.01,
+            "a row starts under the boxes of the row above: {} for {floor}",
+            row_y0 + DocY::from(run.line_top - above)
+        );
+        lowered += DocY::from(below);
+        floor = row_y0 + DocY::from(run.line_top + line_height + below);
         // The pill open under the previous group of this line, so the
         // words of one phrase share a pill instead of overlapping at
         // their spaces, which doubles a translucent color.
@@ -5715,10 +5722,8 @@ fn shape_segment_chunk(
                         height,
                         loaded,
                     } => {
-                        // The foot of a picture is at 0.85 of its row,
-                        // and a picture taller than that starts at the
-                        // top of the row.
-                        let top = run.line_top + (0.85 * line_height - height).max(0.0);
+                        let (top, _) = of_box.extent(line_y - run.line_top, line_height);
+                        let top = run.line_top + top;
                         place_image(
                             fonts,
                             cfg,
@@ -7569,6 +7574,23 @@ impl LineBox<'_> {
         match self {
             LineBox::Formula(formula, _) => formula.width.max(1.0),
             LineBox::Picture { width, .. } => width.max(1.0),
+        }
+    }
+
+    /// Where the box is in its row: its top and its bottom, counted
+    /// from the row's top. `baseline` is the row's, counted the same
+    /// way, and `line_height` the row's height. A formula is on the
+    /// baseline. The foot of a picture is at 0.85 of its row, and a
+    /// picture taller than that starts at the top of the row. A box can
+    /// pass its row at either end: the rows are moved for it
+    /// (`shape_segment_chunk`).
+    fn extent(&self, baseline: f32, line_height: f32) -> (f32, f32) {
+        match self {
+            LineBox::Formula(formula, _) => (baseline - formula.ascent, baseline + formula.descent),
+            LineBox::Picture { height, .. } => {
+                let top = (0.85 * line_height - height).max(0.0);
+                (top, top + height)
+            }
         }
     }
 }
