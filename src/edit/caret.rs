@@ -842,10 +842,17 @@ fn run_at(line: &Line, offset: usize) -> Option<&MappedRun> {
         .iter()
         .find(|r| offset >= r.start && offset < r.start + r.len)
         .or_else(|| line.runs.iter().rev().find(|r| offset == r.start + r.len))
-        // Past every run's text, in the blanks that end the line: the
-        // run that holds the line's last bytes. On a line read right
-        // to left it is not the rightmost one.
-        .or_else(|| line.runs.iter().max_by_key(|r| r.start + r.len))
+        // Among blanks that no run has: the run that ends before them.
+        // In the blanks that end the line it is the run that holds the
+        // line's last bytes, which on a line read right to left is not
+        // the rightmost one. Between two runs it is not that run: its
+        // text starts after the offset.
+        .or_else(|| {
+            line.runs
+                .iter()
+                .filter(|r| r.start + r.len < offset)
+                .max_by_key(|r| r.start + r.len)
+        })
 }
 
 /// The left and right edges of a line's text: of the boxes of its runs.
@@ -3932,6 +3939,40 @@ mod tests {
             (source.len() - 1, 0),
             "left the end of the line, right its start"
         );
+    }
+
+    /// Two blanks between two words of two scripts: the offset between
+    /// the blanks is in no run and ends none. Its caret is after the
+    /// run that ends before it, on that run's row.
+    #[test]
+    fn an_offset_between_two_blanks_that_no_run_has_is_after_the_run_before_it() {
+        let source =
+            "חיובי a  see see a عربي  be iota. שלום  נניח, see  שלום eta-theta שלום be שלום\n";
+        let doc = load::code_document(Some("md"), source);
+        let (l, mut fonts) = lay_at(&doc, 590.0, false);
+        let lines = lines_of(&l, &doc);
+        let mut gaps = 0;
+        for offset in (0..source.len()).filter(|at| source.is_char_boundary(*at)) {
+            let in_a_run = lines
+                .iter()
+                .flat_map(|line| &line.runs)
+                .any(|run| offset >= run.start && offset <= run.start + run.len);
+            if in_a_run {
+                continue;
+            }
+            gaps += 1;
+            let before = lines
+                .iter()
+                .flat_map(|line| line.runs.iter().map(move |run| (line.y, run)))
+                .filter(|(_, run)| run.start + run.len < offset)
+                .max_by_key(|(_, run)| run.start + run.len)
+                .expect("a run before the gap");
+            let seat = Caret::at(offset)
+                .geometry(&l, &doc, &mut fonts)
+                .expect("a seat between the blanks");
+            assert_eq!(seat.y, before.0, "offset {offset} is on the row of its run");
+        }
+        assert!(gaps > 0, "the line has an offset that no run has");
     }
 
     /// On a blank line under a right-to-left line, each blank moves the
