@@ -834,11 +834,12 @@ impl<'a> Painter<'a> {
     }
 }
 
-/// Two characters drawn side by side touch within this much, in
-/// logical units. On a line read right to left a glyph's place is the
-/// place of the one before it less its own width, so its right edge is
-/// the last bits of a number off its neighbor's left edge.
-const JOIN: f32 = 0.01;
+/// Two characters or two runs drawn side by side touch within this
+/// much, in logical units or in pixels. On a line read right to left a
+/// glyph's place is the place of the one before it less its own width,
+/// so its right edge is the last bits of a number off its neighbor's
+/// left edge.
+pub(super) const JOIN: f32 = 0.01;
 
 /// Where the characters of one shaped line are (`Painter::places`).
 #[derive(Debug, Clone, Default, PartialEq)]

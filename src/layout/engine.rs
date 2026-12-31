@@ -307,6 +307,10 @@ pub struct DecoRect {
     /// Paints with anti-aliasing. Math rules join anti-aliased glyph ink
     /// at subpixel positions; panel edges stay crisp on the pixel grid.
     pub anti_alias: bool,
+    /// A piece of a line drawn along a text, such as an underline: the
+    /// line has a box per run, and the next box starts where this one
+    /// ends.
+    pub along_text: bool,
 }
 
 impl DecoRect {
@@ -321,6 +325,7 @@ impl DecoRect {
             radius_bottom: 0.0,
             stroke: 0.0,
             anti_alias: false,
+            along_text: false,
         }
     }
 
@@ -339,6 +344,13 @@ impl DecoRect {
     pub fn smooth(self) -> DecoRect {
         DecoRect {
             anti_alias: true,
+            ..self
+        }
+    }
+
+    pub fn along_text(self) -> DecoRect {
+        DecoRect {
+            along_text: true,
             ..self
         }
     }
@@ -5869,22 +5881,24 @@ fn shape_segment_chunk(
                 after: group.after,
             });
             if st.strike {
-                out.rects.push(DecoRect::fill(
+                let line = DecoRect::fill(
                     x,
                     baseline - DocY::from(0.3 * st.size),
                     width,
                     DocY::from((0.06 * st.size).max(1.0)),
                     st.color,
-                ));
+                );
+                out.rects.push(line.along_text());
             }
             if st.underline {
-                out.rects.push(DecoRect::fill(
+                let line = DecoRect::fill(
                     x,
                     baseline + DocY::from(0.1 * st.size),
                     width,
                     DocY::from((0.06 * st.size).max(1.0)),
                     st.color,
-                ));
+                );
+                out.rects.push(line.along_text());
             }
             if st.abbr {
                 // Square dots a dot apart, the run's own color.

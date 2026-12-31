@@ -11,6 +11,8 @@ use crate::layout::{relative_y, DecoRect, DocY, LayoutDoc, MathGlyph, TextRun};
 use crate::style::fonts::{shape_part, FontStore};
 use crate::style::theme::{Rgba, Theme};
 
+use super::painter::JOIN;
+
 /// The color of the page itself. A code file's page is code: the theme's
 /// code background becomes the paper, edge to edge, where the dropped
 /// panel used to carry it.
@@ -209,6 +211,13 @@ fn blit_image(
 /// of its left edge, the floor of its height and of its width, a pixel
 /// at least, cut to the picture. None for a box outside it.
 ///
+/// A piece of a line drawn along a text ends at the floor of its right
+/// edge, the pixel the next piece starts on. With the floor of its
+/// width, the pixels of two pieces that touch can have an empty column
+/// between them. The two edges are the same number to within `JOIN`,
+/// which counts in favor of a line with no gap: a column can be in both
+/// pieces, which shows with a translucent color alone.
+///
 /// tiny-skia takes the whole pixels of a rectangle by rules that depend
 /// on its place: a top below zero goes a row lower, a height at a top
 /// with a part of a pixel can lose a row in f32, and a picture over
@@ -216,12 +225,17 @@ fn blit_image(
 /// inside the picture as given. A box then fills the same pixels of the
 /// document in a frame painted directly, in the band and in a strip of
 /// the band.
-fn whole_box(rect: &DecoRect, y_top: DocY, width: u32, height: u32) -> Option<Rect> {
+pub(super) fn whole_box(rect: &DecoRect, y_top: DocY, width: u32, height: u32) -> Option<Rect> {
     let top = (rect.y - y_top).floor();
     let bottom = (top + rect.height.floor().max(1.0)).min(DocY::from(height));
     let top = top.max(0.0);
     let left = rect.x.floor();
-    let right = (left + rect.width.floor().max(1.0)).min(width as f32);
+    let right = if rect.along_text {
+        (rect.x + rect.width + JOIN).floor()
+    } else {
+        left + rect.width.floor()
+    };
+    let right = right.max(left + 1.0).min(width as f32);
     let left = left.max(0.0);
     if top >= bottom || left >= right {
         return None;
@@ -881,6 +895,165 @@ mod tests {
         assert_eq!(columns(95.2, 10.0), Some((95.0, 100.0)));
         assert_eq!(columns(100.0, 10.0), None);
         assert_eq!(columns(-20.0, 10.0), None);
+
+        let along = |x: f32, width: f32| {
+            let piece = DecoRect::fill(x, 0.0, width, 10.0, gray).along_text();
+            whole_box(&piece, 0.0, 100, 600).map(|r| (r.left(), r.right()))
+        };
+        // The pieces of a line, each up to the pixel the next starts on.
+        assert_eq!(along(10.7, 3.4), Some((10.0, 14.0)));
+        assert_eq!(along(14.1, 3.8), Some((14.0, 17.0)));
+        assert_eq!(along(17.9, 3.1), Some((17.0, 21.0)));
+        // An edge a hair under a whole pixel is on that pixel.
+        assert_eq!(along(17.9, 3.0999), Some((17.0, 21.0)));
+        // A pixel at least, and cut to the picture.
+        assert_eq!(along(10.2, 0.4), Some((10.0, 11.0)));
+        assert_eq!(along(-2.5, 10.0), Some((0.0, 7.0)));
+        assert_eq!(along(95.2, 10.0), Some((95.0, 100.0)));
+        assert_eq!(along(-20.0, 10.0), None);
+    }
+
+    /// A struck or underlined phrase has a box per run: a run ends where
+    /// the style or the script changes, and at each word of a justified
+    /// row. The boxes touch in the layout, and on the pixels too.
+    #[test]
+    fn the_line_along_a_phrase_has_no_gap_on_the_page() {
+        let theme = Theme::default_dark();
+        let ground = theme.surface.background;
+        let mut fonts = FontStore::new();
+        let mut media = MediaCache::offline(PathBuf::from("."));
+        let words = "one two *three* four \u{5e9}\u{5dc}\u{5d5}\u{5dd} six **seven** \
+                     \u{645}\u{631}\u{62d}\u{628}\u{627} nine ten eleven twelve";
+        let doc = crate::doc::markdown::parse(format!("~~{words}~~ and <u>{words}</u>\n"));
+        let width = 500u32;
+        for justify in [false, true] {
+            for zoom in [0.8f32, 1.0, 1.1, 1.25, 1.5] {
+                let cfg = ViewConfig {
+                    zoom,
+                    justify,
+                    ..ViewConfig::default()
+                };
+                let lay = layout(&doc, &theme, &mut fonts, &mut media, &cfg, width as f32);
+                let height = lay.height.ceil() as u32;
+                let pixels = band(
+                    &lay,
+                    &doc,
+                    &theme,
+                    &mut fonts,
+                    &mut media,
+                    &[],
+                    0.0,
+                    width,
+                    height,
+                );
+                let mut lines: Vec<&DecoRect> = lay.rects.iter().collect();
+                lines.sort_by(|a, b| a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x)));
+                for row in lines.chunk_by(|a, b| a.y == b.y) {
+                    let (first, last) = (row[0], row[row.len() - 1]);
+                    let from = first.x.floor() as usize;
+                    // A row of two directions can run past the margin.
+                    let to = (last.x + last.width).floor().min(width as f32) as usize;
+                    let start = first.y.floor() as usize * width as usize;
+                    let gap = (from..to).find(|x| pixels[start + x] == packed(ground));
+                    assert_eq!(
+                        gap,
+                        None,
+                        "zoom {zoom}, justified {justify}: a column of the line at {}, \
+                         {} boxes from {from} to {to}",
+                        first.y,
+                        row.len()
+                    );
+                }
+            }
+        }
+    }
+
+    /// Random paragraphs with struck and underlined phrases, of words of
+    /// three scripts, numbers and styles, at any zoom and width,
+    /// justified or not: two boxes of a line that touch in the layout
+    /// touch on the pixels, with one column in both at most.
+    #[test]
+    #[ignore]
+    fn fuzz_line_along_a_text() {
+        use proptest::prelude::*;
+        const WORDS: [&str; 24] = [
+            "the",
+            "page",
+            "a",
+            "of",
+            "lines,",
+            "(and)",
+            "it.",
+            "\u{5e9}\u{5dc}\u{5d5}\u{5dd}",
+            "\u{5e2}\u{5d5}\u{5dc}\u{5dd},",
+            "\u{5d5}",
+            "\u{645}\u{631}\u{62d}\u{628}\u{627}",
+            "\u{641}\u{64a}",
+            "\u{647}\u{200d}",
+            "\u{25cc}\u{5b8}",
+            "2024",
+            "3.5",
+            "\u{662}\u{660}\u{662}\u{664}",
+            "[link](u)",
+            "**bold**",
+            "*slanted*",
+            "`code`",
+            "<sup>up</sup>",
+            "[\u{5e9}\u{5dd}](u)",
+            "**\u{646}\u{635}**",
+        ];
+        let config = ProptestConfig {
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        };
+        let theme = Theme::default_dark();
+        let fonts = std::cell::RefCell::new(FontStore::new());
+        let borders = std::cell::Cell::new(0);
+        proptest!(config, |(
+            phrases in prop::collection::vec(
+                (prop::collection::vec(0usize..WORDS.len(), 2..26), 0u8..4), 1..5),
+            zoom in 0.5f32..3.5,
+            width in 300.0f32..2300.0,
+            justify in any::<bool>(),
+        )| {
+            let mut source = String::new();
+            for (words, line) in &phrases {
+                let text = words.iter().map(|at| WORDS[*at]).collect::<Vec<_>>().join(" ");
+                source.push_str(&match line {
+                    1 => format!("~~{text}~~ "),
+                    2 => format!("<u>{text}</u> "),
+                    3 => format!("<u>~~{text}~~</u> "),
+                    _ => format!("{text} "),
+                });
+            }
+            source.push('\n');
+            let doc = crate::doc::markdown::parse(source.as_str());
+            let mut media = MediaCache::offline(PathBuf::from("."));
+            let cfg = ViewConfig { zoom, justify, ..ViewConfig::default() };
+            let lay = layout(&doc, &theme, &mut fonts.borrow_mut(), &mut media, &cfg, width);
+            let mut boxes: Vec<&DecoRect> = lay.rects.iter().filter(|r| r.along_text).collect();
+            boxes.sort_by(|a, b| a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x)));
+            for pair in boxes.windows(2) {
+                let (one, next) = (pair[0], pair[1]);
+                if one.y != next.y || (one.x + one.width - next.x).abs() > JOIN {
+                    continue;
+                }
+                // A row of two directions can start past the left
+                // margin, outside the picture.
+                let columns = |piece| whole_box(piece, one.y.floor(), 100_000, 100);
+                let (Some(left), Some(right)) = (columns(one), columns(next)) else {
+                    continue;
+                };
+                borders.set(borders.get() + 1);
+                let shared = left.right() - right.left();
+                prop_assert!(
+                    shared == 0.0 || shared == 1.0,
+                    "{shared} columns in both of {one:?} and {next:?}, zoom {zoom}, \
+                     {width} wide, justified {justify}, in {source:?}"
+                );
+            }
+        });
+        assert!(borders.get() > 0, "no two boxes of a line touch");
     }
 
     /// Plain boxes from `base` down, at places and of sizes with a part

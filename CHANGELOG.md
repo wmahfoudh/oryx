@@ -41,6 +41,7 @@
 - A page with a link, an underline or a strikethrough that starts inside a word, as in `of[fice](https://example.com)`, now opens. Before, Oryx crashed when the font drew the letters around the start as one character, such as `ffi`. It also crashed on a letter in bold followed by a combining accent.
 - In Arabic text, the letters of a word are now joined when a link, an underline or a strikethrough starts inside the word. Before, the letter before the link was drawn in its isolated form and overlapped the link.
 - An Arabic vowel mark on a dotted circle, as in `◌َ`, is now drawn on the circle. Before, it was beside it.
+- The line of a struck or underlined phrase now has no gaps. Before, it could have gaps of a pixel, next to a word in bold or in another script, and between the words of a justified line.
 - The Arch package now depends on `libgcc`. Before, it depended on `gcc-libs`, which Arch Linux is removing.
 
 ## v1.5.0

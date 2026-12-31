@@ -16,7 +16,7 @@ use oryx_mermaid::{Figure, Outline, Seg};
 
 use crate::doc::model::Document;
 use crate::layout::diagram::{paintable, Diagram, Piece, Text, KAPPA, MITER};
-use crate::layout::{LayoutDoc, TextRun, ViewConfig};
+use crate::layout::{DecoRect, DocY, LayoutDoc, TextRun, ViewConfig};
 use crate::style::diagram::Palette;
 use crate::style::fonts::{shape, FontStore, Reading};
 use crate::style::theme::Theme;
@@ -161,12 +161,17 @@ fn outline(outline: &Outline) -> Option<tiny_skia::Path> {
     }
 }
 
-/// Paints the underline of a label that is not turned, under its run.
+/// Paints the underline of a label that is not turned, under its run,
+/// on the pixels an underline of the page has: a line of several labels
+/// has one underline, with no gap.
 fn underline(pixmap: &mut Pixmap, label: &Text, run: &TextRun) {
     let Some((under, thick)) = label.underline() else {
         return;
     };
-    let Some(rect) = Rect::from_xywh(run.x, run.baseline as f32 + under, run.width, thick) else {
+    let top = run.baseline + DocY::from(under);
+    let line = DecoRect::fill(run.x, top, run.width, DocY::from(thick), run.color).along_text();
+    let (width, height) = (pixmap.width(), pixmap.height());
+    let Some(rect) = super::band::whole_box(&line, 0.0, width, height) else {
         return;
     };
     let mut paint = Paint {
@@ -799,6 +804,47 @@ mod tests {
         // The box last: it covers both.
         let hidden = painted(&of(vec![Piece::Label(label), cover()], 1.0), None);
         assert_eq!(count(&hidden, (0.0, 0.0, 200.0, 200.0), BLUE), 40_000);
+    }
+
+    /// A line of a diagram has a label per style and per script, each
+    /// with its part of the underline.
+    #[test]
+    fn the_line_under_a_phrase_has_no_gap_in_a_diagram() {
+        let mut fonts = FontStore::new();
+        let cfg = ViewConfig::default();
+        let source =
+            "pie title <u>Tom \u{5d5} Jerry <b>and</b> \u{645}\u{631}\u{62d}\u{628}\u{627} \
+                      Spike</u>\n\"A\" : 1\n";
+        let diagram = layout(&mut fonts, &cfg, source, 4_000.0).unwrap();
+        let palette = Table::shipped().palette(Kind::Pie, &Theme::default_dark());
+        let label = diagram.labels().next().unwrap();
+        let (under, _) = label.underline().unwrap();
+        for eighth in 0..8u8 {
+            let x = f32::from(eighth) / 8.0;
+            let mut out = LayoutDoc::default();
+            diagram.emit_labels(&palette, &cfg, x, 0.0, 0, &mut out);
+            let row = (out.runs[0].baseline + f64::from(under)).floor();
+            let line = out.runs.iter().filter(|run| run.size == label.size);
+            let (mut from, mut to, mut parts) = (f32::MAX, 0.0f32, 0);
+            for run in line {
+                from = from.min(run.x);
+                to = to.max(run.x + run.width);
+                parts += 1;
+            }
+            assert!(parts > 4, "the title is in {parts} parts");
+            let mut pixmap = Pixmap::new(
+                diagram.width.ceil() as u32 + 1,
+                diagram.height.ceil() as u32,
+            )
+            .unwrap();
+            paint(&mut pixmap, &mut fonts, &cfg, &diagram, &palette, x, 0.0);
+            let gap = (from.floor() as u32..to.floor() as u32)
+                .find(|column| pixel(&pixmap, *column as f32, row as f32) == CLEAR);
+            assert_eq!(
+                gap, None,
+                "{x} px to the right: a column from {from} to {to}"
+            );
+        }
     }
 
     #[test]
