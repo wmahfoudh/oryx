@@ -717,6 +717,60 @@ mod tests {
         pixmap
     }
 
+    /// A label a hair under a whole pixel is rounded down at one place
+    /// of the page and up at another.
+    #[test]
+    fn a_label_is_painted_alike_wherever_the_diagram_is() {
+        let mut fonts = FontStore::new();
+        // The label is 60 units from the left: these scales put it on a
+        // whole pixel. The place of a right-to-left text has an error of
+        // its own in a diagram scaled down to its column.
+        let (shalom, olam) = (
+            "\u{5e9}\u{5dc}\u{5d5}\u{5dd}",
+            "\u{5e2}\u{5d5}\u{5dc}\u{5dd}",
+        );
+        let two = format!("{shalom} <b>{olam}</b>");
+        let cases = [("Layout", "Layout"), (shalom, shalom), (&two, olam)]
+            .into_iter()
+            .flat_map(|(written, text)| (20..70).step_by(3).map(move |at| (written, text, at)));
+        for (written, text, at) in cases {
+            let scale = at as f32 / 60.0;
+            let source = format!(
+                "pie\n%%{{init: {{'pie': {{'legendPosition': 'left'}}}}}}%%\n\"{written}\" : 42\n"
+            );
+            let cfg = ViewConfig {
+                body_size: 16.0,
+                zoom: 3.8,
+                ..ViewConfig::default()
+            };
+            let whole = layout(&mut fonts, &cfg, &source, 4_000.0).unwrap();
+            let column = whole.width / whole.scale * scale;
+            let diagram = layout(&mut fonts, &cfg, &source, column).unwrap();
+            let theme = Theme::default_dark();
+            let palette = Table::shipped().palette(Kind::Pie, &theme, theme.surface.background);
+            let label = diagram.labels().find(|l| l.text == text).unwrap();
+            let (width, height) = (diagram.width as u32 + 20, diagram.height as u32 + 20);
+            let mut picture = |by: f32| {
+                let mut pixmap = Pixmap::new(width, height).unwrap();
+                paint(&mut pixmap, &mut fonts, &cfg, &diagram, &palette, by, by);
+                let mut found = Vec::new();
+                for row in 0..(label.size * 1.5) as u32 {
+                    for column in 0..label.width as u32 + 4 {
+                        let x = (label.x - 2.0).floor() + by + column as f32;
+                        let y = (label.baseline - label.size).floor() + by + row as f32;
+                        found.push(pixel(&pixmap, x, y));
+                    }
+                }
+                found
+            };
+            let first = picture(0.0);
+            assert!(first.iter().any(|color| *color != CLEAR));
+            for by in [2.0, 7.0, 17.0] {
+                assert!(picture(by) == first, "{text} at {scale}, {by} pixels away");
+            }
+        }
+    }
+
     /// The title of a pie as the layout gives it, to place by hand.
     fn title(text: &str) -> Text {
         let mut fonts = FontStore::new();

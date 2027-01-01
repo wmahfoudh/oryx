@@ -167,8 +167,8 @@ The time to read a source follows its length. The crate has no `unsafe` code. A 
 
 A source goes through three steps.
 
-1. **The preamble.** `parse` checks the size of the source, then reads what comes before the diagram: a front matter, `%%{init}%%` directives, `accTitle` and `accDescr`. Each is replaced by spaces, so a line keeps its number in an error.
-2. **The parser of the type.** The first word of the source chooses the type. Its parser gives the diagram as data: for a pie, a title and entries.
+1. **The preamble.** `parse` checks the size of the source, then reads what comes before the diagram: a front matter and `%%{init}%%` directives. Each is replaced by spaces, so a line keeps its number in an error.
+2. **The parser of the type.** The first word of the source chooses the type. Its parser gives the diagram as data: for a pie, a title, entries and the options of its config. The parsers share a reader of statements: it passes blanks, comments, `accTitle` and `accDescr`, and reads a word, a mark or a quoted text.
 3. **The layout of the type.** It draws on a canvas, which the types share.
 
 The canvas:
@@ -180,20 +180,30 @@ The canvas:
 
 | File | What it holds |
 |---|---|
-| `src/parse/` | The entry, the preamble, and a parser per type |
+| `src/parse/` | The entry, the preamble, and the reader of statements |
 | `src/label.rs` | The text of a label, from the source to lines of styled pieces |
 | `src/shape.rs` | The shapes and the canvas |
 | `src/measure.rs` | The measurer |
 | `src/limits.rs`, `src/error.rs` | The limits and the errors |
-| `src/color.rs` | A color the author writes |
-| `src/pie.rs` | The layout of a pie |
+| `src/color.rs` | A color the author writes: a name of CSS, `#rgb`, `rgb()` or `hsl()` |
+| `src/pie/` | The pie: its parser, its layout, and Mermaid's sources for its tests |
 | `src/print.rs` | A drawing printed as text, for the tests |
 
 ## The types
 
 The crate draws the pie (for the moment). A source of another type of Mermaid gives `Error::NotDrawn` with the name of the type.
 
-A pie reads `showData`, a title, its entries, and three keys of the config: `pie.textPosition`, `pie.donutHole` and `pie.legendPosition`.
+A pie reads `showData`, a title, its entries, and these keys of the config:
+
+| Key | What it does |
+|---|---|
+| `pie.textPosition` | The place of the percentages along the radius, from 0 to 1 |
+| `pie.donutHole` | The size of the hole, up to 0.9 of the radius |
+| `pie.legendPosition` | `right`, `left`, `top`, `bottom` or `center`. A legend that does not fit in the hole goes to the right |
+| `pie.highlightSlice` | The label of a slice that is drawn 5% larger |
+| `themeVariables.pie1` to `pie12` | The colors of the slices |
+| `themeVariables.pieTitleTextColor`, `pieSectionTextColor`, `pieLegendTextColor` | The colors of the title, of the percentages and of the legend |
+| `themeVariables.pieStrokeColor`, `pieOuterStrokeColor` | The colors of the lines between the slices and of the circle |
 
 ## Tests
 
@@ -201,7 +211,7 @@ A pie reads `showData`, a title, its entries, and three keys of the config: `pie
 
 ## Credit
 
-The crate was started from [mermaid-svg](https://crates.io/crates/mermaid-svg) by Martin Mikšaník, under the MIT license in `LICENSE`. [`UPSTREAM.md`](UPSTREAM.md) says, part by part, what was taken, what was changed and why. How a source is read follows [Mermaid](https://github.com/mermaid-js/mermaid) itself, its grammar files and its tests. No code comes from Mermaid.
+The crate was started from [mermaid-svg](https://crates.io/crates/mermaid-svg) by Martin Mikšaník, under the MIT license in `LICENSE`. [`UPSTREAM.md`](UPSTREAM.md) says, part by part, what was taken, what was changed and why. How a source is read follows [Mermaid](https://github.com/mermaid-js/mermaid) itself, its grammar files and its tests. No code comes from Mermaid. The sources in `src/pie/cases.rs`, which the tests read, are Mermaid's own, under the MIT license.
 
 ## License
 

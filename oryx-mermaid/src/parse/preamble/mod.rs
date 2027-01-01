@@ -3,14 +3,12 @@
 //!
 //! - a front matter between two `---` lines at the top, with a `title`
 //!   and a `config` map;
-//! - `%%{init: {...}}%%` directives, anywhere;
-//! - `accTitle:` and `accDescr:` statements, the second one also as a
-//!   block between braces. They describe the diagram to a screen
-//!   reader, and a drawing has no place for them.
+//! - `%%{init: {...}}%%` directives, anywhere.
 //!
 //! The config of the front matter and of the directives is one map of
 //! dotted keys (`pie.textPosition`). A diagram reads the keys it
-//! applies, and the keys of a look (`theme`, `themeVariables`,
+//! applies, and the colors the author gives its parts
+//! (`themeVariables.pie1`). The other keys of a look (`theme`,
 //! `fontFamily`) are read by no one: the host decides the look.
 //!
 //! `strip` answers the source with each of these parts blanked: a space
@@ -70,7 +68,6 @@ pub(crate) fn strip(input: &str) -> Result<(Meta, Cow<'_, str>), Error> {
         None => 0,
     };
     read_directives(input, &lines[body..], &mut meta, &mut blanks)?;
-    blank_descriptions(&lines[body..], body, &mut blanks)?;
 
     if blanks.is_empty() {
         return Ok((meta, Cow::Borrowed(input)));
@@ -171,45 +168,6 @@ fn read_directives(
     Ok(())
 }
 
-/// Adds the `accTitle:` and `accDescr:` lines to `blanks`, and the
-/// lines of an `accDescr { … }` block. `first` is the index of
-/// `lines[0]` in the source.
-fn blank_descriptions(
-    lines: &[Line<'_>],
-    first: usize,
-    blanks: &mut Vec<Range<usize>>,
-) -> Result<(), Error> {
-    let mut i = 0;
-    while i < lines.len() {
-        let (start, line) = lines[i];
-        let trimmed = line.trim_start();
-        let mut last = i;
-        let is_one = if let Some(rest) = strip_prefix_ci(trimmed, "accTitle") {
-            rest.trim_start().starts_with(':')
-        } else if let Some(rest) = strip_prefix_ci(trimmed, "accDescr") {
-            let rest = rest.trim_start();
-            if rest.starts_with('{') && !rest[1..].contains('}') {
-                last = (i + 1..lines.len())
-                    .find(|&j| lines[j].1.contains('}'))
-                    .ok_or_else(|| {
-                        Error::unclosed(
-                            first + i + 1,
-                            "the description is not closed: '}' is missing after 'accDescr {'",
-                        )
-                    })?;
-            }
-            rest.starts_with(':') || rest.starts_with('{')
-        } else {
-            false
-        };
-        if is_one {
-            blanks.push(start..lines[last].0 + lines[last].1.len());
-        }
-        i = last + 1;
-    }
-    Ok(())
-}
-
 /// The number of the line that holds the byte at `at`, from 1.
 fn line_of(input: &str, at: usize) -> usize {
     input.as_bytes()[..at]
@@ -217,19 +175,6 @@ fn line_of(input: &str, at: usize) -> usize {
         .filter(|b| **b == b'\n')
         .count()
         + 1
-}
-
-/// `strip_prefix` in any case. A cut inside a character of several
-/// bytes matches no prefix of plain letters, and is not sliced.
-fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
-    if s.len() >= prefix.len()
-        && s.is_char_boundary(prefix.len())
-        && s[..prefix.len()].eq_ignore_ascii_case(prefix)
-    {
-        Some(&s[prefix.len()..])
-    } else {
-        None
-    }
 }
 
 #[cfg(test)]
@@ -319,42 +264,6 @@ mod tests {
     }
 
     #[test]
-    fn acc_title_and_descr_line() {
-        let src = "flowchart TD\naccTitle: The Title\naccDescr: The description\nA --> B\n";
-        let (m, s) = read(src);
-        assert_eq!(m, Meta::default());
-        assert_eq!(s, "flowchart TD\n\n\nA --> B");
-        // Mermaid reads blanks before the colon.
-        assert_eq!(read("pie\naccTitle : Pets\naccDescr\t: all\n").1, "pie\n\n");
-        // A word that starts as one of them is the diagram's.
-        assert_eq!(read("pie\naccTitles: 3\n").1, "pie\naccTitles: 3");
-    }
-
-    #[test]
-    fn acc_descr_block() {
-        let src = "flowchart TD\naccDescr {\n  line one\n  line two\n}\nA --> B\n";
-        assert_eq!(read(src).1, "flowchart TD\n\n\n\n\nA --> B");
-        // A block closed on its first line.
-        assert_eq!(
-            read("pie\naccDescr { one }\n\"A\": 1\n").1,
-            "pie\n\n\"A\": 1"
-        );
-    }
-
-    #[test]
-    fn a_description_that_is_never_closed_is_a_fault_at_its_line() {
-        assert_eq!(
-            fault("pie\naccDescr {\n  the pets\n\"A\": 1\n"),
-            (2, SyntaxKind::Unclosed)
-        );
-        // The line is the one of the source, under a front matter too.
-        assert_eq!(
-            fault("---\ntitle: T\n---\npie\naccDescr {\n"),
-            (5, SyntaxKind::Unclosed)
-        );
-    }
-
-    #[test]
     fn init_directive_pie_config() {
         let src = "%%{init: {\"pie\": {\"textPosition\": 0.2, \"donutHole\": 0.5, \"legendPosition\": \"bottom\"}}}%%\npie\n\"A\": 1\n";
         let config = config_of(src);
@@ -436,8 +345,6 @@ mod tests {
 
     #[test]
     fn multibyte_lines_do_not_panic() {
-        // `accDescr` is 8 bytes, and byte 8 of the second line is inside
-        // a character.
         let src = "flowchart TD\n  A[\"漢字漢字\"]\n";
         let (m, s) = strip(src).unwrap();
         assert_eq!(m, Meta::default());

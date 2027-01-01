@@ -1158,7 +1158,7 @@ mod tests {
         let refused = sample(&wrong, Table::shipped(), &themes, &settings, &mut fonts);
         assert_eq!(
             refused.unwrap_err(),
-            "third: line 2: pie slice value must be non-negative: '-1'"
+            "third: line 2: a value cannot be negative: '-1'"
         );
         assert!(sample(&sources, Table::shipped(), &[], &settings, &mut fonts).is_err());
         assert!(sample(&[], Table::shipped(), &themes, &settings, &mut fonts).is_err());

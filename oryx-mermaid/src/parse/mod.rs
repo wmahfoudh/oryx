@@ -1,18 +1,19 @@
 //! The parser: from the source of a diagram to its parsed form.
 //!
-//! Mermaid's syntax goes by lines, and each type of diagram has its own
-//! small scanner of lines.
+//! What the types share is here: the preamble, the quotes of a tag, and
+//! the reader of statements. Each type has its grammar in its folder.
 
-mod pie;
 mod preamble;
-mod token;
+mod statement;
 
-pub(crate) use pie::{PieDiagram, PieEntry};
+pub(crate) use preamble::Meta;
+pub(crate) use statement::Reader;
 
 use std::borrow::Cow;
 
 use crate::error::{Error, Limit};
 use crate::limits::Limits;
+use crate::pie::{self, PieDiagram};
 use crate::Kind;
 
 /// A diagram as its source says it, before any layout: what
@@ -46,7 +47,7 @@ pub fn parse(source: &str, limits: &Limits) -> Result<Parsed, Error> {
     let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     let source = line_feeds(source);
     let (meta, cleaned) = preamble::strip(&source)?;
-    let mut diagram = dispatch(&cleaned, limits)?;
+    let mut diagram = dispatch(&tag_quotes(cleaned), limits)?;
     match &mut diagram {
         Diagram::Pie(pie) => pie.configure(&meta),
     }
@@ -74,10 +75,54 @@ fn line_feeds(source: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
+/// The source with the double quotes of the attributes of a tag as
+/// single ones, as Mermaid has it before its parsers: a label between
+/// double quotes can then hold `<span style="color:red">`. Each quote is
+/// one byte, so no byte moves.
+fn tag_quotes(source: Cow<'_, str>) -> Cow<'_, str> {
+    let mut quotes: Vec<usize> = Vec::new();
+    let mut at = 0;
+    while let Some(open) = source[at..].find('<') {
+        let inside = at + open + 1;
+        let named = source[inside..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_');
+        if !named {
+            at = inside;
+            continue;
+        }
+        let Some(length) = source[inside..].find('>') else {
+            break;
+        };
+        let tag = &source[inside..inside + length];
+        let mut from = 0;
+        while let Some(found) = tag[from..].find("=\"") {
+            let first = from + found + 1;
+            let Some(value) = tag[first + 1..].find('"') else {
+                break;
+            };
+            let second = first + 1 + value;
+            quotes.extend([inside + first, inside + second]);
+            from = second + 1;
+        }
+        at = inside + length + 1;
+    }
+    if quotes.is_empty() {
+        return source;
+    }
+    let mut bytes = source.into_owned().into_bytes();
+    for quote in quotes {
+        bytes[quote] = b'\'';
+    }
+    // A quote is a whole character, so the bytes are still text.
+    Cow::Owned(
+        String::from_utf8(bytes)
+            .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()),
+    )
+}
+
 fn dispatch(input: &str, limits: &Limits) -> Result<Diagram, Error> {
     let header = input
         .lines()
-        .map(strip_comment)
+        .filter_map(|line| line.split("%%").next())
         .map(str::trim)
         .find(|line| !line.is_empty())
         .ok_or(Error::Empty)?;
@@ -125,15 +170,6 @@ fn not_drawn(word: &str) -> Option<&'static str> {
         "zenuml" => "ZenUML diagram",
         _ => return None,
     })
-}
-
-/// The line without its `%%` comment. A `%%` between double quotes is
-/// text (`"100%% sure"`).
-pub(crate) fn strip_comment(line: &str) -> &str {
-    match token::find_unquoted(line, "%%") {
-        Some(pos) => &line[..pos],
-        None => line,
-    }
 }
 
 #[cfg(test)]
@@ -240,9 +276,8 @@ mod tests {
         let plain = parse("pie\n\"A\": 1\n\"B\": 2\n").unwrap();
         for look in [
             "%%{init: {'theme': 'dark'}}%%\n",
-            "%%{init: {'theme': 'base', 'themeVariables': {'pie1': '#ff0000', 'pieStrokeColor': 'red'}}}%%\n",
+            "%%{init: {'theme': 'base', 'themeVariables': {'primaryColor': '#ff0000', 'pieOpacity': '0.5'}}}%%\n",
             "---\nconfig:\n  theme: forest\n  fontFamily: \"Courier New\"\n  fontSize: 30\n  look: handDrawn\n---\n",
-            "accTitle: A pie\naccDescr {\n  two slices\n}\n",
         ] {
             let with_look = parse(&format!("{look}pie\n\"A\": 1\n\"B\": 2\n")).unwrap();
             assert_eq!(with_look, plain, "{look:?}");
@@ -309,9 +344,9 @@ mod tests {
             source: 10,
             ..Limits::default()
         };
-        assert!(super::parse("pie\na: 1\n", &limits).is_ok());
+        assert!(super::parse("pie\n'a':1\n", &limits).is_ok());
         assert_eq!(
-            super::parse("pie\na: 1\nb: 2\n", &limits),
+            super::parse("pie\n'a':12\n", &limits),
             Err(Error::Limit(Limit::Source))
         );
     }

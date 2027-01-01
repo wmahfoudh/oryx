@@ -163,7 +163,7 @@ mod tests {
             draw("pie\n\"A\" : -1\n", &ByCount, &Limits::default()).map(|_| ()),
             Err(Error::Syntax {
                 kind: SyntaxKind::InvalidNumber,
-                message: "pie slice value must be non-negative: '-1'".to_string(),
+                message: "a value cannot be negative: '-1'".to_string(),
                 line: 2,
             })
         );

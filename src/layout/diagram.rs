@@ -205,8 +205,8 @@ fn layout_of(
                 let shaped =
                     measure.shaped(&label.text, label.size, label.weight, label.italic, how);
                 Piece::Label(Text {
-                    x: label.x * scale,
-                    baseline: label.y * scale,
+                    x: settled(label.x * scale),
+                    baseline: settled(label.y * scale),
                     width: label.width * scale,
                     size: label.size * scale,
                     ascent: shaped.ascent * shrink,
@@ -231,6 +231,15 @@ fn layout_of(
         scale,
         shapes,
     })
+}
+
+/// A place in pixels that no rounding error takes across a whole pixel:
+/// half a step of 1/1024 past it. The painter cuts a place to its whole
+/// pixel. The scale, the corner of the diagram and the shaper of a
+/// right-to-left text each add an error, so a label exactly on a pixel, or
+/// a hair under it, is painted a pixel away at some places of the page.
+fn settled(at: f32) -> f32 {
+    ((at * 1024.0).round() + 0.5) / 1024.0
 }
 
 /// What `draw` gives. A panic of `oryx-mermaid`, or of the shaper inside
@@ -653,7 +662,14 @@ mod tests {
             assert!(label.x >= 0.0 && label.x + label.width <= diagram.width);
             assert!(label.baseline - label.ascent >= 0.0);
             assert!(label.baseline + label.descent <= diagram.height);
-            assert!(label.family.is_none() && label.weight == 400);
+            assert!(label.family.is_none());
+            // The title is bold.
+            let wanted = if label.size > 20.0 * unit {
+                BOLD
+            } else {
+                REGULAR
+            };
+            assert_eq!(label.weight, wanted);
             assert!(label.turn == 0.0 && label.over.is_none());
         }
         assert!(diagram.figures().next().is_some());
@@ -782,7 +798,7 @@ mod tests {
                     &cfg.body_family,
                     &label.text,
                     label.size,
-                    REGULAR,
+                    label.weight,
                     false,
                     label.reading,
                 );
@@ -863,7 +879,8 @@ mod tests {
     fn a_label_in_arabic_is_in_its_face_and_a_bold_one_is_bold() {
         let mut fonts = FontStore::new();
         let cfg = ViewConfig::default();
-        let source = "pie title <b>Bold</b> plain\n\"\u{645}\u{631}\u{62d}\u{628}\u{627}\" : 1\n";
+        let source =
+            "pie\n\"<b>Bold</b> plain\" : 1\n\"\u{645}\u{631}\u{62d}\u{628}\u{627}\" : 1\n";
         let diagram = layout(&mut fonts, &cfg, source, 4_000.0).unwrap();
         let bold = diagram.labels().find(|l| l.text == "Bold").unwrap();
         assert_eq!(bold.weight, 700);
@@ -889,7 +906,7 @@ mod tests {
                 "\u{628}\u{627}\u{644}\u{639}\u{627}\u{644}\u{645}",
             ),
         ] {
-            let source = format!("pie title <b>{bold}</b> {rest}\n\"A\" : 1\n");
+            let source = format!("pie\n\"<b>{bold}</b> {rest}\" : 1\n");
             let diagram = layout(&mut fonts, &cfg, &source, 4_000.0).unwrap();
             let first = diagram.labels().find(|l| l.text.contains(bold)).unwrap();
             let second = diagram.labels().find(|l| l.text.contains(rest)).unwrap();
@@ -916,7 +933,7 @@ mod tests {
             "\u{5e9}\u{5dc}\u{5d5}\u{5dd}",
             "\u{5e2}\u{5d5}\u{5dc}\u{5dd}",
         );
-        let source = format!("pie title <b>abc</b> {shalom}, 12 {olam} def\n\"A\" : 1\n");
+        let source = format!("pie\n\"<b>abc</b> {shalom}, 12 {olam} def\" : 1\n");
         let diagram = layout(&mut fonts, &cfg, &source, 4_000.0).unwrap();
         let title = diagram
             .labels()
@@ -961,7 +978,7 @@ mod tests {
             );
         }
         // An emoji with a skin tone stays in one part.
-        let source = "pie title <b>a</b> \u{1f44d}\u{1f3fd} b\n\"A\" : 1\n";
+        let source = "pie\n\"<b>a</b> \u{1f44d}\u{1f3fd} b\" : 1\n";
         let diagram = layout(&mut fonts, &cfg, source, 4_000.0).unwrap();
         assert!(diagram
             .labels()
@@ -977,7 +994,7 @@ mod tests {
             "\u{5e9}\u{5dc}\u{5d5}\u{5dd}",
             "\u{5e2}\u{5d5}\u{5dc}\u{5dd}",
         );
-        let source = format!("pie title <b>Note:</b> {shalom} 10, 20 {olam} def\n\"A\" : 1\n");
+        let source = format!("pie\n\"<b>Note:</b> {shalom} 10, 20 {olam} def\" : 1\n");
         let diagram = layout(&mut fonts, &cfg, &source, 4_000.0).unwrap();
         let label = |text: &str| diagram.labels().find(|l| l.text == text).unwrap();
         // A number and a comma among Hebrew words are in the Hebrew
@@ -1091,7 +1108,8 @@ mod tests {
                 "qamats \u{25cc}\u{5b8} fatha \u{25cc}\u{64e} x",
             ),
         ] {
-            let page = page_line(&mut fonts, &cfg, text);
+            // The title of a pie is bold.
+            let page = page_line(&mut fonts, &cfg, &format!("**{text}**"));
             let title = title_line(&mut fonts, &cfg, text);
             let shape = |line: &[Drawn]| -> Vec<(String, String, Reading)> {
                 line.iter()
@@ -1368,7 +1386,7 @@ mod tests {
         );
         assert_eq!(
             fault.to_string(),
-            "line 2: pie slice value must be non-negative: '-1'"
+            "line 2: a value cannot be negative: '-1'"
         );
         assert_eq!(
             layout(&mut fonts, &cfg, "", 800.0),
@@ -1495,7 +1513,7 @@ mod tests {
         // of a medium weight is a regular one, for the painter too.
         let mut fonts = FontStore::new();
         let cfg = ViewConfig::default();
-        let source = "pie title Dusk <b>Dusk</b>\n\"A\" : 1\n";
+        let source = "pie\n\"Dusk <b>Dusk</b>\" : 1\n";
         let weighed = |fonts: &mut FontStore, regular: u16| {
             let diagram = layout_of(fonts, &cfg, 4_000.0, |measure| {
                 let mut drawing = oryx_mermaid::draw(source, measure, &Limits::default())?;
@@ -1526,37 +1544,37 @@ mod tests {
     const TWO_WAY_LINES: &[(&str, &str, &str, &str)] = &[
         (
             "a bold word and a digit",
-            "pie title <b>\u{5e9}\u{5dc}\u{5d1}</b> 5\n\"A\" : 1\n",
+            "pie\n\"<b>\u{5e9}\u{5dc}\u{5d1}</b> 5\" : 1\n",
             "\u{5e9}\u{5dc}\u{5d1}",
             "\u{5e9}\u{5dc}\u{5d1} 5",
         ),
         (
             "a bold word and a letter",
-            "pie title <b>\u{5d2}\u{5e8}\u{5e3}</b> A\n\"A\" : 1\n",
+            "pie\n\"<b>\u{5d2}\u{5e8}\u{5e3}</b> A\" : 1\n",
             "\u{5d2}\u{5e8}\u{5e3}",
             "\u{5d2}\u{5e8}\u{5e3} A",
         ),
         (
             "a bold word, a comma, an italic word",
-            "pie title <b>\u{5e9}\u{5dc}\u{5d5}\u{5dd}</b>, <i>\u{5e2}\u{5d5}\u{5dc}\u{5dd}</i>\n\"A\" : 1\n",
+            "pie\n\"<b>\u{5e9}\u{5dc}\u{5d5}\u{5dd}</b>, <i>\u{5e2}\u{5d5}\u{5dc}\u{5dd}</i>\" : 1\n",
             "\u{5e9}\u{5dc}\u{5d5}\u{5dd}",
             "\u{5e9}\u{5dc}\u{5d5}\u{5dd}, \u{5e2}\u{5d5}\u{5dc}\u{5dd}",
         ),
         (
             "a bold word, a colon, a number",
-            "pie title <b>\u{5e9}\u{5dd}</b>: 12\n\"A\" : 1\n",
+            "pie\n\"<b>\u{5e9}\u{5dd}</b>: 12\" : 1\n",
             "\u{5e9}\u{5dd}",
             "\u{5e9}\u{5dd}: 12",
         ),
         (
             "a bold Latin word, then numbers among Hebrew",
-            "pie title <b>Note:</b> \u{5e9}\u{5dc}\u{5d5}\u{5dd} 10, 20 \u{5e2}\u{5d5}\u{5dc}\u{5dd}\n\"A\" : 1\n",
+            "pie\n\"<b>Note:</b> \u{5e9}\u{5dc}\u{5d5}\u{5dd} 10, 20 \u{5e2}\u{5d5}\u{5dc}\u{5dd}\" : 1\n",
             "Note:",
             "Note: \u{5e9}\u{5dc}\u{5d5}\u{5dd} 10, 20 \u{5e2}\u{5d5}\u{5dc}\u{5dd}",
         ),
         (
             "a letter between two names",
-            "pie title <b>Tom</b> \u{5d5} Jerry\n\"A\" : 1\n",
+            "pie\n\"<b>Tom</b> \u{5d5} Jerry\" : 1\n",
             "Tom",
             "Tom \u{5d5} Jerry",
         ),

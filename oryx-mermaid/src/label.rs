@@ -283,7 +283,7 @@ fn parse_line(line: &str, cur: &mut Style, open: &mut Open) -> Vec<Span> {
 
 /// The text between the backticks of a markdown string, when `s` is
 /// one.
-fn fenced_markdown(s: &str) -> Option<&str> {
+pub(crate) fn fenced_markdown(s: &str) -> Option<&str> {
     s.trim().strip_prefix('`')?.strip_suffix('`')
 }
 
@@ -828,7 +828,7 @@ mod tests {
         assert_eq!(s[0].color, Some([255, 0, 0, 255]));
         // A color the crate does not read leaves the piece plain.
         assert_eq!(
-            parse_spans("<span style=\"color:red\">r</span>"),
+            parse_spans("<span style=\"color:reddish\">r</span>"),
             vec![plain("r")]
         );
         // A link keeps its text.
