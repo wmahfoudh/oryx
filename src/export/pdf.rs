@@ -3,6 +3,7 @@
 //! sheet is filled with the theme background before anything else.
 
 pub mod diagram;
+mod svg;
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -319,6 +320,9 @@ pub struct Builder {
     /// One XObject per source, so a logo repeated through a document is
     /// written once and drawn many times.
     images: HashMap<String, Ref>,
+    /// The faces of the SVG library's list, each as the PDF has it,
+    /// None for one whose glyphs are drawn as shapes.
+    letterings: HashMap<FaceId, Option<svg::Lettering>>,
     /// Faces with no outline tables, the color bitmap fonts emoji
     /// resolve through; no subset can carry them, so their glyphs embed
     /// as images.
@@ -386,6 +390,7 @@ impl Builder {
             faces: HashMap::new(),
             axes: HashMap::new(),
             images: HashMap::new(),
+            letterings: HashMap::new(),
             bitmap: HashMap::new(),
             glyph_images: HashMap::new(),
             math_widths: HashMap::new(),
@@ -506,7 +511,7 @@ impl Builder {
                     continue;
                 }
             };
-            let Some(id) = self.image_object(src, image.width, media) else {
+            let Some(id) = self.image_object(src, image.width, fonts, media) else {
                 continue;
             };
             let name = image_name(images.len());
@@ -775,31 +780,8 @@ impl Builder {
                 rgb.extend_from_slice(&pixel[..3]);
                 alpha.push(pixel[3]);
             }
-            let id = self.alloc.next();
-            let mask_id = self.alloc.next();
-            let deflated = deflate(&rgb);
-            let mut chunk = Chunk::new();
-            let mut xobject = chunk.image_xobject(id, &deflated);
-            xobject.width(width as i32);
-            xobject.height(height as i32);
-            xobject.color_space().device_rgb();
-            xobject.bits_per_component(8);
-            xobject.filter(Filter::FlateDecode);
-            xobject.s_mask(mask_id);
-            xobject.finish();
-            self.sink.object(id, &chunk);
-            let deflated = deflate(&alpha);
-            let mut chunk = Chunk::new();
-            let mut gray = chunk.image_xobject(mask_id, &deflated);
-            gray.width(width as i32);
-            gray.height(height as i32);
-            gray.color_space().device_gray();
-            gray.bits_per_component(8);
-            gray.filter(Filter::FlateDecode);
-            gray.finish();
-            self.sink.object(mask_id, &chunk);
             GlyphImage {
-                id,
+                id: self.pixels(width, height, &rgb, &alpha),
                 width,
                 height,
                 left: img.placement.left,
@@ -1115,11 +1097,22 @@ impl Builder {
     }
 
     /// The XObject for a source, written the first time it is asked for.
-    /// RGBA splits into colour and an alpha mask, which is what lets a
+    /// An SVG is a drawing, any other picture its pixels. RGBA splits into colour and an alpha mask, which is what lets a
     /// badge keep its transparent corners.
-    fn image_object(&mut self, src: &str, placed: f32, media: &mut MediaCache) -> Option<Ref> {
+    fn image_object(
+        &mut self,
+        src: &str,
+        placed: f32,
+        fonts: &FontStore,
+        media: &mut MediaCache,
+    ) -> Option<Ref> {
         if let Some(id) = self.images.get(src) {
             return Some(*id);
+        }
+        if let Some(tree) = media.svg(src) {
+            let id = self.draw_svg(&tree, placed, fonts);
+            self.images.insert(src.to_string(), id);
+            return Some(id);
         }
         // A book image may hold only its stored source; the export
         // reads pixels now, so it decodes now instead of racing the
@@ -1141,9 +1134,17 @@ impl Builder {
             rgb.extend_from_slice(&pixel[..3]);
             alpha.push(pixel[3]);
         }
+        let id = self.pixels(width, height, &rgb, &alpha);
+        self.images.insert(src.to_string(), id);
+        Some(id)
+    }
+
+    /// Writes pixels as an image XObject, their opacities as its mask
+    /// when one is not opaque.
+    fn pixels(&mut self, width: u32, height: u32, rgb: &[u8], alpha: &[u8]) -> Ref {
         let id = self.alloc.next();
         let mask_id = alpha.iter().any(|a| *a != 255).then(|| self.alloc.next());
-        let deflated = deflate(&rgb);
+        let deflated = deflate(rgb);
         let mut chunk = Chunk::new();
         let mut image = chunk.image_xobject(id, &deflated);
         image.width(width as i32);
@@ -1157,7 +1158,7 @@ impl Builder {
         image.finish();
         self.sink.object(id, &chunk);
         if let Some(mask) = mask_id {
-            let deflated = deflate(&alpha);
+            let deflated = deflate(alpha);
             let mut chunk = Chunk::new();
             let mut gray = chunk.image_xobject(mask, &deflated);
             gray.width(width as i32);
@@ -1168,8 +1169,7 @@ impl Builder {
             gray.finish();
             self.sink.object(mask, &chunk);
         }
-        self.images.insert(src.to_string(), id);
-        Some(id)
+        id
     }
 
     /// Writes the faces, the page objects, the tree and the
@@ -1254,6 +1254,7 @@ fn finish(builder: Builder, job: &Job, fonts: &FontStore) -> Result<Option<Vec<u
         info_id,
         faces,
         images: _,
+        letterings: _,
         contents,
         face_queue,
         faces_written,

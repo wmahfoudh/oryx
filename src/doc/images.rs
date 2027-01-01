@@ -94,9 +94,9 @@ fn capped(image: RgbaImage) -> RgbaImage {
     image::imageops::thumbnail(&image, w, h)
 }
 
-/// Rasterizes an SVG at its intrinsic size. Uses resvg's own tiny-skia
-/// pixmap and demultiplies into straight-alpha RGBA for the blit path.
-fn load_svg(bytes: &[u8]) -> Option<RgbaImage> {
+/// An SVG read with the fonts its text is drawn in, for its pixels in
+/// the window and for its drawing in a PDF.
+fn svg_tree(bytes: &[u8]) -> Option<resvg::usvg::Tree> {
     // Enumerating the system fonts costs a noticeable pause and SVGs
     // decode on the layout path, so the database is built exactly once.
     static FONTDB: std::sync::OnceLock<Arc<resvg::usvg::fontdb::Database>> =
@@ -121,7 +121,13 @@ fn load_svg(bytes: &[u8]) -> Option<RgbaImage> {
         fontdb,
         ..Default::default()
     };
-    let tree = resvg::usvg::Tree::from_data(bytes, &options).ok()?;
+    resvg::usvg::Tree::from_data(bytes, &options).ok()
+}
+
+/// Rasterizes an SVG at its intrinsic size. Uses resvg's own tiny-skia
+/// pixmap and demultiplies into straight-alpha RGBA for the blit path.
+fn load_svg(bytes: &[u8]) -> Option<RgbaImage> {
+    let tree = svg_tree(bytes)?;
     let size = tree.size().to_int_size();
     let (width, height) = (size.width().max(1), size.height().max(1));
     let mut pixmap = resvg::tiny_skia::Pixmap::new(width, height)?;
@@ -742,6 +748,25 @@ impl MediaCache {
             return None;
         }
         std::fs::read(path).ok()
+    }
+
+    /// The drawing of an SVG, read again from its source: a local file,
+    /// a picture of a book, the cached file of an online picture. None
+    /// for any other picture, and for an SVG that does not read.
+    pub fn svg(&self, src: &str) -> Option<resvg::usvg::Tree> {
+        if let Some(entry) = self.book.get(src) {
+            return match &entry.source {
+                BookSource::Svg(markup) => svg_tree(markup.as_bytes()),
+                BookSource::Raster(bytes) if looks_svg(bytes) => svg_tree(bytes),
+                _ => None,
+            };
+        }
+        if Self::is_remote(src) {
+            let (bytes, _) = self.cached_entry(src)?;
+            return looks_svg(&bytes).then(|| svg_tree(&bytes)).flatten();
+        }
+        let path = local_path(&self.doc_dir, src).filter(|path| is_svg_path(path))?;
+        svg_tree(&std::fs::read(path).ok()?)
     }
 
     /// The diagrams laid out so far, which a layout asks for and fills.
