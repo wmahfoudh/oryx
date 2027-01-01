@@ -39,6 +39,20 @@ pub struct Figure {
     pub outline: Outline,
     pub fill: Option<Ink>,
     pub line: Option<Line>,
+    /// The end of a line that the figure is set on, for an arrowhead
+    /// or the circle at the end of a link. A host that moves a level or
+    /// an upright line to a whole pixel moves the figure as far. None
+    /// for a figure alone, and for one on the end of a slope or of a
+    /// curve, which a host leaves where it is.
+    pub joint: Option<Joint>,
+}
+
+/// An end of a line of another figure, and the width of that line.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Joint {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -477,10 +491,23 @@ impl<'a> Canvas<'a> {
         fill: Option<Ink>,
         line: Option<Line>,
     ) -> Result<(), Error> {
+        self.joined(outline, fill, line, None)
+    }
+
+    /// The same for a figure set on the end of a level or an upright
+    /// line.
+    pub(crate) fn joined(
+        &mut self,
+        outline: Outline,
+        fill: Option<Ink>,
+        line: Option<Line>,
+        joint: Option<Joint>,
+    ) -> Result<(), Error> {
         let figure = Figure {
             outline,
             fill,
             line,
+            joint,
         };
         let covers = figure_box(&figure);
         self.push(Shape::Figure(figure), covers)
@@ -899,42 +926,48 @@ fn shift(shape: &mut Shape, dx: f32, dy: f32) {
             label.x += dx;
             label.y += dy;
         }
-        Shape::Figure(figure) => match &mut figure.outline {
-            Outline::Rect { x, y, .. } => {
-                *x += dx;
-                *y += dy;
+        Shape::Figure(figure) => {
+            if let Some(joint) = &mut figure.joint {
+                joint.x += dx;
+                joint.y += dy;
             }
-            Outline::Ellipse { cx, cy, .. } => {
-                *cx += dx;
-                *cy += dy;
-            }
-            Outline::Path(segs) => {
-                for seg in segs {
-                    match seg {
-                        Seg::Move { x, y } | Seg::Line { x, y } => {
-                            *x += dx;
-                            *y += dy;
+            match &mut figure.outline {
+                Outline::Rect { x, y, .. } => {
+                    *x += dx;
+                    *y += dy;
+                }
+                Outline::Ellipse { cx, cy, .. } => {
+                    *cx += dx;
+                    *cy += dy;
+                }
+                Outline::Path(segs) => {
+                    for seg in segs {
+                        match seg {
+                            Seg::Move { x, y } | Seg::Line { x, y } => {
+                                *x += dx;
+                                *y += dy;
+                            }
+                            Seg::Cubic {
+                                x1,
+                                y1,
+                                x2,
+                                y2,
+                                x,
+                                y,
+                            } => {
+                                *x1 += dx;
+                                *y1 += dy;
+                                *x2 += dx;
+                                *y2 += dy;
+                                *x += dx;
+                                *y += dy;
+                            }
+                            Seg::Close => {}
                         }
-                        Seg::Cubic {
-                            x1,
-                            y1,
-                            x2,
-                            y2,
-                            x,
-                            y,
-                        } => {
-                            *x1 += dx;
-                            *y1 += dy;
-                            *x2 += dx;
-                            *y2 += dy;
-                            *x += dx;
-                            *y += dy;
-                        }
-                        Seg::Close => {}
                     }
                 }
             }
-        },
+        }
     }
 }
 
@@ -954,28 +987,34 @@ fn sound(shape: &Shape) -> bool {
             let line = figure.line.map_or(true, |line| {
                 real(line.width) && line.dash.map_or(true, |[on, off]| real(on) && real(off))
             });
-            line && match &figure.outline {
-                Outline::Rect {
-                    x,
-                    y,
-                    width,
-                    height,
-                    radius,
-                } => [*x, *y, *width, *height, *radius].into_iter().all(real),
-                Outline::Ellipse { cx, cy, rx, ry } => [*cx, *cy, *rx, *ry].into_iter().all(real),
-                Outline::Path(segs) => segs.iter().all(|seg| match *seg {
-                    Seg::Move { x, y } | Seg::Line { x, y } => real(x) && real(y),
-                    Seg::Cubic {
-                        x1,
-                        y1,
-                        x2,
-                        y2,
+            let joint = figure.joint.map_or(true, |joint| {
+                [joint.x, joint.y, joint.width].into_iter().all(real)
+            });
+            line && joint
+                && match &figure.outline {
+                    Outline::Rect {
                         x,
                         y,
-                    } => [x1, y1, x2, y2, x, y].into_iter().all(real),
-                    Seg::Close => true,
-                }),
-            }
+                        width,
+                        height,
+                        radius,
+                    } => [*x, *y, *width, *height, *radius].into_iter().all(real),
+                    Outline::Ellipse { cx, cy, rx, ry } => {
+                        [*cx, *cy, *rx, *ry].into_iter().all(real)
+                    }
+                    Outline::Path(segs) => segs.iter().all(|seg| match *seg {
+                        Seg::Move { x, y } | Seg::Line { x, y } => real(x) && real(y),
+                        Seg::Cubic {
+                            x1,
+                            y1,
+                            x2,
+                            y2,
+                            x,
+                            y,
+                        } => [x1, y1, x2, y2, x, y].into_iter().all(real),
+                        Seg::Close => true,
+                    }),
+                }
         }
     }
 }
@@ -1739,6 +1778,36 @@ mod tests {
         };
         assert_eq!(segs[4], line(10.0, y));
         assert_eq!(segs[5], line(40.0, 100.1));
+    }
+
+    #[test]
+    fn a_figure_on_the_end_of_a_line_moves_with_the_drawing() {
+        let measure = ByCount;
+        let ink = Ink::of(0);
+        let joint = |x: f32, width: f32| Joint { x, y: -40.0, width };
+        let drawn = |joint: Joint| {
+            let mut canvas = canvas(&measure);
+            canvas.figure(rect(-100.0, -100.0, 150.0, 90.0, 0.0), Some(ink), None)?;
+            canvas.joined(circle(20.0, -40.0, 4.0), Some(ink), None, Some(joint))?;
+            canvas.finish(Kind::Pie, 10.0)
+        };
+        let drawing = drawn(joint(16.0, 1.5)).unwrap();
+        let Shape::Figure(figure) = &drawing.shapes[1] else {
+            panic!("a figure");
+        };
+        let Outline::Ellipse { cx, cy, .. } = figure.outline else {
+            panic!("a circle");
+        };
+        assert_eq!((cx, cy), (130.0, 70.0));
+        let at = figure.joint.unwrap();
+        assert_eq!((at.x, at.y, at.width), (126.0, 70.0, 1.5));
+        for wrong in [
+            joint(f32::NAN, 1.0),
+            joint(2.0e6, 1.0),
+            joint(16.0, f32::NAN),
+        ] {
+            assert_eq!(drawn(wrong), Err(Error::Limit(Limit::Size)), "{wrong:?}");
+        }
     }
 
     #[test]

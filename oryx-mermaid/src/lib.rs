@@ -52,7 +52,7 @@ pub use error::{Error, Limit, SyntaxKind};
 pub use limits::Limits;
 pub use measure::{left_to_right, Extent, Measure, Part, Piece, Row, BOLD, REGULAR};
 pub use parse::{parse, Parsed};
-pub use shape::{Color, Drawing, Figure, Ink, Label, Line, Outline, Seg, Shape, MITER};
+pub use shape::{Color, Drawing, Figure, Ink, Joint, Label, Line, Outline, Seg, Shape, MITER};
 
 /// The size of a diagram's text in the units of a drawing. A host draws
 /// a diagram at the scale of its own text size over this one.

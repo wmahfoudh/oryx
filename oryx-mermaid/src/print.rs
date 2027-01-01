@@ -57,6 +57,7 @@ pub(crate) fn print(drawing: &Drawing) -> String {
         match shape {
             Shape::Figure(Figure {
                 outline,
+                joint,
                 fill,
                 line,
             }) => {
@@ -132,6 +133,10 @@ pub(crate) fn print(drawing: &Drawing) -> String {
                     if line.round {
                         out.push_str(" stroke-linecap=\"round\"");
                     }
+                }
+                if let Some(joint) = joint {
+                    let (x, y) = (fnum(joint.x), fnum(joint.y));
+                    let _ = write!(out, " joint=\"{x} {y} {}\"", fnum(joint.width));
                 }
                 out.push_str("/>\n");
             }

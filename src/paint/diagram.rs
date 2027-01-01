@@ -85,21 +85,30 @@ fn figure(
     if !paintable(&figure.outline) {
         return;
     }
+    let scale = diagram.scale;
     let mut line = figure.line.and_then(|line| diagram.stroke(&line, palette));
-    let mut transform = Transform::from_scale(diagram.scale, diagram.scale).post_translate(x, y);
-    let path = if is_square(figure) {
+    let mut transform = Transform::from_scale(scale, scale).post_translate(x, y);
+    let pixels = |width: f32| Pixels {
+        scale,
+        half: width * scale / 2.0,
+    };
+    let path = if let Some(joint) = figure.joint {
+        let end = (joint.x * scale, joint.y * scale);
+        let pixels = pixels(diagram.thick(joint.width));
+        let to = (pixels.near(end.0), pixels.near(end.1));
+        transform = transform.post_translate(to.0 - end.0, to.1 - end.1);
+        outline(&figure.outline)
+    } else if let Some(sharp) =
+        pixels(line.map_or(0.0, |line| line.width)).outline(&figure.outline, line.is_some())
+    {
         // The figure is in pixels already, and so is its line.
         transform = Transform::from_translate(x, y);
         line = line.map(|line| LineStroke {
-            width: line.width * diagram.scale,
-            dash: line.dash.map(|dash| dash.map(|on| on * diagram.scale)),
+            width: line.width * scale,
+            dash: line.dash.map(|dash| dash.map(|on| on * scale)),
             ..line
         });
-        let pixels = Pixels {
-            scale: diagram.scale,
-            half: line.map_or(0.0, |line| line.width / 2.0),
-        };
-        outline(&pixels.outline(&figure.outline))
+        outline(&sharp)
     } else {
         outline(&figure.outline)
     };
@@ -134,49 +143,99 @@ fn figure(
     }
 }
 
-/// Whether the sides of a figure are level and upright, so that they
-/// can be set on whole pixels: a box, or a line with no fill whose
-/// straight sides are. The corners of such a line can be round. A
-/// filled path is left where it is: it can meet another one along a
-/// side, as two slices of a pie do.
-fn is_square(figure: &Figure) -> bool {
-    let segs = match &figure.outline {
-        Outline::Rect { .. } => return true,
-        Outline::Ellipse { .. } => return false,
-        Outline::Path(segs) => segs,
-    };
-    if figure.fill.is_some() {
-        return false;
-    }
-    let (mut at, mut start) = ((0.0, 0.0), (0.0, 0.0));
-    let mut sides = 0;
-    for seg in segs {
-        let to = match *seg {
-            Seg::Move { x, y } => {
-                (at, start) = ((x, y), (x, y));
-                continue;
-            }
-            Seg::Cubic { x, y, .. } => {
-                at = (x, y);
-                continue;
-            }
-            Seg::Line { x, y } => (x, y),
-            Seg::Close => start,
-        };
-        if at.0 != to.0 && at.1 != to.1 {
-            return false;
-        }
-        sides += 1;
-        at = to;
-    }
-    sides > 0
+/// Where a point of a path is set, across or down: where the drawing
+/// has it, or so that one side of its line is between two pixels, the
+/// left or the top one (near), or the right or the bottom one (far).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Seat {
+    Free,
+    Near,
+    Far,
 }
 
-/// The pixels of a figure whose sides are level and upright, from the
-/// corner of its diagram: the scale, and half the width of its line. A
-/// side that falls between two pixels is two soft rows, and a line of a
-/// pixel is then twice as wide and half as strong. The width stays the
-/// one asked, so that a box and a diamond have the same outline.
+/// The point that each piece of a path ends on.
+fn ends(segs: &[Seg]) -> Vec<(f32, f32)> {
+    let mut start = (0.0, 0.0);
+    let end = |seg: &Seg| match *seg {
+        Seg::Move { x, y } => {
+            start = (x, y);
+            start
+        }
+        Seg::Line { x, y } | Seg::Cubic { x, y, .. } => (x, y),
+        Seg::Close => start,
+    };
+    segs.iter().map(end).collect()
+}
+
+/// How each point of a path is set, across then down. The two ends of a
+/// level side are set down by one rule, and those of an upright side
+/// across, so the side stays level or upright. In a closed path, the
+/// outer side of its line is the sharp one, as around a box. An end of
+/// an open path is set both ways: it can be on the side of a box, which
+/// is set by the same rule. None for a path with no such side.
+fn seats(segs: &[Seg], ends: &[(f32, f32)]) -> Option<Vec<[Seat; 2]>> {
+    let mut seats = vec![[Seat::Free; 2]; segs.len()];
+    let mut from = 0;
+    while from < segs.len() {
+        // A part of the path, from its move to the next one.
+        let next = segs[from + 1..]
+            .iter()
+            .position(|seg| matches!(seg, Seg::Move { .. }));
+        let last = next.map_or(segs.len() - 1, |next| from + next);
+        let closed = matches!(segs[last], Seg::Close);
+        // Positive for a part that goes round clockwise.
+        let start = ends[from];
+        let area: f32 = ends[from..=last]
+            .windows(2)
+            .map(|pair| {
+                let (a, b) = (pair[0], pair[1]);
+                (a.0 - start.0) * (b.1 - start.1) - (b.0 - start.0) * (a.1 - start.1)
+            })
+            .sum();
+        let seat = |far: bool| if closed && far { Seat::Far } else { Seat::Near };
+        for n in from + 1..=last {
+            let (a, b) = (ends[n - 1], ends[n]);
+            if matches!(segs[n], Seg::Cubic { .. }) || a == b {
+                continue;
+            }
+            if a.1 == b.1 {
+                let seat = seat((b.0 - a.0) * area < 0.0);
+                (seats[n - 1][1], seats[n][1]) = (seat, seat);
+            } else if a.0 == b.0 {
+                let seat = seat((b.1 - a.1) * area > 0.0);
+                (seats[n - 1][0], seats[n][0]) = (seat, seat);
+            }
+        }
+        if closed {
+            // The start, the close, and the point before it when a
+            // curve ends on the start, are one point.
+            let mut one = vec![from, last];
+            if ends[last - 1] == start {
+                one.push(last - 1);
+            }
+            for way in 0..2 {
+                let set = one.iter().map(|&n| seats[n][way]);
+                let set = set.fold(Seat::Free, |a, b| if a == Seat::Free { b } else { a });
+                one.iter().for_each(|&n| seats[n][way] = set);
+            }
+        } else {
+            for end in [from, last] {
+                if seats[end].contains(&Seat::Near) {
+                    seats[end] = [Seat::Near; 2];
+                }
+            }
+        }
+        from = last + 1;
+    }
+    let set = seats.iter().flatten().any(|seat| *seat != Seat::Free);
+    set.then_some(seats)
+}
+
+/// The pixels of a figure, from the corner of its diagram: the scale,
+/// and half the width of its line. A side that falls between two pixels
+/// is two soft rows, and a line of a pixel is then twice as wide and
+/// half as strong. The width stays the one asked, so that a box and a
+/// diamond have the same outline.
 struct Pixels {
     scale: f32,
     half: f32,
@@ -185,20 +244,31 @@ struct Pixels {
 impl Pixels {
     /// The middle of a line, moved half a pixel at most, so that its
     /// left or its top side is between two pixels.
-    fn side(&self, at: f32) -> f32 {
+    fn near(&self, at: f32) -> f32 {
         nearest(at - self.half) + self.half
     }
 
-    /// How far a point moves, and where it is then.
-    fn point(&self, x: f32, y: f32) -> ((f32, f32), (f32, f32)) {
-        let (x, y) = (x * self.scale, y * self.scale);
-        let to = (self.side(x), self.side(y));
-        ((to.0 - x, to.1 - y), to)
+    /// The same for its right or its bottom side.
+    fn far(&self, at: f32) -> f32 {
+        nearest(at + self.half) - self.half
     }
 
-    /// The outline in pixels. A box has its four outer sides between
-    /// two pixels, and is a pixel wide and high at least.
-    fn outline(&self, outline: &Outline) -> Outline {
+    fn set(&self, at: f32, seat: Seat) -> f32 {
+        match seat {
+            Seat::Free => at,
+            Seat::Near => self.near(at),
+            Seat::Far => self.far(at),
+        }
+    }
+
+    /// The outline in pixels, its level and its upright sides on whole
+    /// ones. A box has its four outer sides between two pixels, and is
+    /// a pixel wide and high at least. None for an outline that stays
+    /// where the drawing has it: an ellipse, a path with no such side,
+    /// and a path that has no line, since it can meet another one along
+    /// a side, as two slices of a pie do.
+    fn outline(&self, outline: &Outline, lined: bool) -> Option<Outline> {
+        let scale = self.scale;
         match outline {
             &Outline::Rect {
                 x,
@@ -207,60 +277,54 @@ impl Pixels {
                 height,
                 radius,
             } => {
-                let (_, (left, top)) = self.point(x, y);
-                let (right, bottom) = ((x + width) * self.scale, (y + height) * self.scale);
-                let far = |at: f32| nearest(at + self.half) - self.half;
-                Outline::Rect {
+                let (left, top) = (self.near(x * scale), self.near(y * scale));
+                let (right, bottom) = ((x + width) * scale, (y + height) * scale);
+                Some(Outline::Rect {
                     x: left,
                     y: top,
-                    width: (far(right) - left).max(1.0),
-                    height: (far(bottom) - top).max(1.0),
-                    radius: radius * self.scale,
-                }
+                    width: (self.far(right) - left).max(1.0),
+                    height: (self.far(bottom) - top).max(1.0),
+                    radius: radius * scale,
+                })
             }
-            Outline::Path(segs) => {
-                // The control points of a round corner move with the
-                // ends they belong to, so the corner keeps its curve.
-                let (mut moved, mut began) = ((0.0, 0.0), (0.0, 0.0));
-                let segs = segs.iter().map(|seg| match *seg {
-                    Seg::Move { x, y } => {
-                        let (by, (x, y)) = self.point(x, y);
-                        (moved, began) = (by, by);
-                        Seg::Move { x, y }
-                    }
-                    Seg::Line { x, y } => {
-                        let (by, (x, y)) = self.point(x, y);
-                        moved = by;
-                        Seg::Line { x, y }
-                    }
-                    Seg::Cubic {
-                        x1,
-                        y1,
-                        x2,
-                        y2,
-                        x,
-                        y,
-                    } => {
-                        let from = moved;
-                        let (by, (x, y)) = self.point(x, y);
-                        moved = by;
-                        Seg::Cubic {
-                            x1: x1 * self.scale + from.0,
-                            y1: y1 * self.scale + from.1,
-                            x2: x2 * self.scale + by.0,
-                            y2: y2 * self.scale + by.1,
-                            x,
-                            y,
+            Outline::Path(segs) if lined => {
+                let ends = ends(segs);
+                let seats = seats(segs, &ends)?;
+                // Where each point is set, and how far it moved.
+                let set: Vec<_> = ends
+                    .iter()
+                    .zip(seats)
+                    .map(|(&(x, y), [across, down])| {
+                        let (x, y) = (x * scale, y * scale);
+                        let to = (self.set(x, across), self.set(y, down));
+                        (to, (to.0 - x, to.1 - y))
+                    })
+                    .collect();
+                let segs = segs.iter().enumerate().map(|(n, seg)| {
+                    let ((x, y), by) = set[n];
+                    match *seg {
+                        Seg::Move { .. } => Seg::Move { x, y },
+                        Seg::Line { .. } => Seg::Line { x, y },
+                        Seg::Cubic { x1, y1, x2, y2, .. } => {
+                            // A control point moves with the end it
+                            // belongs to: a curve still leaves and comes
+                            // along the sides it joins.
+                            let (_, from) = set[n - 1];
+                            Seg::Cubic {
+                                x1: x1 * scale + from.0,
+                                y1: y1 * scale + from.1,
+                                x2: x2 * scale + by.0,
+                                y2: y2 * scale + by.1,
+                                x,
+                                y,
+                            }
                         }
-                    }
-                    Seg::Close => {
-                        moved = began;
-                        Seg::Close
+                        Seg::Close => Seg::Close,
                     }
                 });
-                Outline::Path(segs.collect())
+                Some(Outline::Path(segs.collect()))
             }
-            ellipse => ellipse.clone(),
+            _ => None,
         }
     }
 }
@@ -532,7 +596,8 @@ mod tests {
     use crate::layout::diagram::layout;
     use crate::style::diagram::Table;
     use crate::style::theme::Rgba;
-    use oryx_mermaid::{Ink, Kind, Line};
+    use oryx_mermaid::{Ink, Joint, Kind, Line};
+    use std::cell::RefCell;
 
     fn part(name: &str) -> Ink {
         let part = Kind::Pie
@@ -615,6 +680,7 @@ mod tests {
             outline,
             fill: Some(ink),
             line: None,
+            joint: None,
         })
     }
 
@@ -635,7 +701,11 @@ mod tests {
 
     /// The same with the corner of the diagram at a place.
     fn painted_at(diagram: &Diagram, ground: Option<Rgba>, (x, y): (f32, f32)) -> Pixmap {
-        let mut fonts = FontStore::new();
+        // A store reads the fonts of the machine: one per test, which
+        // is a thread.
+        thread_local! {
+            static FONTS: RefCell<FontStore> = RefCell::new(FontStore::new());
+        }
         let cfg = ViewConfig::default();
         let theme = Theme::default_dark();
         let palette = Table::shipped().palette(Kind::Pie, &theme, theme.surface.background);
@@ -645,7 +715,7 @@ mod tests {
                 ground.r, ground.g, ground.b, ground.a,
             ));
         }
-        paint(&mut pixmap, &mut fonts, &cfg, diagram, &palette, x, y);
+        FONTS.with_borrow_mut(|fonts| paint(&mut pixmap, fonts, &cfg, diagram, &palette, x, y));
         pixmap
     }
 
@@ -890,6 +960,7 @@ mod tests {
                         dash: Some([10.0, 10.0]),
                         round: false,
                     }),
+                    joint: None,
                 }),
             ],
             2.0,
@@ -958,6 +1029,7 @@ mod tests {
                 dash: None,
                 round: false,
             }),
+            joint: None,
         })
     }
 
@@ -1007,6 +1079,7 @@ mod tests {
                         dash: None,
                         round: false,
                     }),
+                    joint: None,
                 }),
             ],
             1.0,
@@ -1033,6 +1106,7 @@ mod tests {
             outline: Outline::Path(segs.collect()),
             fill: None,
             line: Some(line),
+            joint: None,
         })
     }
 
@@ -1193,6 +1267,7 @@ mod tests {
                         outline: boxed(place, place, 61.3, 40.6, 4.0),
                         fill: Some(author([0, 0, 255, 255])),
                         line: width.map(red_line),
+                        joint: None,
                     };
                     let pixmap = painted(&of(vec![Piece::Figure(figure)], scale), None);
                     let wide = width.map_or(0.0, |width| (width * scale).max(1.0));
@@ -1242,6 +1317,7 @@ mod tests {
             ]),
             fill: None,
             line: Some(red_line(2.0)),
+            joint: None,
         };
         let pixmap = painted(&of(vec![Piece::Figure(figure)], 1.375), None);
         assert_side(&reds(&pixmap, 30.0 * 1.375, false), 2.75, "down");
@@ -1250,6 +1326,192 @@ mod tests {
         let inked = |x: u32, y: u32| pixel(&pixmap, x as f32, y as f32).a > 0;
         assert!((14..84).all(|y| (0..200).any(|x| inked(x, y))));
         assert!((42..123).all(|x| (0..200).any(|y| inked(x, y))));
+    }
+
+    /// The path through some points, back to the first one.
+    fn closed(points: &[(f32, f32)], fill: Option<Ink>, line: Option<Line>) -> Piece {
+        let segs = points.iter().enumerate().map(|(nth, &(x, y))| {
+            if nth == 0 {
+                Seg::Move { x, y }
+            } else {
+                Seg::Line { x, y }
+            }
+        });
+        Piece::Figure(Figure {
+            outline: Outline::Path(segs.chain([Seg::Close]).collect()),
+            fill,
+            line,
+            joint: None,
+        })
+    }
+
+    #[test]
+    fn a_box_drawn_as_a_path_is_the_box() {
+        let blue = author([0, 0, 255, 255]);
+        for scale in [0.5, 1.0, 1.375, 1.7875] {
+            for place in [10.0, 10.3, 10.77] {
+                for width in [1.0f32, 1.5, 2.0] {
+                    let (left, top, right, bottom) = (place, place, place + 61.3, place + 40.6);
+                    let square = Piece::Figure(Figure {
+                        outline: boxed(left, top, right - left, bottom - top, 0.0),
+                        fill: Some(blue),
+                        line: Some(red_line(width)),
+                        joint: None,
+                    });
+                    let mut points = [(left, top), (right, top), (right, bottom), (left, bottom)];
+                    let wanted = painted(&of(vec![square], scale), None);
+                    // Clockwise, then the other way.
+                    for _ in 0..2 {
+                        let path = closed(&points, Some(blue), Some(red_line(width)));
+                        let found = painted(&of(vec![path], scale), None);
+                        let same = found.data() == wanted.data();
+                        assert!(same, "at {place}, scale {scale}, {width} wide");
+                        points.reverse();
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_level_sides_of_a_hexagon_are_sharp_and_its_points_stay() {
+        let blue = author([0, 0, 255, 255]);
+        for scale in [0.5, 1.0, 1.375, 1.7875] {
+            for place in [20.0, 20.3, 20.5, 20.77] {
+                for width in [1.0f32, 1.5, 2.0] {
+                    let (top, middle, bottom) = (place, place + 20.3, place + 40.6);
+                    let points = [
+                        (20.3, top),
+                        (80.3, top),
+                        (95.3, middle),
+                        (80.3, bottom),
+                        (20.3, bottom),
+                        (5.3, middle),
+                    ];
+                    let piece = closed(&points, Some(blue), Some(red_line(width)));
+                    let pixmap = painted(&of(vec![piece], scale), None);
+                    let what = format!("at {place}, scale {scale}, {width} wide");
+                    let pixels = across(&pixmap, 50.0 * scale, true);
+                    let soft = pixels.iter().filter(|color| color.a > 0 && color.a < 255);
+                    assert_eq!(soft.count(), 0, "{what}");
+                    let reds = reds(&pixmap, 50.0 * scale, true);
+                    let (near, far) = reds.split_at(reds.len() / 2);
+                    let far: Vec<f32> = far.iter().rev().copied().collect();
+                    let wide = (width * scale).max(1.0);
+                    assert_side(near, wide, &what);
+                    assert_side(&far, wide, &what);
+                }
+            }
+        }
+        // Two points between two slopes are where the drawing has them.
+        let pixels = Pixels {
+            scale: 1.0,
+            half: 0.5,
+        };
+        let Piece::Figure(figure) = closed(
+            &[
+                (20.3, 20.3),
+                (80.3, 20.3),
+                (95.3, 40.7),
+                (50.2, 60.3),
+                (5.3, 40.7),
+            ],
+            None,
+            None,
+        ) else {
+            unreachable!()
+        };
+        let Some(Outline::Path(segs)) = pixels.outline(&figure.outline, true) else {
+            panic!("a path on pixels");
+        };
+        assert_eq!(segs[0], Seg::Move { x: 20.3, y: 20.5 });
+        assert_eq!(segs[1], Seg::Line { x: 80.3, y: 20.5 });
+        assert_eq!(segs[2], Seg::Line { x: 95.3, y: 40.7 });
+        // With no line, the shape is where the drawing has it.
+        assert_eq!(pixels.outline(&figure.outline, false), None);
+    }
+
+    #[test]
+    fn a_round_corner_leaves_and_comes_along_its_sides() {
+        // A closed shape with one round corner, at its start: the last
+        // curve ends on the first point.
+        let segs = vec![
+            Seg::Move { x: 18.3, y: 10.3 },
+            Seg::Line { x: 90.7, y: 10.3 },
+            Seg::Line { x: 90.7, y: 50.7 },
+            Seg::Line { x: 10.7, y: 50.7 },
+            Seg::Line { x: 10.7, y: 18.3 },
+            Seg::Cubic {
+                x1: 10.7,
+                y1: 14.3,
+                x2: 14.3,
+                y2: 10.3,
+                x: 18.3,
+                y: 10.3,
+            },
+            Seg::Close,
+        ];
+        let pixels = Pixels {
+            scale: 1.0,
+            half: 0.5,
+        };
+        let Some(Outline::Path(segs)) = pixels.outline(&Outline::Path(segs), true) else {
+            panic!("a path on pixels");
+        };
+        let (Seg::Move { x: sx, y: sy }, Seg::Line { x: lx, .. }) = (segs[0], segs[4]) else {
+            unreachable!()
+        };
+        let Seg::Cubic { x1, y2, x, y, .. } = segs[5] else {
+            unreachable!()
+        };
+        assert_eq!((sx, sy, lx), (18.3, 10.5, 10.5));
+        assert_eq!((x, y), (sx, sy));
+        assert!((x1 - lx).abs() < 1e-4 && (y2 - y).abs() < 1e-4);
+    }
+
+    #[test]
+    fn an_arrowhead_is_on_its_line() {
+        let red = author([255, 0, 0, 255]);
+        for scale in [0.5, 1.0, 1.375, 1.7875] {
+            for place in [40.0, 40.3, 40.5, 40.77] {
+                for width in [1.0f32, 1.5, 2.0] {
+                    // To the right, then down.
+                    for down in [false, true] {
+                        let turn = |x: f32, y: f32| if down { (y, x) } else { (x, y) };
+                        let end = 60.3;
+                        let (x, y) = turn(end, place);
+                        let line = along(&[turn(10.0, place), (x, y)], red_line(width));
+                        let points = [(0.0, 0.0), (-2.0, -4.0), (8.0, 0.0), (-2.0, 4.0)]
+                            .map(|(far, aside)| turn(end + far, place + aside));
+                        let Piece::Figure(mut head) = closed(&points, Some(red), None) else {
+                            unreachable!()
+                        };
+                        head.joint = Some(Joint { x, y, width });
+                        let pixmap = painted(&of(vec![line, Piece::Figure(head)], scale), None);
+                        let what = format!("at {place}, scale {scale}, {width} wide, {down}");
+                        // The middle of the ink, through the line and
+                        // through the head.
+                        let middle = |at: f32| {
+                            let pixels = across(&pixmap, at * scale, !down);
+                            let (mut sum, mut all) = (0.0, 0.0);
+                            for (step, color) in pixels.iter().enumerate() {
+                                let ink = f32::from(color.a) / 255.0;
+                                sum += ink * (step as f32 + 0.5);
+                                all += ink;
+                            }
+                            sum / all
+                        };
+                        let off = (middle(30.0) - middle(63.0)).abs();
+                        assert!(off < 0.15, "{what}: {off}");
+                        // No gap where the line meets the head.
+                        let on = across(&pixmap, middle(30.0), down);
+                        let (from, to) = (12.0 * scale, 64.0 * scale);
+                        let whole = on[from as usize..to as usize].iter().all(|c| c.a > 200);
+                        assert!(whole, "{what}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -1341,6 +1603,7 @@ mod tests {
                     dash: None,
                     round: false,
                 }),
+                joint: None,
             })
         };
         let red = author([255, 0, 0, 255]);

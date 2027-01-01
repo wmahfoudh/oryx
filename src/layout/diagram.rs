@@ -280,18 +280,23 @@ impl Diagram {
         })
     }
 
+    /// The width a line is drawn with. On the page it is a pixel at
+    /// least, and in a PDF a point: a thinner one fades on a diagram
+    /// that is scaled down.
+    pub fn thick(&self, width: f32) -> f32 {
+        width.max(1.0 / self.scale)
+    }
+
     /// A line as the painter and the PDF writer draw it, or None for a
     /// line that is not drawn: one with no width, as in SVG, or with
-    /// no opacity. On the page a line is a pixel wide at least, and in
-    /// a PDF a point: a thinner one fades on a diagram that is scaled
-    /// down.
+    /// no opacity.
     pub fn stroke(&self, line: &Line, palette: &Palette) -> Option<Stroke> {
         if line.width.is_nan() || line.width <= 0.0 {
             return None;
         }
         Some(Stroke {
             color: palette.line(line.ink)?,
-            width: line.width.max(1.0 / self.scale),
+            width: self.thick(line.width),
             dash: dash(line, self.scale),
             round: line.round,
         })

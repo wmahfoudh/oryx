@@ -108,16 +108,19 @@ A `Drawing` has its `kind`, its `width`, its `height` and its `shapes`, in paint
 
 | Shape | What it is |
 |---|---|
-| `Figure` | An `Outline` with a fill, a line, or both. The fill is painted first |
+| `Figure` | An `Outline` with a fill, a line, or both. The fill is painted first. `joint` is the end of the line it is set on, when there is one |
 | `Outline::Rect` | A rectangle whose four corners are rounded by `radius` |
 | `Outline::Ellipse` | A center and two radii |
 | `Outline::Path` | Moves, lines, cubic curves and closes. An arc is cubic curves |
 | `Line` | An ink, a width, a dash of two lengths, and whether its ends are `round`. A width of zero is no line |
+| `Joint` | An end of a line of another figure, with the width of that line |
 | `Label` | One piece of text in one style, on one line |
 
 A `Label` has the left end of its baseline (`x`, `y`), its `width` as the measurer answered it, its `size`, and its style: `weight`, `italic`, `underline`. The weight is the number of a font file, 400 for a regular text and 700 for a bold one. A text can have one between the two, and a host whose font has no such face takes the nearest. A line with two styles is two labels or more: one for each part that the measurer answers. `turn` is the angle of the baseline in degrees, clockwise: zero is a text from left to right, and -90 a text that reads upward. `over` is the fill the author wrote under the label, when there is one. `tag` is the tag the measurer gave the part, and zero for a line that the crate set.
 
 A host joins the sides of a path with a miter, cut flat past `MITER` widths of the line, as in SVG. The size of a drawing counts the point of a sharp corner by that rule. A path has no straight side shorter than a thousandth of a unit. A side less than a hundredth of a unit off level or upright is level or upright, so a host can draw it sharp.
+
+A figure at the end of a level or an upright line, such as an arrowhead, has a `joint`. A host that moves such a line to a whole pixel moves the figure as far. A figure on the end of a slope or of a curve has none.
 
 ### The colors
 

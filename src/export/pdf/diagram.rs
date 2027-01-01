@@ -749,12 +749,14 @@ mod tests {
                         dash: None,
                         round: false,
                     }),
+                    joint: None,
                 },
                 // A fill that shows nothing is not written.
                 Figure {
                     outline: boxed,
                     fill: Some(author([0, 0, 255, 0])),
                     line: None,
+                    joint: None,
                 },
             ],
             1.0,
@@ -791,6 +793,7 @@ mod tests {
                     },
                     fill: Some(red),
                     line: None,
+                    joint: None,
                 },
                 Figure {
                     outline: Outline::Ellipse {
@@ -801,6 +804,7 @@ mod tests {
                     },
                     fill: Some(red),
                     line: None,
+                    joint: None,
                 },
                 Figure {
                     outline: Outline::Path(vec![
@@ -814,6 +818,7 @@ mod tests {
                         dash: Some([10.0, 4.0]),
                         round: false,
                     }),
+                    joint: None,
                 },
             ],
             0.5,
@@ -874,6 +879,7 @@ mod tests {
                     },
                     fill: Some(red),
                     line,
+                    joint: None,
                 },
                 Figure {
                     outline: Outline::Ellipse {
@@ -884,22 +890,26 @@ mod tests {
                     },
                     fill: Some(red),
                     line,
+                    joint: None,
                 },
                 Figure {
                     outline: Outline::Path(Vec::new()),
                     fill: None,
                     line,
+                    joint: None,
                 },
                 // A path is read from its first move.
                 Figure {
                     outline: Outline::Path(vec![Seg::Line { x: 9.0, y: 9.0 }]),
                     fill: None,
                     line,
+                    joint: None,
                 },
                 Figure {
                     outline: Outline::Path(vec![Seg::Move { x: 9.0, y: 9.0 }]),
                     fill: None,
                     line,
+                    joint: None,
                 },
                 // A figure with no fill and no line.
                 Figure {
@@ -911,6 +921,7 @@ mod tests {
                     },
                     fill: None,
                     line: None,
+                    joint: None,
                 },
             ],
             1.0,
@@ -941,6 +952,7 @@ mod tests {
                 dash: None,
                 round: false,
             }),
+            joint: None,
         };
         let diagram = of(
             vec![
@@ -971,6 +983,7 @@ mod tests {
             },
             fill: Some(blue),
             line: None,
+            joint: None,
         });
         let label = Text {
             x: 20.0,
@@ -1022,6 +1035,7 @@ mod tests {
                     dash,
                     round,
                 }),
+                joint: None,
             };
             written(&of(vec![figure], 1.0)).0
         };
@@ -1265,6 +1279,7 @@ mod tests {
                     outline,
                     fill,
                     line,
+                    joint: None,
                 })
             });
         let shapes = prop::collection::vec(prop_oneof![4 => figure, 1 => label], 0..8);
@@ -1298,7 +1313,7 @@ mod tests {
                     width: 4.0 / scale,
                     dash: None,
                     round: false,
-                }),
+                }), joint: None,
             };
             let figures: Vec<&Figure> = shapes
                 .iter()
