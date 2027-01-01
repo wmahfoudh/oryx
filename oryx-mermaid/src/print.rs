@@ -5,7 +5,7 @@
 
 use std::fmt::Write as _;
 
-use crate::measure::{Extent, Measure};
+use crate::measure::{Extent, Measure, BOLD};
 use crate::shape::{Drawing, Figure, Ink, Outline, Seg, Shape};
 
 /// A measurer that counts: a character is half its size wide, a tenth
@@ -14,10 +14,10 @@ use crate::shape::{Drawing, Figure, Ink, Outline, Seg, Shape};
 pub(crate) struct ByCount;
 
 impl Measure for ByCount {
-    fn text(&self, text: &str, size: f32, bold: bool, _italic: bool) -> Extent {
+    fn text(&self, text: &str, size: f32, weight: u16, _italic: bool) -> Extent {
         let width = text.chars().count() as f32 * size * 0.5;
         Extent {
-            width: if bold { width * 1.1 } else { width },
+            width: if weight >= BOLD { width * 1.1 } else { width },
             ascent: size * 0.8,
             descent: size * 0.2,
         }
@@ -145,7 +145,7 @@ pub(crate) fn print(drawing: &Drawing) -> String {
                     fnum(label.size)
                 );
                 for (set, word) in [
-                    (label.bold, "bold"),
+                    (label.weight == BOLD, "bold"),
                     (label.italic, "italic"),
                     (label.underline, "underline"),
                 ] {

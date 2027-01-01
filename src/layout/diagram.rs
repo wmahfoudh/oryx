@@ -173,7 +173,8 @@ pub fn layout(
                 // has when the diagram is not scaled down.
                 let how = measure.how(label.tag, &label.text);
                 let (reading, family) = how;
-                let shaped = measure.shaped(&label.text, label.size, label.bold, label.italic, how);
+                let shaped =
+                    measure.shaped(&label.text, label.size, label.weight, label.italic, how);
                 Piece::Label(Text {
                     x: label.x * scale,
                     baseline: label.y * scale,
@@ -366,11 +367,11 @@ struct Fonts<'a> {
     tags: RefCell<Vec<How>>,
 }
 
-type Key = (String, u32, bool, bool, How);
+type Key = (String, u32, u16, bool, How);
 
 impl Fonts<'_> {
     /// The text at `size` units as the shaper places it, in pixels.
-    fn shaped(&self, text: &str, size: f32, bold: bool, italic: bool, how: How) -> Shaped {
+    fn shaped(&self, text: &str, size: f32, weight: u16, italic: bool, how: How) -> Shaped {
         let px = size * self.unit;
         // The shaper refuses a size of zero.
         if !(px.is_finite() && px > 0.0) {
@@ -380,12 +381,12 @@ impl Fonts<'_> {
         *self
             .shaped
             .borrow_mut()
-            .entry((text.to_string(), size.to_bits(), bold, italic, how))
+            .entry((text.to_string(), size.to_bits(), weight, italic, how))
             .or_insert_with(|| {
                 let mut fonts = self.fonts.borrow_mut();
                 let (reading, family) = how;
                 let family = family.unwrap_or(&self.cfg.body_family);
-                shape(&mut fonts, family, text, px, bold, italic, reading)
+                shape(&mut fonts, family, text, px, weight, italic, reading)
             })
     }
 
@@ -481,7 +482,7 @@ impl Fonts<'_> {
             let piece = &pieces[*index];
             let how = (Reading::of_line(level.is_rtl()), *family);
             let text = &piece.text[bytes.clone()];
-            let shaped = self.shaped(text, size, piece.bold, piece.italic, how);
+            let shaped = self.shaped(text, size, piece.weight, piece.italic, how);
             let width = shaped.width / self.unit;
             row.parts.push(Part {
                 piece: *index,
@@ -499,9 +500,9 @@ impl Fonts<'_> {
 }
 
 impl Measure for Fonts<'_> {
-    fn text(&self, text: &str, size: f32, bold: bool, italic: bool) -> Extent {
+    fn text(&self, text: &str, size: f32, weight: u16, italic: bool) -> Extent {
         let how = (Reading::Alone, script_family(text));
-        let shaped = self.shaped(text, size, bold, italic, how);
+        let shaped = self.shaped(text, size, weight, italic, how);
         Extent {
             width: shaped.width / self.unit,
             ascent: shaped.ascent / self.unit,
@@ -532,19 +533,18 @@ fn slanted(italic: bool, family: Option<&'static str>) -> bool {
 }
 
 /// Shapes one line of text as the page's painter shapes a label
-/// (`draw_run`): by its reading, the family by name, the weight the
-/// family has for a bold or a regular text.
+/// (`draw_run`): by its reading, the family by name, the weight of the
+/// family that is the nearest to the one asked.
 fn shape(
     fonts: &mut FontStore,
     family: &str,
     text: &str,
     size: f32,
-    bold: bool,
+    weight: u16,
     italic: bool,
     reading: Reading,
 ) -> Shaped {
-    let asked = if bold { Weight::BOLD } else { Weight::NORMAL };
-    let weight = fonts.weight_for(family, asked);
+    let weight = fonts.weight_for(family, Weight(weight));
     let line = crate::style::fonts::shape(fonts, text, family, size, weight.0, italic, reading);
     Shaped {
         width: line_width(&line.glyphs),
@@ -560,6 +560,7 @@ mod tests {
     use crate::doc::model::Document;
     use crate::style::diagram::Table;
     use crate::style::theme::Theme;
+    use oryx_mermaid::{BOLD, REGULAR};
 
     const PIE: &str = "pie title Time of a key press\n\"Layout\" : 42\n\"Paint\" : 28\n";
 
@@ -571,19 +572,19 @@ mod tests {
     fn a_width_follows_the_size() {
         let mut fonts = FontStore::new();
         let cfg = ViewConfig::default();
-        for (text, bold, italic) in [
-            ("Time of a key press, AV Wa fi", false, false),
-            ("Time of a key press, AV Wa fi", true, false),
-            ("Time of a key press, AV Wa fi", false, true),
-            ("\u{645}\u{631}\u{62d}\u{628}\u{627} \u{628}\u{627}\u{644}\u{639}\u{627}\u{644}\u{645}", false, false),
-            ("\u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{5e2}\u{5d5}\u{5dc}\u{5dd}", true, false),
-            ("42%", false, false),
+        for (text, weight, italic) in [
+            ("Time of a key press, AV Wa fi", REGULAR, false),
+            ("Time of a key press, AV Wa fi", BOLD, false),
+            ("Time of a key press, AV Wa fi", REGULAR, true),
+            ("\u{645}\u{631}\u{62d}\u{628}\u{627} \u{628}\u{627}\u{644}\u{639}\u{627}\u{644}\u{645}", REGULAR, false),
+            ("\u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{5e2}\u{5d5}\u{5dc}\u{5dd}", BOLD, false),
+            ("42%", REGULAR, false),
         ] {
             let name = script_family(text).unwrap_or(&cfg.body_family);
             let alone = Reading::Alone;
-            let large = shape(&mut fonts, name, text, 19.25, bold, italic, alone);
+            let large = shape(&mut fonts, name, text, 19.25, weight, italic, alone);
             for size in [3.1, 7.0, 11.37, 40.0] {
-                let small = shape(&mut fonts, name, text, size, bold, italic, alone);
+                let small = shape(&mut fonts, name, text, size, weight, italic, alone);
                 let scaled = large.width * size / 19.25;
                 assert!(
                     (small.width - scaled).abs() <= 0.001 * scaled,
@@ -746,7 +747,7 @@ mod tests {
                     &cfg.body_family,
                     &label.text,
                     label.size,
-                    false,
+                    REGULAR,
                     false,
                     label.reading,
                 );
@@ -797,6 +798,30 @@ mod tests {
         let first = |diagram: &Diagram| diagram.labels().next().unwrap().size;
         assert_eq!(first(&large), 2.0 * first(&plain));
         assert!((large.width - 2.0 * plain.width).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_weight_the_family_has_not_is_its_nearest() {
+        // The body font of Oryx has a regular and a bold face.
+        let mut fonts = FontStore::new();
+        let cfg = ViewConfig::default();
+        let mut weight = |asked: u16| {
+            let alone = Reading::Alone;
+            shape(
+                &mut fonts,
+                &cfg.body_family,
+                "Dusk",
+                14.0,
+                asked,
+                false,
+                alone,
+            )
+            .weight
+        };
+        assert_eq!(
+            [weight(REGULAR), weight(500), weight(BOLD)],
+            [400, 400, 700]
+        );
     }
 
     #[test]
@@ -888,7 +913,7 @@ mod tests {
                 label.family.unwrap_or(&cfg.body_family),
                 &label.text,
                 label.size,
-                label.weight == 700,
+                label.weight,
                 label.italic,
                 label.reading,
             );
@@ -1055,6 +1080,14 @@ mod tests {
     /// at, its number in its face, the face, its left edge.
     type Glyph = (usize, u16, cosmic_text::fontdb::ID, f32);
 
+    fn weight_of(bold: bool) -> u16 {
+        if bold {
+            BOLD
+        } else {
+            REGULAR
+        }
+    }
+
     /// The glyphs of a line of a diagram, a piece per style: its text,
     /// bold, italic.
     fn glyphs_of_a_diagram(
@@ -1074,7 +1107,7 @@ mod tests {
             .iter()
             .map(|(text, bold, italic)| LinePiece {
                 text,
-                bold: *bold,
+                weight: weight_of(*bold),
                 italic: *italic,
             })
             .collect();
@@ -1083,7 +1116,9 @@ mod tests {
             let (piece, bold, italic) = &pieces[part.piece];
             let text = &piece[part.bytes.clone()];
             let how = measure.how(part.tag, text);
-            let weight = measure.shaped(text, size, *bold, *italic, how).weight;
+            let weight = measure
+                .shaped(text, size, weight_of(*bold), *italic, how)
+                .weight;
             let family = how.1.unwrap_or(&cfg.body_family);
             let shaped = crate::style::fonts::shape(
                 &mut measure.fonts.borrow_mut(),
@@ -1310,7 +1345,7 @@ mod tests {
     fn a_panic_under_the_layout_is_caught() {
         struct Broken;
         impl Measure for Broken {
-            fn text(&self, _: &str, _: f32, _: bool, _: bool) -> Extent {
+            fn text(&self, _: &str, _: f32, _: u16, _: bool) -> Extent {
                 panic!("a measurer that stops")
             }
         }

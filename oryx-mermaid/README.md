@@ -25,7 +25,7 @@ use oryx_mermaid::{draw, Extent, Limits, Measure, Shape};
 struct Fixed;
 
 impl Measure for Fixed {
-    fn text(&self, text: &str, size: f32, _bold: bool, _italic: bool) -> Extent {
+    fn text(&self, text: &str, size: f32, _weight: u16, _italic: bool) -> Extent {
         Extent {
             width: text.chars().count() as f32 * size / 2.0,
             ascent: size * 0.8,
@@ -54,7 +54,7 @@ The crate asks the host two things: how large a text is, and how the pieces of a
 
 ```rust
 pub trait Measure {
-    fn text(&self, text: &str, size: f32, bold: bool, italic: bool) -> Extent;
+    fn text(&self, text: &str, size: f32, weight: u16, italic: bool) -> Extent;
 
     fn line(&self, pieces: &[Piece<'_>], size: f32) -> Row {
         left_to_right(self, pieces, size)
@@ -69,7 +69,7 @@ pub struct Extent {
 
 pub struct Piece<'a> {
     pub text: &'a str,
-    pub bold: bool,
+    pub weight: u16,
     pub italic: bool,
 }
 
@@ -115,7 +115,7 @@ A `Drawing` has its `kind`, its `width`, its `height` and its `shapes`, in paint
 | `Line` | An ink, a width, a dash of two lengths, and whether its ends are `round`. A width of zero is no line |
 | `Label` | One piece of text in one style, on one line |
 
-A `Label` has the left end of its baseline (`x`, `y`), its `width` as the measurer answered it, its `size`, and its style: `bold`, `italic`, `underline`. A line with two styles is two labels or more: one for each part that the measurer answers. `turn` is the angle of the baseline in degrees, clockwise: zero is a text from left to right, and -90 a text that reads upward. `over` is the fill the author wrote under the label, when there is one. `tag` is the tag the measurer gave the part, and zero for a line that the crate set.
+A `Label` has the left end of its baseline (`x`, `y`), its `width` as the measurer answered it, its `size`, and its style: `weight`, `italic`, `underline`. The weight is the number of a font file, 400 for a regular text and 700 for a bold one. A text can have one between the two, and a host whose font has no such face takes the nearest. A line with two styles is two labels or more: one for each part that the measurer answers. `turn` is the angle of the baseline in degrees, clockwise: zero is a text from left to right, and -90 a text that reads upward. `over` is the fill the author wrote under the label, when there is one. `tag` is the tag the measurer gave the part, and zero for a line that the crate set.
 
 A host joins the sides of a path with a miter, cut flat past `MITER` widths of the line, as in SVG. The size of a drawing counts the point of a sharp corner by that rule. A path has no straight side shorter than a thousandth of a unit.
 

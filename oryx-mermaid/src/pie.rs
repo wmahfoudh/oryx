@@ -645,7 +645,7 @@ mod tests {
     struct Wide;
 
     impl Measure for Wide {
-        fn text(&self, text: &str, size: f32, _: bool, _: bool) -> Extent {
+        fn text(&self, text: &str, size: f32, _: u16, _: bool) -> Extent {
             Extent {
                 width: text.chars().count() as f32 * size * 3.0,
                 ascent: size * 0.8,

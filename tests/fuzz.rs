@@ -2076,9 +2076,9 @@ struct CountMeasure {
 }
 
 impl oryx_mermaid::Measure for CountMeasure {
-    fn text(&self, text: &str, size: f32, bold: bool, _italic: bool) -> oryx_mermaid::Extent {
+    fn text(&self, text: &str, size: f32, weight: u16, _italic: bool) -> oryx_mermaid::Extent {
         self.calls.set(self.calls.get() + 1);
-        let width = text.chars().count() as f32 * size * if bold { 0.55 } else { 0.5 };
+        let width = text.chars().count() as f32 * size * if weight == 700 { 0.55 } else { 0.5 };
         let (ascent, descent) = if self.tall { (2.0, 1.0) } else { (0.8, 0.2) };
         let plain = oryx_mermaid::Extent {
             width,
@@ -2198,7 +2198,7 @@ fn check_mermaid(
                         && label.width >= 0.0,
                     "{label:?} of {source:?}"
                 );
-                let extent = measure.text(&label.text, label.size, label.bold, label.italic);
+                let extent = measure.text(&label.text, label.size, label.weight, label.italic);
                 let (sin, cos) = label.turn.to_radians().sin_cos();
                 for (across, down) in [
                     (0.0, -extent.ascent),

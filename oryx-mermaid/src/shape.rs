@@ -10,7 +10,7 @@ use std::f64::consts::{FRAC_PI_2, TAU};
 use crate::error::{Error, Limit};
 use crate::label::{self, Span};
 use crate::limits::Limits;
-use crate::measure::{left_to_right, Measure, Piece};
+use crate::measure::{left_to_right, Measure, Piece, BOLD, REGULAR};
 use crate::Kind;
 
 /// A color the author of a diagram wrote: red, green, blue, opacity.
@@ -142,7 +142,8 @@ pub struct Label {
     pub y: f32,
     pub width: f32,
     pub size: f32,
-    pub bold: bool,
+    /// In the numbers of a font file: 400 is regular, 700 is bold.
+    pub weight: u16,
     pub italic: bool,
     /// A host draws the underline with the label, at the label's place
     /// in the painting order.
@@ -203,7 +204,7 @@ pub(crate) enum Down {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct TextStyle {
     pub size: f64,
-    pub bold: bool,
+    pub weight: u16,
     pub italic: bool,
     pub underline: bool,
     pub ink: Ink,
@@ -214,11 +215,21 @@ impl TextStyle {
     pub(crate) fn of(part: u16, size: f64) -> TextStyle {
         TextStyle {
             size,
-            bold: false,
+            weight: REGULAR,
             italic: false,
             underline: false,
             ink: Ink::of(part),
             over: None,
+        }
+    }
+
+    /// The weight of a piece of the text: bold where its markup says
+    /// so, or the one of the whole text.
+    fn weight_of(&self, span: &Span) -> u16 {
+        if span.bold {
+            BOLD
+        } else {
+            self.weight
         }
     }
 }
@@ -472,7 +483,7 @@ impl<'a> Canvas<'a> {
                     .iter()
                     .map(|span| Piece {
                         text: &span.text,
-                        bold: style.bold || span.bold,
+                        weight: style.weight_of(span),
                         italic: style.italic || span.italic,
                     })
                     .collect();
@@ -597,7 +608,7 @@ impl<'a> Canvas<'a> {
                         y: label_y as f32,
                         width: part.width as f32,
                         size: style.size as f32,
-                        bold: style.bold || span.bold,
+                        weight: style.weight_of(span),
                         italic: style.italic || span.italic,
                         underline: style.underline || span.underline,
                         turn: degrees as f32,
@@ -1143,8 +1154,8 @@ mod tests {
     struct Answers<F: Fn(&[Piece<'_>]) -> Row>(F);
 
     impl<F: Fn(&[Piece<'_>]) -> Row> Measure for Answers<F> {
-        fn text(&self, text: &str, size: f32, bold: bool, italic: bool) -> Extent {
-            ByCount.text(text, size, bold, italic)
+        fn text(&self, text: &str, size: f32, weight: u16, italic: bool) -> Extent {
+            ByCount.text(text, size, weight, italic)
         }
 
         fn line(&self, pieces: &[Piece<'_>], _: f32) -> Row {
@@ -1172,7 +1183,7 @@ mod tests {
             for (index, piece) in pieces.iter().enumerate().rev() {
                 for bytes in [1..2, 0..1] {
                     let width = ByCount
-                        .text(&piece.text[bytes.clone()], 10.0, piece.bold, false)
+                        .text(&piece.text[bytes.clone()], 10.0, piece.weight, false)
                         .width;
                     row.parts.push(Part {
                         piece: index,
@@ -1188,17 +1199,17 @@ mod tests {
             row.extent.descent = 2.0;
             row
         });
-        let found: Vec<(String, f32, f32, bool)> = set("ab<b>cd</b>", &reversed)
+        let found: Vec<(String, f32, f32, u16)> = set("ab<b>cd</b>", &reversed)
             .into_iter()
-            .map(|label| (label.text, label.x, label.width, label.bold))
+            .map(|label| (label.text, label.x, label.width, label.weight))
             .collect();
         let wanted = [
-            ("d", 0.0, 5.5, true),
-            ("c", 5.5, 5.5, true),
-            ("b", 11.0, 5.0, false),
-            ("a", 16.0, 5.0, false),
+            ("d", 0.0, 5.5, BOLD),
+            ("c", 5.5, 5.5, BOLD),
+            ("b", 11.0, 5.0, REGULAR),
+            ("a", 16.0, 5.0, REGULAR),
         ]
-        .map(|(text, x, width, bold)| (text.to_string(), x, width, bold));
+        .map(|(text, x, width, weight)| (text.to_string(), x, width, weight));
         assert_eq!(found, wanted);
         // A shaper can set a part a hair left of the start of its line.
         let hair = Answers(|pieces: &[Piece<'_>]| {
@@ -1344,6 +1355,22 @@ mod tests {
     }
 
     #[test]
+    fn a_text_has_a_weight_and_its_bold_words_are_bold() {
+        let mut canvas = canvas(&ByCount);
+        let name = TextStyle {
+            weight: 500,
+            ..style(10.0)
+        };
+        let block = canvas.block("ab<b>cd</b>", &name);
+        canvas
+            .place(&block, (0.0, 0.0), Across::Start, Down::Top)
+            .unwrap();
+        let drawing = canvas.finish(Kind::Pie, 0.0).unwrap();
+        let weights: Vec<u16> = labels(&drawing).iter().map(|label| label.weight).collect();
+        assert_eq!(weights, [500, BOLD]);
+    }
+
+    #[test]
     fn the_color_of_a_piece_wins_and_the_opacity_and_the_fill_under_a_text_follow_it() {
         let measure = ByCount;
         let mut canvas = framed(&measure);
@@ -1391,7 +1418,7 @@ mod tests {
     struct Tall;
 
     impl Measure for Tall {
-        fn text(&self, text: &str, size: f32, _: bool, _: bool) -> Extent {
+        fn text(&self, text: &str, size: f32, _: u16, _: bool) -> Extent {
             Extent {
                 width: text.chars().count() as f32 * size * 0.5,
                 ascent: size * 2.0,
@@ -1411,9 +1438,9 @@ mod tests {
     struct Counted(Cell<usize>);
 
     impl Measure for Counted {
-        fn text(&self, text: &str, size: f32, bold: bool, italic: bool) -> Extent {
+        fn text(&self, text: &str, size: f32, weight: u16, italic: bool) -> Extent {
             self.0.set(self.0.get() + 1);
-            ByCount.text(text, size, bold, italic)
+            ByCount.text(text, size, weight, italic)
         }
     }
 
@@ -1489,7 +1516,7 @@ mod tests {
     struct Wild;
 
     impl Measure for Wild {
-        fn text(&self, _: &str, _: f32, _: bool, _: bool) -> Extent {
+        fn text(&self, _: &str, _: f32, _: u16, _: bool) -> Extent {
             Extent {
                 width: f32::NAN,
                 ascent: f32::INFINITY,

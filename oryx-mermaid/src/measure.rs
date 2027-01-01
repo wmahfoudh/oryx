@@ -32,11 +32,17 @@ impl Extent {
     }
 }
 
+/// The weight of a text and the one of a bold text, in the numbers of
+/// a font file. A layout asks for a weight between the two for the name
+/// of a box. A host whose font has no such face takes its nearest one.
+pub const REGULAR: u16 = 400;
+pub const BOLD: u16 = 700;
+
 /// One piece of a line of text: a text in one style.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Piece<'a> {
     pub text: &'a str,
-    pub bold: bool,
+    pub weight: u16,
     pub italic: bool,
 }
 
@@ -70,7 +76,7 @@ pub struct Row {
 pub trait Measure {
     /// The extent of `text` on one line at `size`. The text has no line
     /// break and can be empty.
-    fn text(&self, text: &str, size: f32, bold: bool, italic: bool) -> Extent;
+    fn text(&self, text: &str, size: f32, weight: u16, italic: bool) -> Extent;
 
     /// The pieces of one line at `size`, set as the host's shaper sets
     /// them. The order of a line is the shaper's: a line read from
@@ -100,7 +106,7 @@ pub fn left_to_right<M: Measure + ?Sized>(measure: &M, pieces: &[Piece<'_>], siz
     let mut row = Row::default();
     for (index, piece) in pieces.iter().enumerate() {
         let extent = measure
-            .text(piece.text, size, piece.bold, piece.italic)
+            .text(piece.text, size, piece.weight, piece.italic)
             .clean();
         if !piece.text.is_empty() {
             row.parts.push(Part {

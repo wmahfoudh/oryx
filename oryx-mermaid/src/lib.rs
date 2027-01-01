@@ -19,7 +19,7 @@
 //! struct Fixed;
 //!
 //! impl Measure for Fixed {
-//!     fn text(&self, text: &str, size: f32, _bold: bool, _italic: bool) -> Extent {
+//!     fn text(&self, text: &str, size: f32, _weight: u16, _italic: bool) -> Extent {
 //!         Extent {
 //!             width: text.chars().count() as f32 * size / 2.0,
 //!             ascent: size * 0.8,
@@ -50,7 +50,7 @@ mod shape;
 
 pub use error::{Error, Limit, SyntaxKind};
 pub use limits::Limits;
-pub use measure::{left_to_right, Extent, Measure, Part, Piece, Row};
+pub use measure::{left_to_right, Extent, Measure, Part, Piece, Row, BOLD, REGULAR};
 pub use parse::{parse, Parsed};
 pub use shape::{Color, Drawing, Figure, Ink, Label, Line, Outline, Seg, Shape, MITER};
 
