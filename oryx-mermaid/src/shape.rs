@@ -305,6 +305,20 @@ pub(crate) fn circle(cx: f64, cy: f64, r: f64) -> Outline {
 /// so each host draws the corner the canvas counted.
 const SHORTEST_SIDE: f32 = 0.001;
 
+/// How far the two ends of a level or an upright side can be from one
+/// height or from one place, in units. A layout can reach one height by
+/// two computations, a hair apart, and a host draws a level side sharp.
+const HAIR: f32 = 0.01;
+
+/// A number, or the one beside it that it is a hair from.
+fn beside(at: f32, other: f32) -> f32 {
+    if (at - other).abs() < HAIR {
+        other
+    } else {
+        at
+    }
+}
+
 /// Whether two points are too near to be the ends of a side.
 fn near(a: (f32, f32), b: (f32, f32)) -> bool {
     (a.0 - b.0).hypot(a.1 - b.1) < SHORTEST_SIDE
@@ -337,12 +351,14 @@ impl Path {
     }
 
     /// A line to a point. A point nearer than [`SHORTEST_SIDE`] to
-    /// where the path is adds no side.
+    /// where the path is adds no side, and a side less than a [`HAIR`]
+    /// off level or upright is level or upright.
     pub(crate) fn line_to(&mut self, x: f64, y: f64) {
         let to = (x as f32, y as f32);
         if near(self.at, to) {
             return;
         }
+        let to = (beside(to.0, self.at.0), beside(to.1, self.at.1));
         self.at = to;
         self.segs.push(Seg::Line { x: to.0, y: to.1 });
     }
@@ -1699,6 +1715,30 @@ mod tests {
             unreachable!()
         };
         assert_eq!((x, y), (ex, ey));
+    }
+
+    #[test]
+    fn a_side_a_hair_off_level_or_upright_is_level_or_upright() {
+        let hair = 50.304;
+        let mut path = Path::new();
+        path.move_to(10.0, 50.3);
+        path.line_to(60.0, hair);
+        path.line_to(60.004, 90.0);
+        path.arc(50.004, 90.0, 10.0, 0.0, FRAC_PI_2);
+        path.line_to(10.0, 100.004);
+        // A side that is meant to be a slope stays one.
+        path.line_to(40.0, 100.1);
+        let Outline::Path(segs) = path.outline() else {
+            unreachable!()
+        };
+        let line = |x: f32, y: f32| Seg::Line { x, y };
+        assert_eq!(segs[1], line(60.0, 50.3));
+        assert_eq!(segs[2], line(60.0, 90.0));
+        let Seg::Cubic { y, .. } = segs[3] else {
+            unreachable!()
+        };
+        assert_eq!(segs[4], line(10.0, y));
+        assert_eq!(segs[5], line(40.0, 100.1));
     }
 
     #[test]

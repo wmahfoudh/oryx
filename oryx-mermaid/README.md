@@ -117,7 +117,7 @@ A `Drawing` has its `kind`, its `width`, its `height` and its `shapes`, in paint
 
 A `Label` has the left end of its baseline (`x`, `y`), its `width` as the measurer answered it, its `size`, and its style: `weight`, `italic`, `underline`. The weight is the number of a font file, 400 for a regular text and 700 for a bold one. A text can have one between the two, and a host whose font has no such face takes the nearest. A line with two styles is two labels or more: one for each part that the measurer answers. `turn` is the angle of the baseline in degrees, clockwise: zero is a text from left to right, and -90 a text that reads upward. `over` is the fill the author wrote under the label, when there is one. `tag` is the tag the measurer gave the part, and zero for a line that the crate set.
 
-A host joins the sides of a path with a miter, cut flat past `MITER` widths of the line, as in SVG. The size of a drawing counts the point of a sharp corner by that rule. A path has no straight side shorter than a thousandth of a unit.
+A host joins the sides of a path with a miter, cut flat past `MITER` widths of the line, as in SVG. The size of a drawing counts the point of a sharp corner by that rule. A path has no straight side shorter than a thousandth of a unit. A side less than a hundredth of a unit off level or upright is level or upright, so a host can draw it sharp.
 
 ### The colors
 
@@ -143,7 +143,7 @@ Two things come from the author of the diagram:
 - The shapes in their order: a figure can cover a label that comes before it.
 - The underline of a label with the label, along its baseline.
 - No line for a width of zero, or for an ink with no opacity.
-- The round ends of a line past its two ends, and past the ends of each dash: a dash of one unit with round ends is a dot. A dash too short to be seen can be a solid line.
+- The round ends of a line past its two ends, and past the ends of each dash: a dash of one unit with round ends is a dot. A dash too short to be seen can be a solid line, and so can one with no gap.
 - A text at any angle: a label turns about the left end of its baseline.
 
 ## The limits and the errors

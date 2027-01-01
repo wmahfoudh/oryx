@@ -27,8 +27,10 @@ const MARGIN: f32 = 16.0;
 /// The most pixels of the picture a turned label is drawn on.
 const TURNED_MOST: f32 = 16_000_000.0;
 
-/// Paints a diagram, its top left corner at (`x`, `y`) of the pixmap:
-/// the figures and the labels, in the order of the drawing.
+/// Paints a diagram, its top left corner at the pixel nearest to
+/// (`x`, `y`) of the pixmap: the figures and the labels, in the order of
+/// the drawing. From a whole pixel, a diagram is the same picture
+/// wherever it is on the page.
 pub fn paint(
     pixmap: &mut Pixmap,
     fonts: &mut FontStore,
@@ -38,6 +40,7 @@ pub fn paint(
     x: f32,
     y: f32,
 ) {
+    let (x, y) = (nearest(x), nearest(y));
     let mut out = LayoutDoc::default();
     diagram.emit_labels(palette, cfg, x, f64::from(y), 0, &mut out);
     let doc = Document::default();
@@ -63,8 +66,15 @@ pub fn paint(
     }
 }
 
-/// Paints one figure of a diagram whose corner is at (`x`, `y`): its
-/// fill, then its line.
+/// The whole number nearest to a place, the next one for a half. A
+/// place keeps its distance to the pixels on both sides of zero, where
+/// `f32::round` sends a half away from zero.
+fn nearest(at: f32) -> f32 {
+    (at + 0.5).floor()
+}
+
+/// Paints one figure of a diagram whose corner is at the whole pixel
+/// (`x`, `y`): its fill, then its line.
 fn figure(
     pixmap: &mut Pixmap,
     diagram: &Diagram,
@@ -79,7 +89,7 @@ fn figure(
     let mut transform = Transform::from_scale(diagram.scale, diagram.scale).post_translate(x, y);
     let path = if is_square(figure) {
         // The figure is in pixels already, and so is its line.
-        transform = Transform::identity();
+        transform = Transform::from_translate(x, y);
         line = line.map(|line| LineStroke {
             width: line.width * diagram.scale,
             dash: line.dash.map(|dash| dash.map(|on| on * diagram.scale)),
@@ -87,8 +97,6 @@ fn figure(
         });
         let pixels = Pixels {
             scale: diagram.scale,
-            x,
-            y,
             half: line.map_or(0.0, |line| line.width / 2.0),
         };
         outline(&pixels.outline(&figure.outline))
@@ -164,15 +172,13 @@ fn is_square(figure: &Figure) -> bool {
     sides > 0
 }
 
-/// The pixels of a figure whose sides are level and upright: the scale
-/// and the corner of its diagram, and half the width of its line. A
+/// The pixels of a figure whose sides are level and upright, from the
+/// corner of its diagram: the scale, and half the width of its line. A
 /// side that falls between two pixels is two soft rows, and a line of a
 /// pixel is then twice as wide and half as strong. The width stays the
 /// one asked, so that a box and a diamond have the same outline.
 struct Pixels {
     scale: f32,
-    x: f32,
-    y: f32,
     half: f32,
 }
 
@@ -180,12 +186,12 @@ impl Pixels {
     /// The middle of a line, moved half a pixel at most, so that its
     /// left or its top side is between two pixels.
     fn side(&self, at: f32) -> f32 {
-        (at - self.half).round() + self.half
+        nearest(at - self.half) + self.half
     }
 
     /// How far a point moves, and where it is then.
     fn point(&self, x: f32, y: f32) -> ((f32, f32), (f32, f32)) {
-        let (x, y) = (self.x + x * self.scale, self.y + y * self.scale);
+        let (x, y) = (x * self.scale, y * self.scale);
         let to = (self.side(x), self.side(y));
         ((to.0 - x, to.1 - y), to)
     }
@@ -202,9 +208,8 @@ impl Pixels {
                 radius,
             } => {
                 let (_, (left, top)) = self.point(x, y);
-                let right = self.x + (x + width) * self.scale;
-                let bottom = self.y + (y + height) * self.scale;
-                let far = |at: f32| (at + self.half).round() - self.half;
+                let (right, bottom) = ((x + width) * self.scale, (y + height) * self.scale);
+                let far = |at: f32| nearest(at + self.half) - self.half;
                 Outline::Rect {
                     x: left,
                     y: top,
@@ -240,10 +245,10 @@ impl Pixels {
                         let (by, (x, y)) = self.point(x, y);
                         moved = by;
                         Seg::Cubic {
-                            x1: self.x + x1 * self.scale + from.0,
-                            y1: self.y + y1 * self.scale + from.1,
-                            x2: self.x + x2 * self.scale + by.0,
-                            y2: self.y + y2 * self.scale + by.1,
+                            x1: x1 * self.scale + from.0,
+                            y1: y1 * self.scale + from.1,
+                            x2: x2 * self.scale + by.0,
+                            y2: y2 * self.scale + by.1,
                             x,
                             y,
                         }
@@ -625,6 +630,11 @@ mod tests {
 
     /// A pixmap with what `paint` draws of a diagram from its corner.
     fn painted(diagram: &Diagram, ground: Option<Rgba>) -> Pixmap {
+        painted_at(diagram, ground, (0.0, 0.0))
+    }
+
+    /// The same with the corner of the diagram at a place.
+    fn painted_at(diagram: &Diagram, ground: Option<Rgba>, (x, y): (f32, f32)) -> Pixmap {
         let mut fonts = FontStore::new();
         let cfg = ViewConfig::default();
         let theme = Theme::default_dark();
@@ -635,7 +645,7 @@ mod tests {
                 ground.r, ground.g, ground.b, ground.a,
             ));
         }
-        paint(&mut pixmap, &mut fonts, &cfg, diagram, &palette, 0.0, 0.0);
+        paint(&mut pixmap, &mut fonts, &cfg, diagram, &palette, x, y);
         pixmap
     }
 
@@ -1243,6 +1253,54 @@ mod tests {
     }
 
     #[test]
+    fn a_diagram_is_painted_from_a_whole_pixel() {
+        // A box, a slope and a word, at a corner that is a part of a
+        // pixel off: the picture is the one of the nearest pixel.
+        let word = Text {
+            x: 20.3,
+            baseline: 120.6,
+            ink: author([255, 0, 0, 255]),
+            ..title("<u>Under</u>")
+        };
+        let diagram = of(
+            vec![
+                filled(boxed(10.3, 10.6, 40.2, 30.7, 4.0), author([0, 0, 255, 255])),
+                along(&[(60.0, 10.0), (120.0, 50.0)], red_line(1.5)),
+                Piece::Label(word),
+            ],
+            1.1,
+        );
+        let whole = painted_at(&diagram, Some(BLUE), (3.0, 5.0));
+        for corner in [(3.4, 5.4), (2.6, 4.5), (3.49, 4.75)] {
+            let found = painted_at(&diagram, Some(BLUE), corner);
+            assert!(found.data() == whole.data(), "{corner:?}");
+        }
+    }
+
+    #[test]
+    fn a_line_at_the_edge_of_what_is_painted_is_in_one_of_the_two_parts() {
+        // The corner of the diagram is on a pixel, or between two.
+        let corners = [0.0, 0.5];
+        for (width, corner) in [1.0f32, 1.5, 2.0, 3.0]
+            .into_iter()
+            .flat_map(|width| corners.map(|corner| (width, corner)))
+        {
+            for at in [99.0, 99.5, 100.0, 100.5, 101.0] {
+                let level = along(&[(10.0, at), (120.0, at)], red_line(width));
+                let upright = along(&[(at, 10.0), (at, 120.0)], red_line(width));
+                let diagram = of(vec![level, upright], 1.0);
+                let whole = painted_at(&diagram, None, (corner, corner));
+                let below = painted_at(&diagram, None, (corner, corner - 100.0));
+                let right = painted_at(&diagram, None, (corner - 100.0, corner));
+                let rows = across(&whole, 60.0, true);
+                assert_eq!(rows[100..], across(&below, 60.0, true)[..100], "{at}");
+                let columns = across(&whole, 60.0, false);
+                assert_eq!(columns[100..], across(&right, 60.0, false)[..100], "{at}");
+            }
+        }
+    }
+
+    #[test]
     fn a_line_at_an_angle_and_a_filled_path_stay_where_they_are() {
         let slope = along(&[(10.0, 10.0), (90.0, 50.0)], red_line(1.0));
         let pixmap = painted(&of(vec![slope], 1.0), None);
@@ -1371,9 +1429,17 @@ mod tests {
         let label = diagram.labels().next().unwrap();
         let (under, _) = label.underline().unwrap();
         for eighth in 0..8u8 {
-            let x = f32::from(eighth) / 8.0;
+            // The corner of a diagram is on a whole pixel, and a label
+            // can start at any part of one.
+            let by = f32::from(eighth) / 8.0;
+            let mut diagram = diagram.clone();
+            for piece in &mut diagram.shapes {
+                if let Piece::Label(label) = piece {
+                    label.x += by;
+                }
+            }
             let mut out = LayoutDoc::default();
-            diagram.emit_labels(&palette, &cfg, x, 0.0, 0, &mut out);
+            diagram.emit_labels(&palette, &cfg, 0.0, 0.0, 0, &mut out);
             let row = (out.runs[0].baseline + f64::from(under)).floor();
             let line = out.runs.iter().filter(|run| run.size == label.size);
             let (mut from, mut to, mut parts) = (f32::MAX, 0.0f32, 0);
@@ -1388,12 +1454,12 @@ mod tests {
                 diagram.height.ceil() as u32,
             )
             .unwrap();
-            paint(&mut pixmap, &mut fonts, &cfg, &diagram, &palette, x, 0.0);
+            paint(&mut pixmap, &mut fonts, &cfg, &diagram, &palette, 0.0, 0.0);
             let gap = (from.floor() as u32..to.floor() as u32)
                 .find(|column| pixel(&pixmap, *column as f32, row as f32) == CLEAR);
             assert_eq!(
                 gap, None,
-                "{x} px to the right: a column from {from} to {to}"
+                "{by} px to the right: a column from {from} to {to}"
             );
         }
     }

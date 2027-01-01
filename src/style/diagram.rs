@@ -344,15 +344,12 @@ impl Palette {
     /// color does not read takes one that does.
     pub fn text(&self, ink: Ink, over: Option<Color>) -> Option<Rgba> {
         let color = self.color(ink, |part| part.text)?;
-        let over = over
-            .map(|[r, g, b, a]| Rgba { r, g, b, a })
-            .filter(|fill| fill.a > 0);
-        let Some(fill) = over else {
+        let Some([r, g, b, a]) = over else {
             let own = self.parts.get(usize::from(ink.part));
             let under = own.map_or(self.ground, |part| on(part.fill, self.ground));
             return Some(on(color, under));
         };
-        let under = on(fill, self.ground);
+        let under = on(Rgba { r, g, b, a }, self.ground);
         let color = if ink.author.is_some() {
             color
         } else {
@@ -686,8 +683,13 @@ mod tests {
         assert_eq!(on([255, 255, 255, 255]), rgb(200, 0, 0));
         assert_eq!(on([240, 120, 120, 255]), rgb(0, 0, 0));
         assert_eq!(on([0, 0, 120, 255]), rgb(255, 255, 255));
-        // A fill with no opacity leaves the page under the text.
+        // A fill with no opacity leaves the page under the text, and
+        // not the fill of its part: a percentage in the color of the
+        // page takes the one of its text.
         assert_eq!(on([0, 0, 0, 0]), rgb(200, 0, 0));
+        let percent = pie(&["pie slice-1 headings.h1 - surface.background"], &light());
+        let found = percent.text(part("slice-1"), Some([0, 0, 0, 0]));
+        assert_eq!(found, Some(rgb(0, 0, 0)));
         // A soft theme whose text and page both fail on a middle gray:
         // black or white.
         let mut soft = light();

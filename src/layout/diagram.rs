@@ -252,14 +252,14 @@ pub fn paintable(outline: &Outline) -> bool {
     }
 }
 
-/// The dash of a line when a painter can draw it: two lengths, none
-/// negative, and a pixel long together at least at the scale of the
-/// diagram. Any other line is solid. Shorter dashes are not seen, each
-/// one costs its time, and the painter of the page draws no line at all
-/// past a million of them, where a PDF has one.
+/// The dash of a line when a painter can draw it: a dash and a gap, a
+/// pixel long together at least at the scale of the diagram. Any other
+/// line is solid. Dashes with no gap show where they meet. Shorter ones
+/// are not seen, each one costs its time, and the painter of the page
+/// draws no line at all past a million of them, where a PDF has one.
 fn dash(line: &Line, scale: f32) -> Option<[f32; 2]> {
     line.dash
-        .filter(|[dash, gap]| *dash >= 0.0 && *gap >= 0.0)
+        .filter(|[dash, gap]| *dash >= 0.0 && *gap > 0.0)
         .filter(|[dash, gap]| (dash + gap).is_finite() && (dash + gap) * scale >= 1.0)
 }
 
@@ -737,6 +737,7 @@ mod tests {
         assert_eq!(drawn.dash, None);
         for wrong in [
             [0.0, 0.0],
+            [5.0, 0.0],
             [-1.0, 2.0],
             [2.0, -1.0],
             [f32::NAN, 1.0],
