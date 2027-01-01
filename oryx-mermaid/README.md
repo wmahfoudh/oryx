@@ -203,7 +203,7 @@ A pie reads `showData`, a title, its entries, and these keys of the config:
 | `pie.highlightSlice` | The label of a slice that is drawn 5% larger |
 | `themeVariables.pie1` to `pie12` | The colors of the slices |
 | `themeVariables.pieTitleTextColor`, `pieSectionTextColor`, `pieLegendTextColor` | The colors of the title, of the percentages and of the legend |
-| `themeVariables.pieStrokeColor`, `pieOuterStrokeColor` | The colors of the lines between the slices and of the circle |
+| `themeVariables.pieStrokeColor`, `pieOuterStrokeColor` | The colors of the lines between the slices and of the circle. `none` draws no line |
 
 ## Tests
 

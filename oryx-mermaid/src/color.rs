@@ -24,6 +24,16 @@ pub(crate) fn parse(text: &str) -> Option<Color> {
     Some([r, g, b, 255])
 }
 
+/// Reads the color of a fill or of a line: a color, or `none`, which
+/// draws nothing, as in CSS. A text is read with `parse`, where `none`
+/// is no color: the text would disappear.
+pub(crate) fn paint(text: &str) -> Option<Color> {
+    if text.trim().eq_ignore_ascii_case("none") {
+        return Some([0; 4]);
+    }
+    parse(text)
+}
+
 fn parse_hex(hex: &str) -> Option<Color> {
     if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
@@ -248,7 +258,7 @@ const NAMES: &[(&str, u32)] = &[
 
 #[cfg(test)]
 mod tests {
-    use super::{parse, NAMES};
+    use super::{paint, parse, NAMES};
 
     #[test]
     fn reads_the_hex_forms() {
@@ -287,6 +297,13 @@ mod tests {
     }
 
     #[test]
+    fn a_fill_or_a_line_can_be_none() {
+        assert_eq!(paint(" None "), Some([0; 4]));
+        assert_eq!(paint("green"), parse("green"));
+        assert_eq!(paint("nothing"), None);
+    }
+
+    #[test]
     fn refuses_what_is_no_color() {
         for text in [
             "",
@@ -296,6 +313,7 @@ mod tests {
             "#ggg",
             "#é12",
             "reddish",
+            "none",
             "rgb(1, 2)",
             "rgb(1, 2, 3, 4, 5)",
             "rgb(a, b, c)",

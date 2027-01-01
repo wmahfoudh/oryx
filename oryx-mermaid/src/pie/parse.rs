@@ -87,17 +87,16 @@ impl PieDiagram {
         self.legend_position = meta.config.get("pie.legendPosition").cloned();
         self.highlight = meta.config.get("pie.highlightSlice").cloned();
 
-        let written = |name: &str| {
-            let value = meta.config.get(&format!("themeVariables.{name}"))?;
-            color::parse(value)
-        };
+        let written = |name: &str| meta.config.get(&format!("themeVariables.{name}"));
+        let paint = |name: &str| color::paint(written(name)?);
+        let text = |name: &str| color::parse(written(name)?);
         self.colors = PieColors {
-            slices: std::array::from_fn(|slice| written(&format!("pie{}", slice + 1))),
-            title: written("pieTitleTextColor"),
-            percentage: written("pieSectionTextColor"),
-            legend: written("pieLegendTextColor"),
-            line: written("pieStrokeColor"),
-            outline: written("pieOuterStrokeColor"),
+            slices: std::array::from_fn(|slice| paint(&format!("pie{}", slice + 1))),
+            title: text("pieTitleTextColor"),
+            percentage: text("pieSectionTextColor"),
+            legend: text("pieLegendTextColor"),
+            line: paint("pieStrokeColor"),
+            outline: paint("pieOuterStrokeColor"),
         };
     }
 }
@@ -439,6 +438,20 @@ mod tests {
         assert_eq!(p.colors.slices[11], Some([0xe6, 0x39, 0x46, 255]));
         assert_eq!(p.colors.title, Some([1, 2, 3, 255]));
         assert_eq!((p.colors.slices[1], p.colors.line), (None, None));
+    }
+
+    #[test]
+    fn none_is_clear_for_a_slice_and_a_line_and_no_color_for_a_text() {
+        let p = read(
+            "%%{init: {'themeVariables': {'pie2': 'none', 'pieStrokeColor': 'None', \
+             'pieOuterStrokeColor': 'none', 'pieTitleTextColor': 'none', \
+             'pieSectionTextColor': 'none', 'pieLegendTextColor': 'none'}}}%%\npie\n\"A\" : 1\n",
+        );
+        let clear = Some([0; 4]);
+        assert_eq!((p.colors.slices[0], p.colors.slices[1]), (None, clear));
+        assert_eq!((p.colors.line, p.colors.outline), (clear, clear));
+        assert_eq!((p.colors.title, p.colors.percentage), (None, None));
+        assert_eq!(p.colors.legend, None);
     }
 
     #[test]

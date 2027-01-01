@@ -7,10 +7,9 @@
 //! the diagram its color, and paints the shapes as it paints the rest
 //! of its page.
 //!
-//! The parsers and the layouts come from mermaid-svg 0.8.0 by Martin
-//! Mikšaník, under the MIT license in `LICENSE`. mermaid-svg writes
-//! SVG with its own themes and estimates the width of a text from its
-//! characters.
+//! The crate was started from mermaid-svg 0.8.0 by Martin Mikšaník,
+//! under the MIT license in `LICENSE`. `UPSTREAM.md` says what comes
+//! from it, part by part.
 //!
 //! ```
 //! use oryx_mermaid::{draw, Extent, Limits, Measure, Shape};

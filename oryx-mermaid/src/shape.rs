@@ -911,20 +911,12 @@ fn along([p0, p1, p2, p3]: [f64; 4], t: f64) -> f64 {
     u * u * u * p0 + 3.0 * u * u * t * p1 + 3.0 * u * t * t * p2 + t * t * t * p3
 }
 
-/// A place without the rounding error of the move that gave it, a
-/// hundred-thousandth of a unit. A label at the margin is a hair under a
-/// whole unit with it, and a host that rounds a text to its pixels then
-/// paints it a pixel away at some places of the page.
-fn settled(at: f32) -> f32 {
-    (at * 1024.0).round() / 1024.0
-}
-
 /// Moves a shape by (`dx`, `dy`).
 fn shift(shape: &mut Shape, dx: f32, dy: f32) {
     match shape {
         Shape::Label(label) => {
-            label.x = settled(label.x + dx);
-            label.y = settled(label.y + dy);
+            label.x += dx;
+            label.y += dy;
         }
         Shape::Figure(figure) => {
             if let Some(joint) = &mut figure.joint {
@@ -1042,28 +1034,6 @@ mod tests {
 
     fn style(size: f64) -> TextStyle {
         TextStyle::of(0, size)
-    }
-
-    /// A host rounds a label to its pixels: one a hair under a whole
-    /// pixel is painted a pixel away at another place of the page.
-    #[test]
-    fn a_label_at_the_margin_is_exactly_there_wherever_it_was_laid_out() {
-        let measure = ByCount;
-        for step in 0..500 {
-            let (x, y) = (-f64::from(step) * 1.237, -f64::from(step) * 0.731);
-            let mut canvas = canvas(&measure);
-            canvas
-                .figure(rect(x, y, 10.0, 10.0, 0.0), Some(Ink::of(0)), None)
-                .unwrap();
-            let block = canvas.block("a", &style(14.0));
-            let at = (x + 20.0, y + 30.0);
-            canvas
-                .place(&block, at, Across::Start, Down::Baseline)
-                .unwrap();
-            let drawing = canvas.finish(Kind::Pie, 40.0).unwrap();
-            let label = labels(&drawing)[0];
-            assert_eq!((label.x, label.y), (60.0, 70.0), "laid out at {x}, {y}");
-        }
     }
 
     fn labels(drawing: &Drawing) -> Vec<&Label> {

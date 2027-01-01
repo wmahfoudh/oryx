@@ -1959,7 +1959,7 @@ const MERMAID_LINES: &[&str] = &[
     "%%{init: {'pie': {'legendPosition': 'left'}}}%%",
     "%%{init: {'pie': {'legendPosition': 'center', 'donutHole': 0.9}}}%%",
     "%%{init: {'pie': {'highlightSlice': 'A', 'textPosition': 1}}}%%",
-    "%%{init: {'themeVariables': {'pie1': 'green', 'pie2': 'transparent', 'pieSectionTextColor': '#fff'}}}%%",
+    "%%{init: {'themeVariables': {'pie1': 'green', 'pie2': 'transparent', 'pie3': 'none', 'pieSectionTextColor': '#fff'}}}%%",
     "%%{init: {'themeVariables': {'pieStrokeColor': 'rgb(1 2 3 / 50%)', 'pieTitleTextColor': 'red'}}}%%",
     "%%{init: {'pie': {'legendPosition': 'top'",
     "%%{init: {{{{{{{{{{{{{{{{{{{{'a': 1}}}}}}}}}}}}}}}}}}}}%%",
