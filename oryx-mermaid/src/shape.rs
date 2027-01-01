@@ -312,16 +312,13 @@ pub(crate) fn circle(cx: f64, cy: f64, r: f64) -> Outline {
     }
 }
 
-/// The shortest straight side of a path, in units. One painter passes
-/// over a side far shorter than a pixel and joins its two neighbors,
-/// where another draws it as a side: the corner then has another
-/// point, up to two widths of the line away. A path has no such side,
-/// so each host draws the corner the canvas counted.
-const SHORTEST_SIDE: f32 = 0.001;
-
-/// How far the two ends of a level or an upright side can be from one
-/// height or from one place, in units. A layout can reach one height by
-/// two computations, a hair apart, and a host draws a level side sharp.
+/// Two places of a path nearer than this, across or down, are one
+/// place, in units. A layout can reach one place by two computations, a
+/// hair apart, and a host draws a level or an upright side sharp. It
+/// also leaves no side far shorter than a pixel: one painter passes
+/// over such a side and joins its two neighbors, where another draws
+/// it, and the corner then has another point, up to two widths of the
+/// line away.
 const HAIR: f32 = 0.01;
 
 /// A number, or the one beside it that it is a hair from.
@@ -333,15 +330,11 @@ fn beside(at: f32, other: f32) -> f32 {
     }
 }
 
-/// Whether two points are too near to be the ends of a side.
-fn near(a: (f32, f32), b: (f32, f32)) -> bool {
-    (a.0 - b.0).hypot(a.1 - b.1) < SHORTEST_SIDE
-}
-
 /// A path under construction. The layouts count in f64, as mermaid-svg
-/// does, and a shape keeps f32. A layout that reaches one corner by two
-/// computations writes it twice, a hair apart: the path keeps one
-/// point, since no straight side is shorter than [`SHORTEST_SIDE`].
+/// does, and a shape keeps f32. Each straight side, the closing one
+/// too, is level, upright, or a [`HAIR`] off both at least. A point has
+/// the place of the start of its path where it is a hair from it, so
+/// the closing side needs no other rule.
 #[derive(Debug, Default)]
 pub(crate) struct Path {
     segs: Vec<Seg>,
@@ -364,15 +357,25 @@ impl Path {
         });
     }
 
-    /// A line to a point. A point nearer than [`SHORTEST_SIDE`] to
-    /// where the path is adds no side, and a side less than a [`HAIR`]
-    /// off level or upright is level or upright.
+    /// A point of the path, on the place of its start where it is a
+    /// hair from it.
+    fn point(&self, x: f64, y: f64) -> (f32, f32) {
+        (
+            beside(x as f32, self.start.0),
+            beside(y as f32, self.start.1),
+        )
+    }
+
+    /// A line to a point. A point a hair from where the path is, across
+    /// and down, adds no side.
     pub(crate) fn line_to(&mut self, x: f64, y: f64) {
-        let to = (x as f32, y as f32);
-        if near(self.at, to) {
+        let to = self.point(x, y);
+        // A place of the start is a hair from no other place of the
+        // path, so this leaves it as it is.
+        let to = (beside(to.0, self.at.0), beside(to.1, self.at.1));
+        if to == self.at {
             return;
         }
-        let to = (beside(to.0, self.at.0), beside(to.1, self.at.1));
         self.at = to;
         self.segs.push(Seg::Line { x: to.0, y: to.1 });
     }
@@ -398,35 +401,24 @@ impl Path {
             let b = a + step;
             let (sa, ca) = a.sin_cos();
             let (sb, cb) = b.sin_cos();
+            self.at = self.point(cx + r * cb, cy + r * sb);
             self.segs.push(Seg::Cubic {
                 x1: (cx + r * (ca - k * sa)) as f32,
                 y1: (cy + r * (sa + k * ca)) as f32,
                 x2: (cx + r * (cb + k * sb)) as f32,
                 y2: (cy + r * (sb - k * cb)) as f32,
-                x: (cx + r * cb) as f32,
-                y: (cy + r * sb) as f32,
+                x: self.at.0,
+                y: self.at.1,
             });
-            self.at = ((cx + r * cb) as f32, (cy + r * sb) as f32);
             a = b;
         }
     }
 
     /// Closes the path with a side back to its start. A line that ends
-    /// nearer than [`SHORTEST_SIDE`] to the start is taken away, and
-    /// the closing side replaces it. A curve that ends there ends on
-    /// the start.
+    /// on the start is taken away: the closing side replaces it.
     pub(crate) fn close(&mut self) {
-        loop {
-            match self.segs.last_mut() {
-                Some(&mut Seg::Line { x, y }) if near((x, y), self.start) => {
-                    self.segs.pop();
-                }
-                Some(Seg::Cubic { x, y, .. }) if near((*x, *y), self.start) => {
-                    (*x, *y) = self.start;
-                    break;
-                }
-                _ => break,
-            }
+        if self.at == self.start && matches!(self.segs.last(), Some(Seg::Line { .. })) {
+            self.segs.pop();
         }
         self.at = self.start;
         self.segs.push(Seg::Close);
@@ -1732,11 +1724,11 @@ mod tests {
                 wanted.1
             );
         }
-        // A side of a thousandth of a unit or more is a side.
+        // A side of a hundredth of a unit or more is a side.
         let mut short = Path::new();
         short.move_to(0.0, 0.0);
-        short.line_to(0.002, 0.0);
-        short.line_to(0.002, 10.0);
+        short.line_to(0.02, 0.0);
+        short.line_to(0.02, 10.0);
         short.close();
         let Outline::Path(segs) = short.outline() else {
             unreachable!()
@@ -1778,6 +1770,57 @@ mod tests {
         };
         assert_eq!(segs[4], line(10.0, y));
         assert_eq!(segs[5], line(40.0, 100.1));
+    }
+
+    #[test]
+    fn each_side_of_a_closed_path_is_level_or_upright_or_clearly_a_slope() {
+        // A box with one more point on the side that closes it, and
+        // with a round corner before that side. Each point but the first
+        // is on its place, or a hair off it, across and down.
+        let offs = [0.0, 0.0004, -0.006];
+        let (left, top, right, bottom) = (20.3, 20.3, 60.3, 60.3);
+        for case in 0..3u32.pow(8) * 2 {
+            let round = case % 2 == 1;
+            let mut left_of_it = case / 2;
+            let mut off = || {
+                let off = offs[(left_of_it % 3) as usize];
+                left_of_it /= 3;
+                off
+            };
+            let mut path = Path::new();
+            path.move_to(left, top);
+            path.line_to(right + off(), top + off());
+            path.line_to(right + off(), bottom + off());
+            let (x, y) = (left + off(), bottom + off());
+            if round {
+                path.line_to(x + 5.0, y);
+                path.arc(x + 5.0, y - 5.0, 5.0, FRAC_PI_2, TAU / 2.0);
+            } else {
+                path.line_to(x, y);
+            }
+            path.line_to(left + off(), 40.3 + off());
+            path.close();
+            let Outline::Path(segs) = path.outline() else {
+                unreachable!()
+            };
+            let start = (left as f32, top as f32);
+            let mut at = start;
+            for seg in &segs[1..] {
+                let (to, side) = match *seg {
+                    Seg::Line { x, y } => ((x, y), true),
+                    Seg::Cubic { x, y, .. } => ((x, y), false),
+                    Seg::Close => (start, true),
+                    Seg::Move { .. } => unreachable!(),
+                };
+                let far = ((to.0 - at.0).abs(), (to.1 - at.1).abs());
+                if side {
+                    let clear = |far: f32| far == 0.0 || far >= HAIR;
+                    assert!(clear(far.0) && clear(far.1), "{case}: {segs:?}");
+                    assert!(far != (0.0, 0.0), "{case}: {segs:?}");
+                }
+                at = to;
+            }
+        }
     }
 
     #[test]

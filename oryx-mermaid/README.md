@@ -118,7 +118,7 @@ A `Drawing` has its `kind`, its `width`, its `height` and its `shapes`, in paint
 
 A `Label` has the left end of its baseline (`x`, `y`), its `width` as the measurer answered it, its `size`, and its style: `weight`, `italic`, `underline`. The weight is the number of a font file, 400 for a regular text and 700 for a bold one. A text can have one between the two, and a host whose font has no such face takes the nearest. A line with two styles is two labels or more: one for each part that the measurer answers. `turn` is the angle of the baseline in degrees, clockwise: zero is a text from left to right, and -90 a text that reads upward. `over` is the fill the author wrote under the label, when there is one. `tag` is the tag the measurer gave the part, and zero for a line that the crate set.
 
-A host joins the sides of a path with a miter, cut flat past `MITER` widths of the line, as in SVG. The size of a drawing counts the point of a sharp corner by that rule. A path has no straight side shorter than a thousandth of a unit. A side less than a hundredth of a unit off level or upright is level or upright, so a host can draw it sharp.
+A host joins the sides of a path with a miter, cut flat past `MITER` widths of the line, as in SVG. The size of a drawing counts the point of a sharp corner by that rule. A straight side of a path, the closing one too, has a length of a hundredth of a unit at least. One less than a hundredth off level or upright is level or upright, so a host can draw it sharp.
 
 A figure at the end of a level or an upright line, such as an arrowhead, has a `joint`. A host that moves such a line to a whole pixel moves the figure as far. A figure on the end of a slope or of a curve has none.
 
