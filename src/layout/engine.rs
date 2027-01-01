@@ -4932,7 +4932,16 @@ fn place_code_line(
             out.table.push_note(note);
         }
         finish_block(theme, cfg, block, open.frame, height, out, pass, doc);
-        let kept = open.kept.unwrap_or(0..0);
+        // With no unit kept, the place of the empty range still counts: a
+        // slide adds the units before it or after it. It is after the
+        // units that are above the end of the range, as in a replay.
+        let kept = open.kept.unwrap_or_else(|| {
+            let end = pass.retain.map_or(0, |(scroll, viewport_h)| {
+                let range = retain_range(scroll, viewport_h);
+                out.table.lines_over(open.position, units, &range).end
+            });
+            end..end
+        });
         settle_retention(out, pass, &open.counts, kept);
         return;
     }

@@ -12555,6 +12555,53 @@ fn the_window_of_a_page_of_diagrams_is_the_page_laid_out_whole() {
     }
 }
 
+/// A pass keeps the blocks around the view. Where that range starts
+/// under the last row of a block of code, or ends above its first row,
+/// the block is kept with no row, and a view that goes to the block
+/// brings the rows back.
+#[test]
+fn the_rows_of_a_block_at_an_end_of_the_kept_range_come_back() {
+    let mut fonts = fonts();
+    let vh = 200.0;
+    let plain = REFUSED.replace("mermaid", "text");
+    let quoted = |block: &str| format!("> {}", block.replace('\n', "\n> "));
+    for block in [
+        REFUSED.to_string(),
+        plain.clone(),
+        quoted(REFUSED),
+        quoted(&plain),
+    ] {
+        let words = "A paragraph.\n\n";
+        let doc = markdown::parse(format!(
+            "{}{block}\n\n{}",
+            words.repeat(40),
+            words.repeat(50)
+        ));
+        let full = lay_doc(&doc, 700.0, &mut fonts);
+        let code = doc
+            .blocks
+            .iter()
+            .position(|block| matches!(block.kind, BlockKind::CodeBlock { .. }))
+            .expect("the block of code");
+        let span = full.block_span(code).expect("a placed block");
+        // The kept range goes from five views above the view to five
+        // under it.
+        let (above, under) = (DocY::from(5.0 * vh), DocY::from(6.0 * vh));
+        for place in (0..(span.end - span.start) as usize + 8).step_by(3) {
+            let edge = span.start + place as DocY;
+            for (scroll, way) in [(edge + above, -1.0), (edge - under, 1.0)] {
+                let mut lay = windowed_doc(&doc, 700.0, &mut fonts, scroll, vh);
+                for step in [60.0, 300.0, 700.0, 1_000.0] {
+                    let to = scroll + way * step;
+                    let at = format!("{block}\nplace {place}, from {scroll} to {to}");
+                    slide_to(&doc, &mut fonts, &mut lay, to, vh);
+                    assert_band_covered(&lay, &full, &doc, to, vh, &at);
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn a_diagram_is_the_same_with_each_line_end() {
     let mut fonts = fonts();
@@ -12582,11 +12629,15 @@ fn a_diagram_is_the_same_with_each_line_end() {
 /// be: the window and the slides of the window show what the page laid
 /// out whole shows, with the pool and without it, a selection boxes the
 /// diagrams between its ends and no other, and no page of the export
-/// cuts one.
+/// cuts one or leaves its heading alone. Pages cut while the layout
+/// grows are the pages cut at once.
 #[test]
 #[ignore]
 fn fuzz_pages_of_diagrams() {
-    use oryx::export::{paginate::paginate, Orientation, PageGeometry, PageSize};
+    use oryx::export::{
+        paginate::{paginate, Page, Paginator},
+        Orientation, PageGeometry, PageSize,
+    };
     use proptest::prelude::*;
     let long = format!("pie\n\"{}\" : 4\n\"B\" : 2", "a long label ".repeat(9));
     let tall: String = (0..40)
@@ -12616,6 +12667,9 @@ fn fuzz_pages_of_diagrams() {
         width in 180.0f32..1_200.0,
         places in prop::collection::vec(0.0f64..1.0, 1..5),
         ends in (0.0f64..1.0, 0.0f64..1.0),
+        steps in prop::collection::vec(1.0f64..900.0, 1..6),
+        stride in 1usize..30,
+        size in 11.0f32..26.0,
     )| {
         let mut source = String::new();
         for (what, place) in &parts {
@@ -12657,9 +12711,19 @@ fn fuzz_pages_of_diagrams() {
         layout_more(&doc, &theme(), fonts, &mut media, &cfg(), &mut pooled, &mut pass, None);
         for place in &places {
             let scroll = (full.height - DocY::from(vh)).max(0.0) * place;
-            let fresh = windowed_doc(&doc, width, fonts, scroll, vh);
+            let mut fresh = windowed_doc(&doc, width, fonts, scroll, vh);
             prop_assert_eq!(fresh.height.to_bits(), full.height.to_bits());
             assert_band_covered(&fresh, &full, &doc, scroll, vh, "a fresh window");
+            // The view goes up from there before a slide at that place.
+            let mut up = windowed_doc(&doc, width, fonts, scroll, vh);
+            let mut at = scroll;
+            for step in &steps {
+                at = (at - step).max(0.0);
+                slide_to(&doc, fonts, &mut up, at, vh);
+                assert_band_covered(&up, &full, &doc, at, vh, "a window that goes up");
+            }
+            slide_to(&doc, fonts, &mut fresh, scroll, vh);
+            assert_band_covered(&fresh, &full, &doc, scroll, vh, "a slide that goes nowhere");
             slide_to(&doc, fonts, &mut slid, scroll, vh);
             assert_band_covered(&slid, &full, &doc, scroll, vh, "a slid window");
             window_to(&doc, &theme(), fonts, &mut media, &cfg(), &mut pooled, Some(&pool), scroll, vh, true);
@@ -12694,6 +12758,34 @@ fn fuzz_pages_of_diagrams() {
             for image in &page.images {
                 let bottom = image.y + DocY::from(image.height);
                 prop_assert!(image.y >= page.top - 0.5 && bottom <= page.top + content + 1.0);
+            }
+        }
+
+        // The export's own layout, on a page as wide as it is high.
+        let geometry = PageGeometry::new(PageSize::A5, Orientation::Landscape, size);
+        let print = ViewConfig { body_size: size, code_size: size * 0.9, print: true, ..cfg() };
+        let mut media = MediaCache::offline(PathBuf::from("."));
+        let (mut lay, mut pass) = layout_begin(&doc, &print, geometry.width);
+        let mut paginator = Paginator::new();
+        let mut sliced: Vec<Page> = Vec::new();
+        let mut done = false;
+        while !done {
+            for _ in 0..stride {
+                done = done || layout_step(&doc, &theme(), fonts, &mut media, &print, &mut lay, &mut pass);
+            }
+            sliced.extend(paginator.advance(&doc, &lay, &geometry, done));
+        }
+        let pages = paginate(&doc, &lay, &geometry);
+        prop_assert!(sliced == pages, "the pages of a growing layout");
+        let content = DocY::from(geometry.content_height());
+        let heading = |block: usize| matches!(doc.blocks[block].kind, BlockKind::Heading { .. });
+        for pair in pages.windows(2) {
+            let runs = &lay.runs[pair[0].runs.clone()];
+            let alone = pair[0].images.is_empty() && !runs.is_empty() && runs.iter().all(|run| heading(run.block));
+            let first = lay.runs.get(pair[1].runs.start).filter(|_| !pair[1].runs.is_empty()).map_or(DocY::INFINITY, |run| run.y);
+            let next = pair[1].images.first().filter(|image| image.diagram_block().is_some() && image.y < first);
+            if let (true, Some(image)) = (alone, next) {
+                prop_assert!(image.y - pair[0].top > content / 2.0, "a heading is alone on its page");
             }
         }
     });
