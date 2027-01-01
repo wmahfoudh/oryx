@@ -187,6 +187,8 @@ Bug reports and feature ideas are welcome in the [issues](https://github.com/wma
 
 Oryx bundles five fonts: DejaVu Sans for text, Courier Prime for code, STIX Two Math for math, Amiri for Arabic, and David Libre for Hebrew. DejaVu uses the DejaVu Fonts License, while the other four use the SIL Open Font License. Settings (`Ctrl+,`) let you switch text and code fonts to any font installed on your system if you don't like the defaults.
 
+The Mermaid diagrams started from [mermaid-svg](https://crates.io/crates/mermaid-svg) by Martin Mikšaník, under the MIT license. Oryx reads a diagram as [Mermaid](https://github.com/mermaid-js/mermaid) itself does. [UPSTREAM.md](oryx-mermaid/UPSTREAM.md) lists what was taken, what was changed and what is new.
+
 The sample ebook in [examples](examples/) is the [Standard Ebooks](https://standardebooks.org) edition of *The Adventures of Sherlock Holmes*, in the public domain and dedicated under CC0 by its producers. The 8 MB file in the same directory combines Wikipedia articles under CC BY-SA 4.0 with public-domain books from Project Gutenberg, listed in its final section.
 
 <details>

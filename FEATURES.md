@@ -29,6 +29,15 @@ Oryx shows PNG, JPEG, GIF, WebP and SVG images. Images linked by URL are downloa
 
 An image alone in its paragraph is centered, as in a book. `align="left"` or `align="right"` on an `<img>` tag places it, and an image with text on its line stays with the text.
 
+### Diagrams
+
+A `mermaid` code block is shown as its diagram, on the page and in the PDF. Pie charts are drawn (for the moment), with the options of Mermaid: a title, the values in the legend, a hole in the middle, your own colors. The text of a diagram follows the size of the page's text. A diagram wider than the page is scaled down.
+
+If a diagram has a mistake, the block is shown as code, and a line under it says what is wrong. A double click selects a diagram, and a copy gives its source.
+
+> [!WARNING]
+> Oryx blends the colors of the theme to draw the diagrams. A poorly designed theme can make them hard to read.
+
 ### Embedded HTML
 
 Oryx renders the HTML that GitHub allows in a README: tables with or without a header row, collapsible `<details>` sections, HTML headings, lists and quotes, definition lists, blocks aligned left, center or right, images with a set width or height, rows of clickable badges, and inline tags such as `mark`, `kbd` and `small`. Search also looks inside closed sections, and going to a match opens the section. Oryx does not apply CSS and does not show whole HTML pages.
