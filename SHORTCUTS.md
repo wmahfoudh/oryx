@@ -131,7 +131,7 @@ With text selected, typing a bracket, a quote, `*`, `_` or a backtick wraps the 
 | Drop a file on the window | Open it |
 | Drop a folder on the window | Show it in the sidebar |
 | Drop a picture on a markdown file you are editing | Add it to the file |
-| Double click | Select a word and highlight its other occurrences |
+| Double click | Select a word and highlight its other occurrences, or select a diagram |
 | Triple click | Select the paragraph, the line of code or the table cell |
 | `Shift` + click | Extend the selection to the click |
 | Drag over several words on one line | Select them and highlight the other occurrences of the text |
