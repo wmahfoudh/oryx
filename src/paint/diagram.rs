@@ -51,6 +51,9 @@ pub fn paint(
             Shown::Label(label, run) => {
                 let run = &out.runs[run];
                 let row = measures.row(run.size);
+                if !reaches(label, run.size, row, run.baseline, pixmap.height()) {
+                    continue;
+                }
                 let (text, family) = (out.run_text(&doc, run), out.run_family(run));
                 if label.turn == 0.0 {
                     underline(pixmap, label, run);
@@ -62,6 +65,19 @@ pub fn paint(
             }
         }
     }
+}
+
+/// Whether the ink of a label can be on a pixmap of `height` rows, the
+/// start of its baseline at `baseline`. A page is painted a strip at a
+/// time, and to shape a label is most of the cost of a diagram. The ink
+/// is within a row and two text sizes of the baseline: a turned label is
+/// drawn on a picture with a text size of room around its row, and a
+/// mark above or under the letters is given the same. A turned label can
+/// also go its whole length up or down.
+fn reaches(label: &Text, size: f32, row: f32, baseline: DocY, height: u32) -> bool {
+    let along = if label.turn == 0.0 { 0.0 } else { label.width };
+    let reach = DocY::from(along + row + 2.0 * size);
+    baseline + reach >= 0.0 && baseline - reach <= DocY::from(height)
 }
 
 /// The whole number nearest to a place, the next one for a half. A
@@ -789,6 +805,92 @@ mod tests {
                 assert!(picture(by) == first, "{text} at {scale}, {by} pixels away");
             }
         }
+    }
+
+    /// A strip of the page shows the rows the whole picture has there:
+    /// a label outside the strip is left out, and one with a part of its
+    /// ink in the strip is not. The labels have marks above and under
+    /// their letters, and some are turned.
+    #[test]
+    fn a_strip_of_a_diagram_is_a_part_of_the_whole_picture() {
+        let high = "A\u{30a}\u{302}\u{301} g\u{323}\u{331}";
+        let (arabic, hebrew) = (
+            "\u{628}\u{650}\u{633}\u{652}\u{645}",
+            "\u{5e9}\u{5c1}\u{5b8}\u{5dc}",
+        );
+        let mut fonts = FontStore::new();
+        let cfg = ViewConfig::default();
+        let source = format!(
+            "pie title <u>{high}</u> {arabic}\n\"{high}\" : 5\n\"{arabic}\" : 3\n\"{hebrew}\" : 2\n\"Dogs\" : 1\n"
+        );
+        let mut diagram = layout(&mut fonts, &cfg, &source, 4_000.0).unwrap();
+        let turned = [-90.0, 30.0, 45.0, 90.0, 180.0].map(|turn| {
+            Piece::Label(Text {
+                x: 200.0,
+                baseline: 200.0,
+                turn,
+                ..title("<u>Turned</u>")
+            })
+        });
+        // The edge of a curve is smoothed a little differently in a strip,
+        // so the figures are left out.
+        diagram
+            .shapes
+            .retain(|piece| matches!(piece, Piece::Label(_)));
+        diagram.shapes.extend(turned);
+        let theme = Theme::default_dark();
+        let palette = Table::shipped().palette(Kind::Pie, &theme, theme.surface.background);
+        let (width, height) = (diagram.width as u32 + 20, diagram.height as u32 + 40);
+        let mut rows = |from: u32, rows: u32| {
+            let mut pixmap = Pixmap::new(width, rows).unwrap();
+            let y = 20.0 - from as f32;
+            paint(
+                &mut pixmap,
+                &mut fonts,
+                &cfg.measures,
+                &diagram,
+                &palette,
+                10.0,
+                y,
+            );
+            pixmap.take()
+        };
+        let whole = rows(0, height);
+        let row = width as usize * 4;
+        for tall in [1, 7, 60] {
+            for from in (0..height - tall).step_by(tall as usize) {
+                let part = rows(from, tall);
+                let start = from as usize * row;
+                // A label turned by an angle other than a quarter is
+                // smoothed a unit apart in a strip.
+                let same = part
+                    .iter()
+                    .zip(&whole[start..])
+                    .all(|(a, b)| a.abs_diff(*b) <= 1);
+                assert!(same, "{tall} rows from {from}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_label_far_from_a_strip_is_left_out_of_it() {
+        let label = title("Pets");
+        let (size, row, width) = (label.size, 1.5 * label.size, label.width);
+        let near = |turn: f32, baseline: f32| {
+            let label = Text {
+                turn,
+                ..label.clone()
+            };
+            reaches(&label, size, row, f64::from(baseline), 60)
+        };
+        for turn in [0.0, 90.0, 45.0] {
+            assert!(near(turn, 0.0) && near(turn, 30.0) && near(turn, 60.0));
+            assert!(near(turn, -size) && near(turn, 60.0 + size));
+        }
+        let far = 4.0 * size;
+        assert!(!near(0.0, -far) && !near(0.0, 60.0 + far));
+        assert!(near(90.0, -width) && near(-90.0, 60.0 + width));
+        assert!(!near(90.0, -width - far) && !near(-90.0, 60.0 + width + far));
     }
 
     /// The title of a pie as the layout gives it, to place by hand.
