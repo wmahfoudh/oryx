@@ -65,6 +65,7 @@ struct Sheet {
     states: Vec<Ref>,
     objects: Vec<Ref>,
     patterns: Vec<Ref>,
+    shadings: Vec<Ref>,
 }
 
 impl Sheet {
@@ -75,6 +76,7 @@ impl Sheet {
             states: Vec::new(),
             objects: Vec::new(),
             patterns: Vec::new(),
+            shadings: Vec::new(),
         }
     }
 
@@ -93,6 +95,11 @@ impl Sheet {
         self.content
             .set_fill_color_space(ColorSpaceOperand::Pattern)
             .set_fill_pattern(None, Name(name.as_bytes()));
+    }
+
+    fn shade(&mut self, shading: Ref) {
+        let name = name("S", place_of(&mut self.shadings, shading));
+        self.content.shading(Name(name.as_bytes()));
     }
 }
 
@@ -273,6 +280,25 @@ fn blends(group: &Group) -> bool {
     })
 }
 
+/// Whether a shape of a group is painted with a pattern.
+fn has_pattern(group: &Group) -> bool {
+    let tiled = |paint: Option<&Paint>| matches!(paint, Some(Paint::Pattern(_)));
+    group.children().iter().any(|node| {
+        let mut found = match node {
+            Node::Group(group) => has_pattern(group),
+            Node::Path(path) => {
+                tiled(path.fill().map(|fill| fill.paint()))
+                    || tiled(path.stroke().map(|stroke| stroke.paint()))
+            }
+            _ => false,
+        };
+        if !found {
+            node.subroots(|root| found |= has_pattern(root));
+        }
+        found
+    })
+}
+
 impl Writer<'_> {
     fn nodes(&mut self, sheet: &mut Sheet, group: &Group, spot: Spot) {
         for node in group.children() {
@@ -310,12 +336,7 @@ impl Writer<'_> {
         while let Some(clip) = next {
             match one_shape(clip) {
                 Some((path, rule)) => {
-                    trace(&mut sheet.content, &path);
-                    match rule {
-                        FillRule::Winding => sheet.content.clip_nonzero(),
-                        FillRule::EvenOdd => sheet.content.clip_even_odd(),
-                    };
-                    sheet.content.end_path();
+                    clip_to(&mut sheet.content, &path, rule);
                 }
                 None => masks.push((MaskType::Alpha, self.clip(clip, bounds, spot))),
             }
@@ -465,12 +486,14 @@ impl Writer<'_> {
             // A reader can lose the joins of a line whose color is a
             // pattern (Poppler 26): its outline is filled.
             let line = stroke.to_tiny_skia();
+            let (across, down) = spot.picture.get_scale();
+            let fine = self.fine * across.max(down);
             let dashed = line
                 .dash
                 .as_ref()
-                .and_then(|dash| path.data().dash(dash, self.fine));
+                .and_then(|dash| path.data().dash(dash, fine));
             let along = dashed.as_ref().unwrap_or(path.data());
-            if let Some(outline) = along.stroke(&line, self.fine) {
+            if let Some(outline) = along.stroke(&line, fine) {
                 let shape = Shape {
                     path: &outline,
                     rule: FillRule::Winding,
@@ -523,15 +546,17 @@ impl Writer<'_> {
                 self.opacity(sheet, opacity, usvg::BlendMode::Normal);
                 let [r, g, b] = unit(*color);
                 sheet.content.set_fill_rgb(r, g, b);
+                fill_shape(&mut sheet.content, shape);
             }
             Paint::Pattern(pattern) => {
                 let tile = self.tile(pattern, spot);
                 sheet.fill_with(tile);
+                fill_shape(&mut sheet.content, shape);
             }
             Paint::LinearGradient(gradient) => {
                 let axis =
                     Axis::Linear([gradient.x1(), gradient.y1(), gradient.x2(), gradient.y2()]);
-                self.gradient(sheet, gradient, axis, opacity, shape.bounds, spot);
+                self.gradient(sheet, gradient, axis, opacity, shape, spot);
             }
             Paint::RadialGradient(gradient) => {
                 let axis = Axis::Radial {
@@ -539,23 +564,51 @@ impl Writer<'_> {
                     to: (gradient.cx(), gradient.cy()),
                     radius: gradient.r().get(),
                 };
-                self.gradient(sheet, gradient, axis, opacity, shape.bounds, spot);
+                self.gradient(sheet, gradient, axis, opacity, shape, spot);
             }
         }
-        trace(&mut sheet.content, shape.path);
-        match shape.rule {
-            FillRule::Winding => sheet.content.fill_nonzero(),
-            FillRule::EvenOdd => sheet.content.fill_even_odd(),
-        };
         sheet.content.restore_state();
     }
 
     fn tile(&mut self, pattern: &usvg::Pattern, spot: Spot) -> Ref {
         let rect = pattern.rect();
         let turn = pattern.transform().pre_translate(rect.x(), rect.y());
+        let inside = spot.inside(turn);
+        // Poppler (26) reads the numbers of a tile as points: it places
+        // a pattern in the tile by them, and cuts a gradient to the box
+        // they give. So a unit is a point, and a tile with no pattern in
+        // it is written in a square that holds it at any angle.
+        let point = self.fine * POINTS_PER_INCH / MAX_DPI;
+        let (across, down) = inside.picture.get_scale();
+        let mut width = rect.width() * across * point;
+        let mut height = rect.height() * down * point;
+        if !has_pattern(pattern.root()) {
+            width += height;
+            height = width;
+        }
+        let (across, down) = (width / rect.width(), height / rect.height());
+        let grown = Transform::from_scale(across, down);
         let edge = self.edge.take();
         let mut sheet = Sheet::new();
-        self.silhouette(&mut sheet, pattern.root(), spot.inside(turn).fresh());
+        // MuPDF (1.27) starts a tile with the opacity of what it fills,
+        // and would apply it twice. It also draws what goes past the
+        // edge of a turned tile.
+        let opaque = self.object(|chunk, id| {
+            let mut state = chunk.ext_graphics(id);
+            state.non_stroking_alpha(1.0).stroking_alpha(1.0);
+        });
+        sheet.set(opaque);
+        sheet
+            .content
+            .rect(0.0, 0.0, width, height)
+            .clip_nonzero()
+            .end_path();
+        sheet.content.transform(numbers(grown));
+        let place = Spot {
+            sheet: grown,
+            ..inside
+        };
+        self.silhouette(&mut sheet, pattern.root(), place);
         self.edge = edge;
         let data = deflate(&std::mem::replace(&mut sheet.content, Content::new()).finish());
         let fonts = self.named(&sheet);
@@ -564,10 +617,10 @@ impl Writer<'_> {
             tile.filter(Filter::FlateDecode);
             tile.paint_type(PaintType::Colored)
                 .tiling_type(TilingType::ConstantSpacing)
-                .bbox(Rect::new(0.0, 0.0, rect.width(), rect.height()))
-                .x_step(rect.width())
-                .y_step(rect.height())
-                .matrix(numbers(spot.sheet.pre_concat(turn)));
+                .bbox(Rect::new(0.0, 0.0, width, height))
+                .x_step(width)
+                .y_step(height)
+                .matrix(numbers(inside.sheet.pre_scale(1.0 / across, 1.0 / down)));
             list(tile.resources(), &sheet, &fonts);
         })
     }
@@ -578,11 +631,11 @@ impl Writer<'_> {
         gradient: &usvg::BaseGradient,
         axis: Axis,
         opacity: f32,
-        bounds: tiny_skia::Rect,
+        shape: &Shape,
         spot: Spot,
     ) {
         let turn = gradient.transform();
-        let (axis, pieces) = axis.over(gradient.spread_method(), turn, bounds);
+        let (axis, pieces) = axis.over(gradient.spread_method(), turn, shape.bounds);
         let first = gradient.stops()[0].opacity().get();
         let fades = gradient
             .stops()
@@ -600,7 +653,7 @@ impl Writer<'_> {
             let mask = self.object(|chunk, id| {
                 let mut form = chunk.form_xobject(id, &data);
                 form.filter(Filter::FlateDecode);
-                form.bbox(around(bounds));
+                form.bbox(around(shape.bounds));
                 form.group()
                     .transparency()
                     .isolated(true)
@@ -612,12 +665,21 @@ impl Writer<'_> {
             sheet.set(state);
         }
         let colors = self.shading(gradient.stops(), axis, &pieces, false);
+        if self.edge.is_none() {
+            // Poppler (26) places a pattern inside a tile as if the tile
+            // had a pixel per unit: the gradient is drawn in a clip.
+            clip_to(&mut sheet.content, shape.path, shape.rule);
+            sheet.content.transform(numbers(turn));
+            sheet.shade(colors);
+            return;
+        }
         let pattern = self.object(|chunk, id| {
             let mut pattern = chunk.shading_pattern(id);
             pattern.matrix(numbers(spot.sheet.pre_concat(turn)));
             pattern.shading_ref(colors);
         });
         sheet.fill_with(pattern);
+        fill_shape(&mut sheet.content, shape);
     }
 
     /// A gradient along `axis`. `pieces` tells for each length of the
@@ -919,6 +981,7 @@ impl Writer<'_> {
                 let inside = spot.picture.pre_concat(group.transform());
                 affordable(group, inside, area, fine)
             }
+            Node::Image(image) => fine.min(worth(image, spot.picture)),
             _ => fine,
         };
         let side = |length: f32| (length * fine).ceil().max(1.0) as u32;
@@ -1023,6 +1086,22 @@ fn affordable(group: &Group, inside: Transform, area: tiny_skia::Rect, fine: f32
         }
     }
     least
+}
+
+/// The most pixels per unit of the picture a photo needs: its own, and
+/// one at least, as in the window, since some readers show a small photo
+/// as squares when it is enlarged. A photo that must show its squares
+/// has no limit, so that their edges are sharp.
+fn worth(image: &usvg::Image, place: Transform) -> f32 {
+    use usvg::ImageRendering::{CrispEdges, OptimizeSpeed, Pixelated};
+    if matches!(
+        image.rendering_mode(),
+        CrispEdges | OptimizeSpeed | Pixelated
+    ) {
+        return f32::INFINITY;
+    }
+    let (across, down) = place.get_scale();
+    (1.0 / across.min(down)).max(1.0)
 }
 
 /// Glyphs of one face on one line: where the line starts, its text and
@@ -1189,10 +1268,16 @@ impl Axis {
             }
         };
         let reflects = matches!(spread, usvg::SpreadMethod::Reflect);
-        let pieces = (0..count as i64)
+        let pieces: Vec<bool> = (0..count as i64)
             .map(|at| reflects && (first + at).rem_euclid(2) == 1)
             .collect();
-        (axis, pieces)
+        match (axis, &pieces[..]) {
+            // One length that is reversed is the gradient from its end.
+            (Axis::Linear([x1, y1, x2, y2]), [true]) => {
+                (Axis::Linear([x2, y2, x1, y1]), vec![false])
+            }
+            _ => (axis, pieces),
+        }
     }
 }
 
@@ -1293,6 +1378,12 @@ fn list(mut resources: pdf_writer::writers::Resources, sheet: &Sheet, fonts: &[(
             dict.pair(Name(name("X", at).as_bytes()), *id);
         }
     }
+    if !sheet.shadings.is_empty() {
+        let mut dict = resources.shadings();
+        for (at, id) in sheet.shadings.iter().enumerate() {
+            dict.pair(Name(name("S", at).as_bytes()), *id);
+        }
+    }
     if !sheet.patterns.is_empty() {
         let mut dict = resources.patterns();
         for (at, id) in sheet.patterns.iter().enumerate() {
@@ -1300,6 +1391,25 @@ fn list(mut resources: pdf_writer::writers::Resources, sheet: &Sheet, fonts: &[(
         }
     }
     resources.finish();
+}
+
+/// Fills a shape with the paint that is set.
+fn fill_shape(content: &mut Content, shape: &Shape) {
+    trace(content, shape.path);
+    match shape.rule {
+        FillRule::Winding => content.fill_nonzero(),
+        FillRule::EvenOdd => content.fill_even_odd(),
+    };
+}
+
+/// Clips what follows to a path.
+fn clip_to(content: &mut Content, path: &Path, rule: FillRule) {
+    trace(content, path);
+    match rule {
+        FillRule::Winding => content.clip_nonzero(),
+        FillRule::EvenOdd => content.clip_even_odd(),
+    };
+    content.end_path();
 }
 
 fn trace(content: &mut Content, path: &Path) {
@@ -1462,6 +1572,14 @@ mod tests {
                 (op.operator, values.collect())
             })
             .collect()
+    }
+
+    /// The width of the picture on the page, in points.
+    fn points_wide(pdf: &Pdf) -> f32 {
+        let page = pdf.get_page_content(*pdf.get_pages().get(&1).unwrap());
+        let page = Read::decode(&page).unwrap().operations;
+        let at = page.iter().position(|op| op.operator == "Do").unwrap();
+        page[at - 1].operands[0].as_float().unwrap()
     }
 
     fn count(ops: &[(String, Vec<f32>)], operator: &str) -> usize {
@@ -1732,11 +1850,7 @@ mod tests {
         assert!((120.0..150.0).contains(&left), "{placed:?}");
         assert!(left + width <= 201.0, "{placed:?}");
         let wide = images[0].dict.get(b"Width").unwrap().as_i64().unwrap() as f32;
-        let page = pdf.get_page_content(*pdf.get_pages().get(&1).unwrap());
-        let page = Read::decode(&page).unwrap().operations;
-        let at = page.iter().position(|op| op.operator == "Do").unwrap();
-        let points = page[at - 1].operands[0].as_float().unwrap();
-        let wanted = width * points / 200.0 * 300.0 / 72.0;
+        let wanted = width * points_wide(&pdf) / 200.0 * 300.0 / 72.0;
         assert!((wide - wanted).abs() < 2.0, "{wide} for {wanted}");
     }
 
@@ -1768,6 +1882,39 @@ mod tests {
         let wide = "<feMorphology operator=\"dilate\" radius=\"90\"/>";
         assert_eq!(fine(wide, 8.0), 1.0);
         assert_eq!(fine(wide, 0.5), 0.5);
+    }
+
+    /// The width in pixels of a photo of `width` by half that, drawn
+    /// over the whole picture.
+    fn photo(width: u32, attributes: &str) -> i64 {
+        use base64::Engine;
+        let mut pixels = tiny_skia::Pixmap::new(width, width / 2).unwrap();
+        pixels.fill(tiny_skia::Color::from_rgba8(200, 60, 20, 255));
+        let data = base64::engine::general_purpose::STANDARD.encode(pixels.encode_png().unwrap());
+        let pdf = drawn(&format!(
+            "<image width=\"200\" height=\"100\" {attributes} \
+             xlink:href=\"data:image/png;base64,{data}\"/>"
+        ));
+        streams(&pdf, b"Image")[0]
+            .dict
+            .get(b"Width")
+            .unwrap()
+            .as_i64()
+            .unwrap()
+    }
+
+    /// The picture is 200 units wide, and wider than 500 pixels at 300
+    /// per inch on the page.
+    #[test]
+    fn a_photo_has_its_own_pixels() {
+        assert_eq!(photo(400, ""), 400);
+        // A small photo has the pixels of the window's picture.
+        assert_eq!(photo(20, ""), 200);
+        // The pixels of this one are to be seen, with sharp edges.
+        let squares = photo(20, "style=\"image-rendering: pixelated\"");
+        assert!((500..1000).contains(&squares), "{squares}");
+        let large = photo(4000, "");
+        assert_eq!(large, squares);
     }
 
     #[test]
@@ -1828,8 +1975,77 @@ mod tests {
         );
         let tiles = having(&pdf, b"XStep");
         assert_eq!(tiles.len(), 1);
-        assert_eq!(tiles[0].get(b"XStep").unwrap().as_float().unwrap(), 10.0);
+        let value = |v: &Object| v.as_float().unwrap();
+        let step = value(tiles[0].get(b"XStep").unwrap());
+        let matrix = tiles[0].get(b"Matrix").unwrap().as_array().unwrap();
+        assert!((step * value(&matrix[0]) - 10.0).abs() < 1e-3);
         assert_eq!(streams(&pdf, b"Image").len(), 0);
+    }
+
+    /// Poppler places the inner pattern by the numbers of the tile, read
+    /// as points.
+    #[test]
+    fn a_tile_with_a_pattern_in_it_has_a_unit_per_point() {
+        let pdf = drawn(
+            "<pattern id=\"q\" width=\"5\" height=\"4\" patternUnits=\"userSpaceOnUse\">\
+             <rect width=\"3\" height=\"3\" fill=\"red\"/></pattern>\
+             <pattern id=\"p\" width=\"50\" height=\"20\" patternUnits=\"userSpaceOnUse\">\
+             <rect width=\"40\" height=\"10\" fill=\"url(#q)\"/></pattern>\
+             <rect width=\"200\" height=\"100\" fill=\"url(#p)\"/>",
+        );
+        let point = points_wide(&pdf) / 200.0;
+        let mut steps: Vec<[f32; 2]> = having(&pdf, b"XStep")
+            .into_iter()
+            .map(|tile| {
+                [b"XStep", b"YStep"].map(|key| tile.get(key).unwrap().as_float().unwrap() / point)
+            })
+            .collect();
+        steps.sort_by(|one, other| one[0].total_cmp(&other[0]));
+        for (found, wanted) in steps.concat().into_iter().zip([9.0, 9.0, 50.0, 20.0]) {
+            assert!((found - wanted).abs() < 0.1, "{steps:?}");
+        }
+    }
+
+    /// Poppler places a gradient in a tile well when it is drawn in a
+    /// clip, and cuts it to the numbers of the tile's box, in points.
+    /// MuPDF starts a tile with the opacity of what it fills, and draws
+    /// what goes past the edge of a turned tile.
+    #[test]
+    fn a_gradient_in_a_tile_is_drawn_in_a_clip() {
+        let pdf = drawn(
+            "<linearGradient id=\"g\"><stop stop-color=\"red\"/>\
+             <stop offset=\"1\" stop-color=\"blue\"/></linearGradient>\
+             <pattern id=\"p\" width=\"50\" height=\"10\" patternUnits=\"userSpaceOnUse\" \
+             patternTransform=\"rotate(45)\">\
+             <rect width=\"40\" height=\"8\" fill=\"url(#g)\"/></pattern>\
+             <rect width=\"200\" height=\"100\" fill=\"url(#p)\"/>",
+        );
+        let tile = pdf
+            .objects
+            .values()
+            .filter_map(|object| object.as_stream().ok())
+            .find(|stream| stream.dict.has(b"XStep"))
+            .expect("a tile");
+        let ops = ops(tile);
+        assert_eq!(ops[0].0, "gs", "{ops:?}");
+        let states = resources(&pdf, &tile.dict, b"ExtGState");
+        let first = states[0].1.as_dict().unwrap();
+        for key in [b"ca", b"CA"] {
+            assert_eq!(first.get(key).unwrap().as_float().unwrap(), 1.0);
+        }
+        // The clip of the tile, then the one of the gradient.
+        let edge = &ops.iter().find(|(op, _)| op == "re").unwrap().1;
+        assert_eq!(
+            edge[2],
+            tile.dict.get(b"XStep").unwrap().as_float().unwrap()
+        );
+        assert_eq!((count(&ops, "W"), count(&ops, "sh")), (2, 1));
+        assert_eq!(resources(&pdf, &tile.dict, b"Pattern").len(), 0);
+        let point = points_wide(&pdf) / 200.0;
+        for side in [b"XStep", b"YStep"] {
+            let side = tile.dict.get(side).unwrap().as_float().unwrap();
+            assert!((side - 60.0 * point).abs() < 0.1, "{side} of {point}");
+        }
     }
 
     fn gradient(attributes: &str, last: &str) -> Pdf {
@@ -1880,6 +2096,42 @@ mod tests {
             assert_eq!(longest, Some(4), "{spread}");
             assert_eq!(streams(&pdf, b"Image").len(), 0, "{spread}");
         }
+    }
+
+    /// Between 50 and 100 the gradient is reversed: it is written from
+    /// its end.
+    #[test]
+    fn a_shape_in_one_reversed_length_has_its_colors_reversed() {
+        let shape = |spread: &str| {
+            let pdf = drawn(&format!(
+                "<linearGradient id=\"g\" gradientUnits=\"userSpaceOnUse\" x1=\"0\" x2=\"50\" \
+                 spreadMethod=\"{spread}\"><stop stop-color=\"red\"/>\
+                 <stop offset=\"1\" stop-color=\"blue\"/></linearGradient>\
+                 <rect x=\"55\" width=\"40\" height=\"100\" fill=\"url(#g)\"/>"
+            ));
+            axes(&pdf)
+        };
+        assert_eq!(shape("reflect"), [[100.0, 0.0, 50.0, 0.0]]);
+        assert_eq!(shape("repeat"), [[50.0, 0.0, 100.0, 0.0]]);
+    }
+
+    /// A line with a gradient is filled as a shape, whose curves are as
+    /// fine in the units of a small icon as in those of the picture.
+    #[test]
+    fn a_line_with_a_gradient_is_as_round_in_a_small_unit() {
+        let curves = |unit: f32| {
+            let pdf = drawn(&format!(
+                "<linearGradient id=\"g\"><stop stop-color=\"red\"/>\
+                 <stop offset=\"1\" stop-color=\"blue\"/></linearGradient>\
+                 <g transform=\"scale({unit})\"><circle cx=\"{0}\" cy=\"{0}\" r=\"{1}\" \
+                 fill=\"none\" stroke=\"url(#g)\" stroke-width=\"{2}\"/></g>",
+                50.0 / unit,
+                40.0 / unit,
+                8.0 / unit,
+            ));
+            count(&ops(form(&pdf)), "c")
+        };
+        assert_eq!(curves(100.0), curves(1.0));
     }
 
     #[test]
