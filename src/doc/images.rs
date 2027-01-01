@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use image::RgbaImage;
 
 use crate::doc::fetch;
+use crate::layout::diagram::Kept;
 
 /// A local source's path: relative ones resolve against the document's
 /// folder. None for a remote source, which the cache's fetch path owns.
@@ -359,6 +360,8 @@ pub struct MediaCache {
     waker: Option<Waker>,
     /// Set by `offline`: no fetch is started.
     offline: bool,
+    /// The diagrams of the document's `mermaid` blocks.
+    diagrams: Kept,
 }
 
 impl MediaCache {
@@ -385,6 +388,7 @@ impl MediaCache {
             arrivals: Arc::new(Mutex::new(Vec::new())),
             waker: None,
             offline: false,
+            diagrams: Kept::default(),
         }
     }
 
@@ -738,6 +742,11 @@ impl MediaCache {
             return None;
         }
         std::fs::read(path).ok()
+    }
+
+    /// The diagrams laid out so far, which a layout asks for and fills.
+    pub fn diagrams(&mut self) -> &mut Kept {
+        &mut self.diagrams
     }
 
     /// Drops the resized buffers. A new layout pass changes the placed

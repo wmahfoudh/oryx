@@ -40,7 +40,10 @@ impl Parsed {
 /// Reads the source of a diagram.
 pub fn parse(source: &str, limits: &Limits) -> Result<Parsed, Error> {
     if source.len() > limits.source {
-        return Err(Error::Limit(Limit::Source));
+        return Err(Error::Limit(Limit::Source {
+            bytes: source.len(),
+            most: limits.source,
+        }));
     }
     // An editor on Windows can open a file with a byte order mark, which
     // `trim` leaves: it would be read as part of the first word.
@@ -347,7 +350,10 @@ mod tests {
         assert!(super::parse("pie\n'a':1\n", &limits).is_ok());
         assert_eq!(
             super::parse("pie\n'a':12\n", &limits),
-            Err(Error::Limit(Limit::Source))
+            Err(Error::Limit(Limit::Source {
+                bytes: 11,
+                most: 10
+            }))
         );
     }
 }

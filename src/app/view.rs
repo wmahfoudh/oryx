@@ -1868,7 +1868,8 @@ impl View {
 
     /// The search bar shows its current match, whose line is `line_h`
     /// tall with its top at `top`: the view goes to it when it is not
-    /// in view. `asked` says the reader asked for it, by a query typed
+    /// in view. A diagram higher than the view is shown from its top.
+    /// `asked` says the reader asked for it, by a query typed
     /// or a step of the search. It is then their last request, and what
     /// waited before it is dropped. While a request or a step of the
     /// history still waits, a match the measure has not reached cannot
@@ -1876,6 +1877,7 @@ impl View {
     /// part: nothing moves, what waits stays, and the answer is false.
     pub(super) fn show_match(&mut self, page: &Page, top: DocY, line_h: f32, asked: bool) -> bool {
         let view_h = page.view_h;
+        let line_h = line_h.min(view_h);
         let target = top - DocY::from((view_h - line_h) / 2.0);
         let waits = self.waiting() > 0 || self.steps_held != 0;
         if asked && waits && !scroll::reached(target, page.limit(), view_h) {
@@ -3290,15 +3292,12 @@ mod tests {
         fn match_top(&self) -> Option<(DocY, f32)> {
             let lay = self.lay.as_ref()?;
             let m = self.matches.get(self.current)?;
-            let (top, size) = match selection::match_anchor(lay, &self.doc, m) {
-                Some(exact) => exact,
-                None => {
-                    let pos = m.ordered().0;
-                    let top = lay.approx_top_at(pos.block, pos.span, pos.byte)?;
-                    (top, self.cfg.body_size * self.cfg.zoom)
-                }
-            };
-            Some((top, self.cfg.measures.row(size)))
+            selection::match_anchor(lay, &self.doc, m).or_else(|| {
+                let pos = m.ordered().0;
+                let top = lay.approx_top_at(pos.block, pos.span, pos.byte)?;
+                let size = self.cfg.body_size * self.cfg.zoom;
+                Some((top, self.cfg.measures.row(size)))
+            })
         }
 
         /// `App::scroll_match_into_view` for a match the reader asked

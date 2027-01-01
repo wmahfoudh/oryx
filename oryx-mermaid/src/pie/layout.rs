@@ -1339,7 +1339,7 @@ mod tests {
         };
         assert_eq!(
             draw(&p, &ByCount, &limits),
-            Err(Error::Limit(Limit::Shapes))
+            Err(Error::Limit(Limit::Shapes { most: 5 }))
         );
     }
 

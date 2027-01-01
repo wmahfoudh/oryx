@@ -435,7 +435,7 @@ impl Path {
 pub(crate) struct Canvas<'a> {
     measure: &'a dyn Measure,
     shapes: Vec<Shape>,
-    room: usize,
+    most: usize,
     /// The box of what was drawn: left, top, right, bottom.
     reach: Option<[f64; 4]>,
 }
@@ -445,7 +445,7 @@ impl<'a> Canvas<'a> {
         Canvas {
             measure,
             shapes: Vec::new(),
-            room: limits.shapes,
+            most: limits.shapes,
             reach: None,
         }
     }
@@ -455,8 +455,8 @@ impl<'a> Canvas<'a> {
     /// too large to place, and a text with no size: a layout passes
     /// the error on and stops.
     fn push(&mut self, shape: Shape, covers: Option<[f64; 4]>) -> Result<(), Error> {
-        if self.shapes.len() >= self.room {
-            return Err(Error::Limit(Limit::Shapes));
+        if self.shapes.len() >= self.most {
+            return Err(Error::Limit(Limit::Shapes { most: self.most }));
         }
         if !sound(&shape) || covers.is_some_and(|covers| !covers.iter().all(|v| v.is_finite())) {
             return Err(Error::Limit(Limit::Size));
@@ -1520,12 +1520,12 @@ mod tests {
         assert_eq!(canvas.figure(square(), Some(Ink::of(0)), None), Ok(()));
         assert_eq!(
             canvas.figure(square(), Some(Ink::of(0)), None),
-            Err(Error::Limit(Limit::Shapes))
+            Err(Error::Limit(Limit::Shapes { most: 2 }))
         );
         let block = canvas.block("a", &style(10.0));
         assert_eq!(
             canvas.place(&block, (0.0, 0.0), Across::Start, Down::Top),
-            Err(Error::Limit(Limit::Shapes))
+            Err(Error::Limit(Limit::Shapes { most: 2 }))
         );
         // The two shapes it took are a drawing.
         assert_eq!(canvas.finish(Kind::Pie, 0.0).unwrap().shapes.len(), 2);

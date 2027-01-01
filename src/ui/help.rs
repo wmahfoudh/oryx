@@ -1747,19 +1747,24 @@ mod tests {
         let places: Vec<_> = lay
             .images
             .iter()
-            .filter(|place| place.src.starts_with("help:icon/"))
+            .filter(|place| place.src().is_some_and(|src| src.starts_with("help:icon/")))
             .collect();
         assert_eq!(
             places
                 .iter()
-                .map(|place| place.src.clone())
+                .map(|place| place.src().unwrap().to_string())
                 .collect::<Vec<_>>(),
             Icon::ALL.map(icon_address),
             "each icon, in the bar's order"
         );
         let side = ICON_SHOWN as f32 * cfg.body_size * cfg.zoom / 22.0;
         for place in places {
-            assert_eq!((place.width, place.height), (side, side), "{}", place.src);
+            assert_eq!(
+                (place.width, place.height),
+                (side, side),
+                "{:?}",
+                place.src()
+            );
             let (top, bottom) = (place.y, place.y + f64::from(place.height));
             let on_its_line: Vec<_> = lay
                 .runs
@@ -1768,13 +1773,13 @@ mod tests {
                 .collect();
             assert!(
                 on_its_line.iter().any(|run| run.x + run.width <= place.x),
-                "no words before {}",
-                place.src
+                "no words before {:?}",
+                place.src()
             );
             assert!(
                 on_its_line.iter().any(|run| run.x >= place.x + place.width),
-                "no meaning after {}",
-                place.src
+                "no meaning after {:?}",
+                place.src()
             );
         }
     }

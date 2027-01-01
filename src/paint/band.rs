@@ -7,7 +7,7 @@ use tiny_skia::{Pixmap, Rect, Transform};
 
 use crate::doc::images::MediaCache;
 use crate::doc::model::Document;
-use crate::layout::{relative_y, DecoRect, DocY, LayoutDoc, MathGlyph, TextRun};
+use crate::layout::{relative_y, DecoRect, DocY, LayoutDoc, MathGlyph, Placed, TextRun};
 use crate::style::fonts::{shape_part, FontStore};
 use crate::style::theme::{Rgba, Theme};
 
@@ -116,7 +116,39 @@ pub fn band_numbered(
         if image.y + DocY::from(image.height) < y_top || image.y > band_bottom {
             continue;
         }
-        blit_image(&mut pixmap, media, image, y_top);
+        match &image.what {
+            Placed::File(src) => blit_image(&mut pixmap, media, image, src, y_top),
+            Placed::Diagram {
+                diagram, palette, ..
+            } => super::diagram::paint(
+                &mut pixmap,
+                fonts,
+                &layout.measures(),
+                diagram,
+                palette,
+                image.x,
+                relative_y(image.y, y_top),
+            ),
+            Placed::Note { note, .. } => {
+                let measures = layout.measures();
+                for run in &note.text.runs {
+                    let (word, own) = note.text.run_word(doc, run);
+                    let run = TextRun {
+                        x: image.x + run.x,
+                        ..run.clone()
+                    };
+                    draw_run(
+                        &mut pixmap,
+                        fonts,
+                        &run,
+                        (&word, own),
+                        note.text.run_family(&run),
+                        measures.row(run.size),
+                        y_top - image.y,
+                    );
+                }
+            }
+        }
     }
 
     let measures = layout.measures();
@@ -168,11 +200,12 @@ fn blit_image(
     pixmap: &mut Pixmap,
     media: &mut MediaCache,
     image: &crate::layout::ImagePlace,
+    src: &str,
     y_top: DocY,
 ) {
     let tw = image.width.round().max(1.0) as u32;
     let th = image.height.round().max(1.0) as u32;
-    let Some(rgba) = media.scaled(&image.src, tw, th) else {
+    let Some(rgba) = media.scaled(src, tw, th) else {
         return;
     };
     let pw = pixmap.width() as i32;
@@ -495,6 +528,147 @@ mod tests {
         );
         assert_eq!(pixels[300 * 400 + 200], packed(theme.blocks.code_bg));
         assert_eq!(pixels[599 * 400 + 200], packed(theme.blocks.code_bg));
+    }
+
+    /// A page of text, a diagram, and one that is refused.
+    fn diagram_page() -> (Document, LayoutDoc, FontStore, MediaCache) {
+        let doc = crate::doc::markdown::parse(
+            "Text.\n\n```mermaid\npie\n\"A\" : 3\n\"B\" : 1\n```\n\n\
+             ```mermaid\npie\n\"A\" : -1\n```\n",
+        );
+        let mut fonts = FontStore::new();
+        let mut media = MediaCache::offline(PathBuf::from("."));
+        let theme = Theme::default_dark();
+        let cfg = ViewConfig::default();
+        let lay = layout(&doc, &theme, &mut fonts, &mut media, &cfg, 900.0);
+        (doc, lay, fonts, media)
+    }
+
+    #[test]
+    fn a_diagram_is_painted_at_its_place_over_the_selection() {
+        let (doc, lay, mut fonts, mut media) = diagram_page();
+        let theme = Theme::default_dark();
+        let place = lay
+            .images
+            .iter()
+            .find(|image| image.diagram_block().is_some());
+        let place = place.expect("a diagram");
+        let Placed::Diagram {
+            diagram, palette, ..
+        } = &place.what
+        else {
+            panic!("a diagram");
+        };
+        let lit = DecoRect::fill(
+            place.x,
+            place.y,
+            place.width,
+            DocY::from(place.height),
+            theme.ui.selection_bg,
+        );
+        // The band starts above the diagram, then inside it.
+        for (y_top, extra) in [
+            (0.0, None),
+            (place.y.floor() + 101.0, None),
+            (20.0, Some(lit)),
+        ] {
+            let extra: Vec<DecoRect> = extra.into_iter().collect();
+            let pixels = band(
+                &lay, &doc, &theme, &mut fonts, &mut media, &extra, y_top, 900, 700,
+            );
+            let mut alone = Pixmap::new(900, 700).unwrap();
+            let bg = theme.surface.background;
+            alone.fill(tiny_skia::Color::from_rgba8(bg.r, bg.g, bg.b, 255));
+            if !extra.is_empty() {
+                let mut empty = lay_of_nothing(&mut fonts, &mut media);
+                empty.rects = extra;
+                let under = band(
+                    &empty,
+                    &doc,
+                    &theme,
+                    &mut fonts,
+                    &mut media,
+                    &[],
+                    y_top,
+                    900,
+                    700,
+                );
+                for (pixel, color) in alone.pixels_mut().iter_mut().zip(under) {
+                    let [_, r, g, b] = color.to_be_bytes();
+                    *pixel = tiny_skia::ColorU8::from_rgba(r, g, b, 255).premultiply();
+                }
+            }
+            let top = relative_y(place.y, y_top);
+            super::super::diagram::paint(
+                &mut alone,
+                &mut fonts,
+                &lay.measures(),
+                diagram,
+                palette,
+                place.x,
+                top,
+            );
+            let (from, to) = (top.max(0.0).ceil() as u32, (top + place.height) as u32);
+            let mut drawn = 0;
+            for y in from..to.min(700) {
+                for x in 0..900 {
+                    let want = alone.pixel(x, y).unwrap();
+                    let want = crate::paint::pixel(want.red(), want.green(), want.blue());
+                    assert_eq!(pixels[(y * 900 + x) as usize], want, "{x} {y} at {y_top}");
+                    drawn += usize::from(want != packed(bg));
+                }
+            }
+            assert!(drawn > 20_000, "{drawn} pixels of a diagram at {y_top}");
+        }
+    }
+
+    /// A layout with nothing on it, to hold the rectangles of a test.
+    fn lay_of_nothing(fonts: &mut FontStore, media: &mut MediaCache) -> LayoutDoc {
+        let doc = crate::doc::markdown::parse("");
+        let theme = Theme::default_dark();
+        layout(&doc, &theme, fonts, media, &ViewConfig::default(), 900.0)
+    }
+
+    #[test]
+    fn the_reason_of_a_refused_diagram_is_painted_under_its_panel() {
+        let (doc, lay, mut fonts, mut media) = diagram_page();
+        let theme = Theme::default_dark();
+        let note = lay.images.last().expect("a note");
+        assert!(matches!(note.what, Placed::Note { .. }));
+        for above in [40.0, 400.0] {
+            let y_top = note.y - above;
+            let pixels = band(
+                &lay,
+                &doc,
+                &theme,
+                &mut fonts,
+                &mut media,
+                &[],
+                y_top,
+                900,
+                600,
+            );
+            // The rows and the columns with ink, under the panel.
+            let bg = packed(theme.surface.background);
+            let from = above as usize;
+            let inked: Vec<(usize, usize)> = (from..600)
+                .flat_map(|y| (0..900).map(move |x| (x, y)))
+                .filter(|(x, y)| pixels[y * 900 + x] != bg)
+                .collect();
+            let low = inked.iter().map(|(_, y)| *y).max().expect("ink");
+            let high = inked.iter().map(|(_, y)| *y).min().unwrap();
+            let left = inked.iter().map(|(x, _)| *x).min().unwrap() as f32;
+            let right = inked.iter().map(|(x, _)| *x).max().unwrap() as f32;
+            assert!(high >= from && low <= from + note.height.ceil() as usize);
+            assert!(low - high > 8, "the height of a line of text");
+            assert!((left - note.x).abs() < 3.0, "{left}");
+            assert!((right - note.x - note.width).abs() < 4.0, "{right}");
+            // It is in the color of a comment.
+            let muted = theme.syntax.comment;
+            assert!(inked
+                .iter()
+                .any(|(x, y)| pixels[y * 900 + x] == packed(muted)));
+        }
     }
 
     #[test]

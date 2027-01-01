@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cosmic_text::{
@@ -12,7 +13,8 @@ use cosmic_text::{
 
 use crate::style::fonts::line_width;
 
-use super::metrics;
+use super::diagram::{Diagram, Refused};
+use super::{length_f32, metrics};
 use crate::doc::frontmatter::{web_address, FrontMatter, Piece as FrontPiece, Row as FrontRow};
 use crate::doc::images::MediaCache;
 use crate::doc::model::{
@@ -21,6 +23,7 @@ use crate::doc::model::{
 };
 use crate::layout::pool::{Job, ShapeCtx, StepKey, Work};
 use crate::layout::DocY;
+use crate::style::diagram::{quote_ground, Palette, Table};
 use crate::style::fonts::{FontStore, Reading, BODY_FAMILY, CODE_FAMILY};
 use crate::style::highlight::{SyntaxRole, LONG_LINE};
 use crate::style::theme::{Rgba, Theme};
@@ -440,8 +443,10 @@ struct BlockEntry {
     height: DocY,
     /// Quote decoration top; NaN when the block paints no quote panel.
     deco_top: DocY,
-    /// The pad under the block's emission that its quote panel covers:
-    /// the last block of a panel has it, the others zero.
+    /// What the block has under its emission, zero for most. A `mermaid`
+    /// block with no diagram has the line that says why and the gap
+    /// above it (`ENTRY_NOTE`). The last block of a quote's panel has the
+    /// panel's pad (`ENTRY_ENDS_PANEL`), under that line.
     tail: f32,
     /// Code blocks: the line height every unwrapped line advances by,
     /// and the panel padding above the first line.
@@ -453,11 +458,23 @@ struct BlockEntry {
     flags: u8,
 }
 
+/// The text size of the line under a `mermaid` block with no diagram, as
+/// a share of the page's. A footnote has the same.
+const NOTE_SIZE: f32 = 0.85;
+
 /// The block emitted nothing: `block_metrics` answered None.
 const ENTRY_SILENT: u8 = 1;
 const ENTRY_CODE: u8 = 2;
 /// The block opened its alert region and carries the bold title line.
 const ENTRY_ALERT_TITLE: u8 = 4;
+/// A `mermaid` block shown as its diagram: a code block of the model
+/// with no line on the page.
+const ENTRY_DRAWN: u8 = 8;
+/// The line that says why a `mermaid` block has no diagram is under its
+/// panel.
+const ENTRY_NOTE: u8 = 16;
+/// The block ends the panel of its quote.
+const ENTRY_ENDS_PANEL: u8 = 32;
 
 impl BlockEntry {
     /// The bottom of the block's own emission, decorations included:
@@ -895,13 +912,24 @@ impl BlockTable {
         self.entries.push(entry);
     }
 
-    /// Backfills what only the block's tail knows: its shaped height
-    /// and, when quoted, its decoration top and the pad under it.
-    fn finish(&mut self, height: DocY, deco_top: DocY, tail: f32) {
+    /// Backfills what only the end of the block knows: its shaped height
+    /// and, when quoted, its decoration top and the pad its panel ends
+    /// with.
+    fn finish(&mut self, height: DocY, deco_top: DocY, panel_pad: Option<f32>) {
         let entry = self.entries.last_mut().expect("a block was placed");
         entry.height = height;
         entry.deco_top = deco_top;
-        entry.tail = tail;
+        if let Some(pad) = panel_pad {
+            entry.tail += pad;
+            entry.flags |= ENTRY_ENDS_PANEL;
+        }
+    }
+
+    /// Records the line under the panel of the block being placed.
+    fn push_note(&mut self, height: f32) {
+        let entry = self.entries.last_mut().expect("a block was placed");
+        entry.tail = height;
+        entry.flags |= ENTRY_NOTE;
     }
 
     /// Records a code line taller than its block's line height. The
@@ -1712,6 +1740,37 @@ impl LayoutDoc {
         Some(entry.y..entry.bottom().max(entry.y))
     }
 
+    /// Whether the page shows the code block `block` as a diagram: it
+    /// has no line there, and is one box. False before the pass places
+    /// the block.
+    pub fn draws(&self, block: usize) -> bool {
+        self.block_position(block)
+            .is_some_and(|position| self.table.entries[position].flags & ENTRY_DRAWN != 0)
+    }
+
+    /// Whether each line of the code block `block` is placed by itself:
+    /// its lines answer for a source offset, and the page shows them. A
+    /// block shown as its diagram is placed whole, as a picture is.
+    pub fn places_lines(&self, doc: &Document, block: usize) -> bool {
+        matches!(
+            &doc.blocks[block].kind,
+            BlockKind::CodeBlock { lines, .. } if !lines.is_empty() && lines.has_rows()
+        ) && !self.draws(block)
+    }
+
+    /// The diagrams that touch `[y0, y1]`, in the order of the page.
+    pub fn diagrams_in(&self, y0: DocY, y1: DocY) -> impl Iterator<Item = &ImagePlace> {
+        let (head, tail) = self.images_in(y0, y1);
+        self.images[head]
+            .iter()
+            .chain(&self.images[tail])
+            .filter(move |image| {
+                image.diagram_block().is_some()
+                    && image.y <= y1
+                    && image.y + DocY::from(image.height) >= y0
+            })
+    }
+
     /// The top of the quote panel that `block` opens, a pad above the
     /// block's first line. None for a block that goes on with the panel
     /// of the block before it, outside a quote, and before the pass has
@@ -1729,7 +1788,7 @@ impl LayoutDoc {
     /// the block.
     pub fn panel_end(&self, block: usize) -> Option<DocY> {
         let entry = &self.table.entries[self.block_position(block)?];
-        (entry.tail > 0.0).then(|| entry.bottom())
+        (entry.flags & ENTRY_ENDS_PANEL != 0).then(|| entry.bottom())
     }
 
     /// Where the first glyph of line `line` of code block `block`
@@ -1873,16 +1932,73 @@ pub struct LineSeat {
     pub height: f32,
 }
 
-/// One image scaled and positioned in the document.
+/// What is placed whole at one place of the page.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Placed {
+    /// A picture, by its source in the media cache.
+    File(String),
+    /// The diagram of the code block `block`, with its colors.
+    Diagram {
+        diagram: Arc<Diagram>,
+        palette: Arc<Palette>,
+        block: usize,
+    },
+    /// The line under the code block `block`, which says why it has no
+    /// diagram.
+    Note { note: Arc<Note>, block: usize },
+}
+
+/// A text placed whole, outside the runs of the page: a selection and a
+/// search do not see it.
+#[derive(Debug)]
+pub struct Note {
+    /// The runs, from the top left corner of the text.
+    pub text: LayoutDoc,
+}
+
+impl PartialEq for Note {
+    fn eq(&self, other: &Note) -> bool {
+        self.text.side == other.text.side && self.text.runs == other.text.runs
+    }
+}
+
+/// A picture, a diagram or a note scaled and positioned in the document.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImagePlace {
-    pub src: String,
+    pub what: Placed,
     pub x: f32,
     pub y: DocY,
     pub width: f32,
     pub height: f32,
     /// Click target when the image is wrapped in a link.
     pub link: Option<String>,
+}
+
+impl ImagePlace {
+    /// The source of a picture, None for a diagram and a note.
+    pub fn src(&self) -> Option<&str> {
+        match &self.what {
+            Placed::File(src) => Some(src),
+            Placed::Diagram { .. } | Placed::Note { .. } => None,
+        }
+    }
+
+    /// The block of a diagram, None for the others.
+    pub fn diagram_block(&self) -> Option<usize> {
+        match self.what {
+            Placed::Diagram { block, .. } => Some(block),
+            Placed::File(_) | Placed::Note { .. } => None,
+        }
+    }
+
+    /// The block of a diagram or of a note. None for a picture, which
+    /// can be a part of a line of text.
+    pub fn block(&self) -> Option<usize> {
+        match self.what {
+            Placed::Diagram { block, .. } | Placed::Note { block, .. } => Some(block),
+            Placed::File(_) => None,
+        }
+    }
 }
 
 /// The first slice at open: the same budget highlighting gets, which
@@ -2618,6 +2734,8 @@ struct OpenCode {
     kept: Option<Range<usize>>,
     /// Element state at the block's start, for dropping it whole.
     counts: ElementCounts,
+    /// Why a `mermaid` block has no diagram, the line under its panel.
+    refused: Option<Refused>,
 }
 
 impl OpenCode {
@@ -2914,7 +3032,7 @@ fn layout_comic(
             }
         };
         out.images.push(ImagePlace {
-            src: path.clone(),
+            what: Placed::File(path.clone()),
             x,
             y,
             width: w,
@@ -3024,6 +3142,13 @@ fn pool_top_up(doc: &Document, out: &mut LayoutDoc, pass: &mut LayoutPass) {
     while backlog < window && pass.seed_position < pass.order.len() {
         let index = pass.order[pass.seed_position];
         let block = &doc.blocks[index];
+        // A block that asks for a diagram has lines to shape only when
+        // its source gives none, which the pass knows when it places it.
+        if asks_diagram(doc, block) {
+            pass.seed_position += 1;
+            pass.seed_line = 0;
+            continue;
+        }
         if let BlockKind::CodeBlock {
             lines, highlights, ..
         } = &block.kind
@@ -3430,7 +3555,19 @@ fn place_block(
         is_list,
     };
 
-    let is_code = matches!(block.kind, BlockKind::CodeBlock { .. });
+    // A source that gives no diagram is shown as the code it is, with
+    // the reason under it.
+    let (drawn, refused) = match &block.kind {
+        BlockKind::CodeBlock { lines, .. } if asks_diagram(doc, block) => {
+            let kept = media.diagrams();
+            match kept.diagram(fonts, cfg, lines, &doc.source, avail) {
+                Ok(_) => (true, None),
+                Err(refused) => (false, Some(refused)),
+            }
+        }
+        _ => (false, None),
+    };
+    let is_code = matches!(block.kind, BlockKind::CodeBlock { .. }) && !drawn;
     let size = code_face(doc.plain_file, cfg).1 * cfg.zoom;
     let pad = if is_code && code_framed(doc) {
         metrics::CODE_PAD * cfg.zoom
@@ -3450,6 +3587,7 @@ fn place_block(
             pad,
             x0: x_base + pad,
             flags: if is_code { ENTRY_CODE } else { 0 }
+                | if drawn { ENTRY_DRAWN } else { 0 }
                 | if alert_start { ENTRY_ALERT_TITLE } else { 0 },
         },
     );
@@ -3467,6 +3605,7 @@ fn place_block(
             counts,
             code_framed(doc),
             doc.plain_file,
+            refused,
             out,
             pass,
         );
@@ -3519,9 +3658,10 @@ fn place_block(
 }
 
 /// Shapes one block's own emission into the scratch from zero: the kind
-/// dispatch the serial pass and a pool worker share. Code blocks never
-/// come here, since they open and step per line, and a worker never sees
-/// a block whose spans carry images, so its media cache stays untouched.
+/// dispatch the serial pass and a pool worker share. Of the code blocks,
+/// only one shown as its diagram comes here, since the others open and
+/// step per line. A worker never sees one, nor a block whose spans carry
+/// images, so its media cache stays untouched.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn shape_kind(
     fonts: &mut FontStore,
@@ -3590,7 +3730,19 @@ pub(crate) fn shape_kind(
             avail,
             scratch,
         ),
-        BlockKind::CodeBlock { .. } => 0.0,
+        BlockKind::CodeBlock { lines, .. } => layout_diagram(
+            fonts,
+            theme,
+            cfg,
+            source,
+            media,
+            block,
+            lines,
+            block_index,
+            x_base,
+            avail,
+            scratch,
+        ),
         // The chapter seam: one blank body line, nothing drawn; the
         // block spacing on both sides completes the larger gap.
         BlockKind::ChapterBreak { .. } => DocY::from(cfg.measures.row(base_size)),
@@ -4349,6 +4501,18 @@ fn replay_position(
             take,
             out,
         );
+        if entry.flags & ENTRY_NOTE != 0 {
+            if let BlockKind::CodeBlock { lines, .. } = &block.kind {
+                let kept = media.diagrams();
+                if let Err(refused) = kept.diagram(fonts, cfg, lines, &doc.source, avail) {
+                    let under = entry.content_y + entry.height;
+                    let index = entry.block as usize;
+                    place_note(
+                        fonts, theme, cfg, &refused, index, x_base, under, avail, out,
+                    );
+                }
+            }
+        }
     } else {
         match take(StepKey::step(position, 0)) {
             Some(shaped) => {
@@ -4512,7 +4676,8 @@ fn finish_block(
     // consecutive quoted blocks read as one. Inserted at the block's rect
     // mark to paint under the block's own rects (pills, strikes, panels).
     let mut deco_top = DocY::NAN;
-    let mut tail = 0.0;
+    let mut tail = out.table.entries.last().map_or(0.0, |entry| entry.tail);
+    let mut panel_pad = None;
     if block.quote_depth > 0 {
         let continues = joins_panel(pass.prev_quote_depth, pass.prev_alert, block);
         // The previous block's trailing space belongs to the region
@@ -4532,7 +4697,8 @@ fn finish_block(
         let goes_on = next_emitting(doc, &pass.order[pass.position..])
             .is_some_and(|next| joins_panel(block.quote_depth, block.alert, next));
         if !goes_on {
-            tail = quote_pad(cfg);
+            panel_pad = Some(quote_pad(cfg));
+            tail += quote_pad(cfg);
         }
         let decoration = quote_decoration(
             theme,
@@ -4547,7 +4713,7 @@ fn finish_block(
         out.rects
             .splice(frame.marks.rects..frame.marks.rects, decoration);
     }
-    out.table.finish(height, deco_top, tail);
+    out.table.finish(height, deco_top, panel_pad);
 
     let below = if pass.plain {
         0.0
@@ -4674,6 +4840,7 @@ fn open_code(
     counts: ElementCounts,
     framed: bool,
     plain: bool,
+    refused: Option<Refused>,
     out: &mut LayoutDoc,
     pass: &LayoutPass,
 ) -> OpenCode {
@@ -4711,6 +4878,7 @@ fn open_code(
         extra: 0.0,
         kept: None,
         counts,
+        refused,
     }
 }
 
@@ -4755,6 +4923,14 @@ fn place_code_line(
     let units = out.table.unit_of(open.position, lines.len());
     if open.unit >= units {
         let height = open.line_top() - open.y0 + DocY::from(open.pad);
+        if let Some(refused) = &open.refused {
+            let under = open.y0 + height;
+            let Frame { x_base, avail, .. } = open.frame;
+            let note = place_note(
+                fonts, theme, cfg, refused, open.block, x_base, under, avail, out,
+            );
+            out.table.push_note(note);
+        }
         finish_block(theme, cfg, block, open.frame, height, out, pass, doc);
         let kept = open.kept.unwrap_or(0..0);
         settle_retention(out, pass, &open.counts, kept);
@@ -6550,6 +6726,105 @@ fn image_scale(cfg: &ViewConfig) -> f32 {
     cfg.body_size * cfg.zoom / metrics::REFERENCE_BODY
 }
 
+/// Whether the page shows a diagram in place of the lines of `block`
+/// when its source gives one. A code file is its lines, whatever its
+/// language.
+fn asks_diagram(doc: &Document, block: &Block) -> bool {
+    code_framed(doc) && super::diagram::asked(block)
+}
+
+/// Places the diagram of a `mermaid` block in the middle of the column.
+/// One whose source is refused is placed as code, and has nothing here.
+#[allow(clippy::too_many_arguments)]
+fn layout_diagram(
+    fonts: &mut FontStore,
+    theme: &Theme,
+    cfg: &ViewConfig,
+    source: &str,
+    media: &mut MediaCache,
+    block: &Block,
+    lines: &CodeBody,
+    block_index: usize,
+    x0: f32,
+    avail: f32,
+    out: &mut LayoutDoc,
+) -> DocY {
+    let kept = media.diagrams();
+    let Ok(diagram) = kept.diagram(fonts, cfg, lines, source, avail) else {
+        return 0.0;
+    };
+    let ground = if block.quote_depth > 0 {
+        quote_ground(theme)
+    } else {
+        theme.surface.background
+    };
+    let palette = Table::shipped().palette(diagram.kind, theme, ground);
+    let (width, height) = (diagram.width, diagram.height);
+    out.images.push(ImagePlace {
+        what: Placed::Diagram {
+            diagram,
+            palette: Arc::new(palette),
+            block: block_index,
+        },
+        x: x0 + ((avail - width) / 2.0).max(0.0),
+        y: 0.0,
+        width,
+        height,
+        link: None,
+    });
+    DocY::from(height)
+}
+
+/// Places the line that says why a `mermaid` block has no diagram, a
+/// small gap under the panel that ends at `under`. Answers the height
+/// of the two. Shared by the pass and the window replay.
+#[allow(clippy::too_many_arguments)]
+fn place_note(
+    fonts: &mut FontStore,
+    theme: &Theme,
+    cfg: &ViewConfig,
+    refused: &Refused,
+    block_index: usize,
+    x0: f32,
+    under: DocY,
+    avail: f32,
+    out: &mut LayoutDoc,
+) -> f32 {
+    let size = NOTE_SIZE * cfg.body_size * cfg.zoom;
+    let base = BlockStyle {
+        size,
+        color: theme.syntax.comment,
+        bold: false,
+        block_index,
+        justify: false,
+        align: None,
+    };
+    let said = [Span::plain(refused.to_string())];
+    let mut text = LayoutDoc::default();
+    let height = shape_block(
+        fonts, theme, cfg, "", &said, false, &base, 0.0, 0.0, avail, &mut text,
+    );
+    for run in &mut text.runs {
+        run.span = usize::MAX;
+    }
+    let gap = cfg.measures.small_gap(size);
+    let height = length_f32(height);
+    let ends = text.runs.iter().map(|run| run.x + run.width);
+    let width = ends.fold(0.0, f32::max);
+    out.images.push(ImagePlace {
+        what: Placed::Note {
+            note: Arc::new(Note { text }),
+            block: block_index,
+        },
+        x: x0,
+        y: under + DocY::from(gap),
+        width,
+        height,
+        link: None,
+    });
+    gap + height
+}
+
 /// Places an image scaled down to fit the available width (never scaled
 /// up); an unloadable image becomes a bordered placeholder with alt text.
 #[allow(clippy::too_many_arguments)]
@@ -6571,7 +6846,7 @@ fn layout_image(
         let width = (iw as f32 * image_scale(cfg)).min(avail);
         let height = ih as f32 * width / iw as f32;
         out.images.push(ImagePlace {
-            src: path.to_string(),
+            what: Placed::File(path.to_string()),
             x: x0,
             y: y0,
             width,
@@ -7996,7 +8271,7 @@ fn place_image(
     loaded: bool,
 ) {
     out.images.push(ImagePlace {
-        src: image.src.clone(),
+        what: Placed::File(image.src.clone()),
         x,
         y,
         width: w,

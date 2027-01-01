@@ -20,7 +20,7 @@ use crate::doc::model::{BlockKind, Document};
 use crate::export::paginate::Page;
 use crate::export::{ExportSettings, PageGeometry};
 use crate::layout::pool::{shape_text_data, SegmentData, TextJob};
-use crate::layout::{length_f32, relative_y, DecoRect, DocY, LayoutDoc, TextRun};
+use crate::layout::{length_f32, relative_y, DecoRect, DocY, LayoutDoc, Placed, TextRun};
 use crate::style::fonts::{FontStore, Reading};
 use crate::style::theme::{Rgba, Theme};
 
@@ -458,8 +458,55 @@ impl Builder {
         }
 
         let mut images: Vec<(String, Ref)> = Vec::new();
+        let mut used: Vec<Embedded> = Vec::new();
         for image in &page.images {
-            let Some(id) = self.image_object(&image.src, image.width, media) else {
+            let src = match &image.what {
+                Placed::File(src) => src,
+                Placed::Diagram {
+                    diagram, palette, ..
+                } => {
+                    // A diagram taller than a page is reduced to it
+                    // (`paginate::scaled`), its labels too.
+                    let share = image.width / diagram.width;
+                    let reduced = (share < 1.0).then(|| diagram.reduced(share));
+                    self.draw_diagram(
+                        &mut content,
+                        reduced.as_ref().unwrap_or(diagram),
+                        palette,
+                        &job.layout.measures(),
+                        (image.x, image.y),
+                        page.top,
+                        geometry,
+                        fonts,
+                        &mut used,
+                        &mut images,
+                        &mut alphas,
+                    );
+                    continue;
+                }
+                Placed::Note { note, .. } => {
+                    for run in &note.text.runs {
+                        let run = TextRun {
+                            x: image.x + run.x,
+                            ..run.clone()
+                        };
+                        self.draw_run(
+                            &mut content,
+                            job.doc,
+                            &note.text,
+                            &run,
+                            None,
+                            page.top - image.y,
+                            geometry,
+                            fonts,
+                            &mut used,
+                            &mut images,
+                        );
+                    }
+                    continue;
+                }
+            };
+            let Some(id) = self.image_object(src, image.width, media) else {
                 continue;
             };
             let name = image_name(images.len());
@@ -477,7 +524,6 @@ impl Builder {
             images.push((name, id));
         }
 
-        let mut used: Vec<Embedded> = Vec::new();
         let mut shaped = shaped.map(Vec::into_iter);
         for run in &job.layout.runs[page.runs.clone()] {
             let pre = shaped.as_mut().and_then(|it| it.next());

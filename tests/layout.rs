@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -9,7 +10,7 @@ use oryx::doc::stream::{self, Swap};
 use oryx::layout::{
     code_lines_in, layout, layout_begin, layout_extend, layout_more, layout_step, metrics,
     recolor_batch, recolor_code_lines, window_to, DecoRect, DirectionMode, DocY, FrontMatterLook,
-    LayoutDoc, MathGlyph, ShapePool, TextRef, TextRun, ViewConfig,
+    ImagePlace, LayoutDoc, MathGlyph, Placed, ShapePool, TextRef, TextRun, ViewConfig,
 };
 use oryx::style::fonts::{FontStore, ARABIC_FAMILY, BODY_FAMILY, CODE_FAMILY, HEBREW_FAMILY};
 use oryx::style::highlight::{self, Arrival};
@@ -4817,6 +4818,31 @@ fn rect_keys_in(lay: &LayoutDoc, y0: DocY, y1: DocY) -> Vec<RectKey> {
     keys
 }
 
+/// What is at a place, with the runs of a note resolved.
+fn placed_key(image: &ImagePlace) -> String {
+    match &image.what {
+        Placed::File(src) => src.clone(),
+        Placed::Diagram {
+            diagram,
+            palette,
+            block,
+        } => format!("{block} {palette:?} {diagram:?}"),
+        Placed::Note { note, block } => {
+            let none = Document::default();
+            let runs: Vec<String> = note
+                .text
+                .runs
+                .iter()
+                .map(|run| {
+                    let text = note.text.run_text(&none, run);
+                    format!("{text} {:?} {:?}", (run.x, run.y, run.size), run.color)
+                })
+                .collect();
+            format!("{block} {runs:?}")
+        }
+    }
+}
+
 fn image_keys_in(lay: &LayoutDoc, y0: DocY, y1: DocY) -> Vec<(String, u32, u64, u32, u32)> {
     let mut keys: Vec<(String, u32, u64, u32, u32)> = lay
         .images
@@ -4824,7 +4850,7 @@ fn image_keys_in(lay: &LayoutDoc, y0: DocY, y1: DocY) -> Vec<(String, u32, u64, 
         .filter(|i| i.y < y1 && i.y + DocY::from(i.height) > y0)
         .map(|i| {
             (
-                i.src.clone(),
+                placed_key(i),
                 i.x.to_bits(),
                 i.y.to_bits(),
                 i.width.to_bits(),
@@ -12296,4 +12322,380 @@ fn fuzz_keys_and_their_colors_in_the_window() {
         recolored_above.get() > 0,
         "no key was typed below the frontier"
     );
+}
+
+const PIE: &str = "```mermaid\npie title Pets\n\"Dogs\" : 386\n\"Cats\" : 85\n```";
+
+/// The block of a diagram that is refused, with its reason.
+const REFUSED: &str = "```mermaid\npie\n\"Dogs\" : -1\n```";
+const REASON: &str = "Diagram not drawn, line 2: a value cannot be negative: '-1'";
+
+/// The places of the page's diagrams, then of its notes.
+fn diagrams_and_notes(lay: &LayoutDoc) -> (Vec<&ImagePlace>, Vec<&ImagePlace>) {
+    lay.images
+        .iter()
+        .filter(|image| image.src().is_none())
+        .partition(|image| image.diagram_block().is_some())
+}
+
+/// The text of a note, its rows joined by a space.
+fn note_text(image: &ImagePlace) -> String {
+    let Placed::Note { note, .. } = &image.what else {
+        panic!("a note");
+    };
+    let none = Document::default();
+    let rows = note.text.runs.iter();
+    let rows: Vec<&str> = rows.map(|run| note.text.run_text(&none, run)).collect();
+    rows.join(" ")
+}
+
+#[test]
+fn a_mermaid_block_is_its_diagram_in_the_middle_of_the_column() {
+    let mut fonts = fonts();
+    for language in ["mermaid", "Mermaid", "mermaid title=\"Pets\""] {
+        let source = format!("Before.\n\n{PIE}\n\nAfter.\n");
+        let source = source.replacen("mermaid", language, 1);
+        let doc = markdown::parse(source.as_str());
+        let lay = lay_doc(&doc, 1_000.0, &mut fonts);
+        let (diagrams, notes) = diagrams_and_notes(&lay);
+        assert_eq!((diagrams.len(), notes.len()), (1, 0), "{language}");
+        let place = diagrams[0];
+        assert_eq!(place.diagram_block(), Some(1));
+        assert!(lay.draws(1) && !lay.draws(0) && !lay.draws(2));
+        // The block has no line and no panel.
+        assert!(lay.runs.iter().all(|run| run.block != 1));
+        assert!(lay.rects.is_empty() && lay.code_lines.is_empty());
+        // The middle of the diagram is the middle of the page.
+        let middle = place.x + place.width / 2.0;
+        assert!((middle - 500.0).abs() < 0.01, "{middle}");
+        // The block is as high as the diagram, and the text after it is
+        // under it.
+        let span = lay.block_span(1).expect("a placed block");
+        assert_eq!(span.start, place.y);
+        assert!((span.end - span.start - DocY::from(place.height)).abs() < 0.01);
+        let after = lay.runs.iter().find(|run| run.block == 2).unwrap();
+        assert!(after.y >= span.end);
+    }
+}
+
+#[test]
+fn a_diagram_wider_than_the_column_is_reduced_to_it() {
+    let doc = markdown::parse(PIE);
+    let mut fonts = fonts();
+    let whole = lay_doc(&doc, 1_000.0, &mut fonts);
+    let whole = diagrams_and_notes(&whole).0[0].clone();
+    let lay = lay_doc(&doc, 300.0, &mut fonts);
+    let small = diagrams_and_notes(&lay).0[0];
+    assert!(small.width < whole.width);
+    assert!(small.x >= 0.0 && small.x + small.width <= 300.0 + 0.01);
+    let shape = |place: &ImagePlace| place.width / place.height;
+    assert!((shape(small) - shape(&whole)).abs() < 0.001);
+    // A wider column does not make the diagram larger.
+    let wide = lay_doc(&doc, 2_000.0, &mut fonts);
+    assert_eq!(diagrams_and_notes(&wide).0[0].width, whole.width);
+}
+
+#[test]
+fn a_refused_diagram_is_its_code_with_the_reason_under_it() {
+    let source = format!("Before.\n\n{REFUSED}\n\nAfter.\n");
+    let doc = markdown::parse(source.as_str());
+    let mut fonts = fonts();
+    let lay = lay_doc(&doc, 1_000.0, &mut fonts);
+    let (diagrams, notes) = diagrams_and_notes(&lay);
+    assert_eq!((diagrams.len(), notes.len()), (0, 1));
+    assert!(!lay.draws(1));
+    assert_eq!(notes[0].block(), Some(1));
+    assert_eq!(note_text(notes[0]), REASON);
+    // The code is where the same block in another language has it.
+    let plain = markdown::parse(source.replace("mermaid", "text"));
+    let other = lay_doc(&plain, 1_000.0, &mut fonts);
+    assert_eq!(lay.rects, other.rects);
+    let runs = |lay: &LayoutDoc, doc: &Document| -> Vec<(String, f32, DocY)> {
+        let code = lay.runs.iter().filter(|run| run.block == 1);
+        code.map(|run| (lay.run_text(doc, run).to_string(), run.x, run.y))
+            .collect()
+    };
+    assert_eq!(runs(&lay, &doc), runs(&other, &plain));
+    // The note is under the panel, and the next block under the note.
+    let panel = lay.rects.iter().map(|rect| rect.y + rect.height);
+    let panel = panel.fold(0.0, DocY::max);
+    let end = notes[0].y + DocY::from(notes[0].height);
+    assert!(notes[0].y > panel);
+    assert!((lay.block_span(1).unwrap().end - end).abs() < 0.01);
+    assert!(lay.height > other.height);
+    let after = lay.runs.iter().find(|run| run.block == 2).unwrap();
+    assert!(after.y >= end);
+    // It is muted, and smaller than the text of the page.
+    let Placed::Note { note, .. } = &notes[0].what else {
+        panic!("a note");
+    };
+    assert_eq!(note.text.runs[0].color, theme().syntax.comment);
+    assert!(note.text.runs[0].size < cfg().body_size);
+}
+
+#[test]
+fn a_reason_wider_than_the_column_goes_on_to_a_second_row() {
+    let doc = markdown::parse(REFUSED);
+    let mut fonts = fonts();
+    let lay = lay_doc(&doc, 260.0, &mut fonts);
+    let notes = diagrams_and_notes(&lay).1;
+    assert_eq!(note_text(notes[0]), REASON);
+    let Placed::Note { note, .. } = &notes[0].what else {
+        panic!("a note");
+    };
+    let rows: HashSet<u64> = note.text.runs.iter().map(|run| run.y.to_bits()).collect();
+    assert!(rows.len() > 1);
+    assert!(notes[0].x + notes[0].width <= 260.0);
+}
+
+#[test]
+fn a_quote_has_its_diagram_and_its_reason_inside_its_panel() {
+    let mut fonts = fonts();
+    for block in [PIE, REFUSED] {
+        let quoted: String = block.lines().map(|line| format!("> {line}\n")).collect();
+        let doc = markdown::parse(format!("{quoted}\nAfter.\n"));
+        let lay = lay_doc(&doc, 1_000.0, &mut fonts);
+        let panel = lay.panel_end(0).expect("the panel ends with the block");
+        let place = lay.images.iter().find(|image| image.src().is_none());
+        let place = place.expect("a diagram or a note");
+        assert!(panel > place.y + DocY::from(place.height));
+        let reach = lay.rects.iter().map(|rect| rect.y + rect.height);
+        assert!((reach.fold(0.0, DocY::max) - panel).abs() < 0.01);
+    }
+    // The colors of a diagram are made for the color behind it.
+    use oryx::style::diagram::{quote_ground, Table};
+    let theme = theme();
+    let mut palettes = Vec::new();
+    for (mark, ground) in [("", theme.surface.background), ("> ", quote_ground(&theme))] {
+        let quoted: String = PIE.lines().map(|line| format!("{mark}{line}\n")).collect();
+        let lay = lay_doc(&markdown::parse(quoted), 1_000.0, &mut fonts);
+        let Placed::Diagram {
+            palette, diagram, ..
+        } = &lay.images[0].what
+        else {
+            panic!("a diagram");
+        };
+        let wanted = Table::shipped().palette(diagram.kind, &theme, ground);
+        assert_eq!(**palette, wanted, "{mark:?}");
+        palettes.push(wanted);
+    }
+    assert_ne!(palettes[0], palettes[1]);
+    // A note in a quote that goes on does not end the panel.
+    let quoted: String = REFUSED.lines().map(|line| format!("> {line}\n")).collect();
+    let doc = markdown::parse(format!("{quoted}>\n> More.\n"));
+    let lay = lay_doc(&doc, 1_000.0, &mut fonts);
+    assert_eq!(lay.panel_end(0), None);
+    assert!(lay.panel_end(1).is_some());
+}
+
+#[test]
+fn a_code_file_is_its_lines_whatever_it_asks_for() {
+    let mut doc = markdown::parse("```mermaid\npie\n\"Dogs\" : 386\n```\n");
+    doc.code_file = true;
+    let mut fonts = fonts();
+    let lay = lay_doc(&doc, 1_000.0, &mut fonts);
+    assert!(lay.images.is_empty());
+    assert_eq!(lay.code_lines.len(), 2);
+}
+
+/// A page of diagrams and refusals in each place a block can be.
+fn mermaid_page() -> Document {
+    let quoted = |block: &str| -> String {
+        let lines = block.lines().map(|line| format!("> {line}\n"));
+        lines.collect()
+    };
+    let in_list = |block: &str| -> String {
+        let lines = block.lines().map(|line| format!("  {line}\n"));
+        lines.collect()
+    };
+    let wide = format!(
+        "```mermaid\npie\n\"{}\" : 4\n\"B\" : 2\n```",
+        "a long label ".repeat(12)
+    );
+    let mut source = String::new();
+    for round in 0..4 {
+        source.push_str(&format!(
+            "# Round {round}\n\n{PIE}\n\nSome text.\n\n{REFUSED}\n\n"
+        ));
+        source.push_str(&format!("{wide}\n\n{}\n", quoted(PIE)));
+        source.push_str(&format!("{}>\n> The end.\n\n", quoted(REFUSED)));
+        source.push_str(&format!(
+            "> [!NOTE]\n{}\n- An item\n\n{}\n",
+            quoted(PIE),
+            in_list(REFUSED)
+        ));
+        source.push_str(&format!(
+            "<div align=\"right\">\n\n{PIE}\n\n{REFUSED}\n\n</div>\n\n"
+        ));
+    }
+    markdown::parse(source)
+}
+
+#[test]
+fn the_window_of_a_page_of_diagrams_is_the_page_laid_out_whole() {
+    let doc = mermaid_page();
+    let mut fonts = fonts();
+    for width in [420.0, 900.0] {
+        let full = lay_doc(&doc, width, &mut fonts);
+        let (diagrams, notes) = diagrams_and_notes(&full);
+        assert_eq!((diagrams.len(), notes.len()), (20, 16));
+        let vh = 400.0;
+        let mut slid = windowed_doc(&doc, width, &mut fonts, 0.0, vh);
+        for step in 0..12 {
+            let scroll = (full.height - DocY::from(vh)) * DocY::from(step) / 11.0;
+            let at = format!("width {width}, step {step}");
+            let windowed = windowed_doc(&doc, width, &mut fonts, scroll, vh);
+            assert_eq!(windowed.height, full.height, "{at}");
+            assert!(windowed.images.len() < full.images.len(), "{at}");
+            assert_band_covered(&windowed, &full, &doc, scroll, vh, &at);
+            slide_to(&doc, &mut fonts, &mut slid, scroll, vh);
+            assert_eq!(slid.height, full.height, "{at}");
+            assert_band_covered(&slid, &full, &doc, scroll, vh, &at);
+        }
+    }
+}
+
+#[test]
+fn a_diagram_is_the_same_with_each_line_end() {
+    let mut fonts = fonts();
+    let source = format!("Before.\n\n{PIE}\n\nAfter.\n");
+    let dir = std::env::temp_dir().join(format!("oryx-line-ends-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("a folder");
+    let path = dir.join("page.md");
+    let mut laid = Vec::new();
+    for end in ["\n", "\r\n", "\r"] {
+        std::fs::write(&path, source.replace('\n', end)).expect("the page is written");
+        let doc = load::open(&path, None).expect("the page opens").document;
+        let lay = lay_doc(&doc, 900.0, &mut fonts);
+        let place = diagrams_and_notes(&lay)
+            .0
+            .first()
+            .map(|place| (**place).clone());
+        laid.push((place.expect(end), lay.height));
+    }
+    std::fs::remove_file(&path).ok();
+    std::fs::remove_dir(&dir).ok();
+    assert!(laid.iter().all(|one| *one == laid[0]));
+}
+
+/// Random pages with a diagram or a refusal in each place a block can
+/// be: the window and the slides of the window show what the page laid
+/// out whole shows, with the pool and without it, a selection boxes the
+/// diagrams between its ends and no other, and no page of the export
+/// cuts one.
+#[test]
+#[ignore]
+fn fuzz_pages_of_diagrams() {
+    use oryx::export::{paginate::paginate, Orientation, PageGeometry, PageSize};
+    use proptest::prelude::*;
+    let long = format!("pie\n\"{}\" : 4\n\"B\" : 2", "a long label ".repeat(9));
+    let tall: String = (0..40)
+        .map(|at| format!("\"Part {at}\" : {at}\n"))
+        .collect();
+    let bodies = [
+        "pie\n\"A\" : 3\n\"B\" : 1".to_string(),
+        "pie title Pets\n\n\n\"Dogs\" : 386\n\"Cats\" : 85".to_string(),
+        long,
+        format!("pie\n{tall}"),
+        "pie\n\"A\" : -1".to_string(),
+        "cake\none\ntwo\nthree\nfour\nfive".to_string(),
+        "gantt\ntitle A".to_string(),
+        String::new(),
+    ];
+    let config = ProptestConfig {
+        failure_persistence: None,
+        // Each case lays a page out several times.
+        cases: ProptestConfig::default().cases.min(4_000) / 2,
+        ..ProptestConfig::default()
+    };
+    let fonts = std::cell::RefCell::new(fonts());
+    let pool = std::sync::Arc::new(ShapePool::new(3, &fonts.borrow().seed()));
+    let (drawn, refused) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
+    proptest!(config, |(
+        parts in prop::collection::vec((0usize..bodies.len() + 4, 0usize..7), 1..14),
+        width in 180.0f32..1_200.0,
+        places in prop::collection::vec(0.0f64..1.0, 1..5),
+        ends in (0.0f64..1.0, 0.0f64..1.0),
+    )| {
+        let mut source = String::new();
+        for (what, place) in &parts {
+            let block = match bodies.get(*what) {
+                Some(body) => format!("```mermaid\n{body}\n```"),
+                None => ["A line of text.", "# A heading", "```rust\nlet a = 1;\n\nlet b;\n```", "- item"]
+                    [what - bodies.len()].to_string(),
+            };
+            let (first, rest) = [("", ""), ("> ", "> "), ("- ", "  "), ("> [!TIP]\n> ", "> "), ("> > ", "> > "), ("", ""), ("", "")][*place];
+            let lined = format!("{first}{}", block.replace('\n', &format!("\n{rest}")));
+            match place {
+                5 => source.push_str(&format!("<div align=\"right\">\n\n{lined}\n\n</div>\n\n")),
+                // The same quote goes on to the next block.
+                1 => source.push_str(&format!("{lined}\n>\n")),
+                _ => source.push_str(&format!("{lined}\n\n")),
+            }
+        }
+        let doc = markdown::parse(source.as_str());
+        let fonts = &mut *fonts.borrow_mut();
+        let full = lay_doc(&doc, width, fonts);
+        let (diagrams, notes) = diagrams_and_notes(&full);
+        drawn.set(drawn.get() + diagrams.len());
+        refused.set(refused.get() + notes.len());
+        // Each block that asks for a diagram has one, or its reason.
+        let asked = doc.blocks.iter().filter(|block| oryx::layout::diagram::asked(block)).count();
+        prop_assert_eq!(diagrams.len() + notes.len(), asked);
+        for image in diagrams.iter().chain(&notes) {
+            let span = full.block_span(image.block().unwrap()).unwrap();
+            prop_assert!(image.y >= span.start && image.y + DocY::from(image.height) <= span.end + 0.01);
+            prop_assert!(image.x >= 0.0);
+        }
+
+        let vh = 300.0;
+        let mut slid = windowed_doc(&doc, width, fonts, 0.0, vh);
+        let mut media = MediaCache::offline(PathBuf::from("."));
+        let (mut pooled, mut pass) = layout_begin(&doc, &cfg(), width);
+        pass.attach_pool(std::sync::Arc::clone(&pool));
+        pass.retain_around(0.0, vh);
+        layout_more(&doc, &theme(), fonts, &mut media, &cfg(), &mut pooled, &mut pass, None);
+        for place in &places {
+            let scroll = (full.height - DocY::from(vh)).max(0.0) * place;
+            let fresh = windowed_doc(&doc, width, fonts, scroll, vh);
+            prop_assert_eq!(fresh.height.to_bits(), full.height.to_bits());
+            assert_band_covered(&fresh, &full, &doc, scroll, vh, "a fresh window");
+            slide_to(&doc, fonts, &mut slid, scroll, vh);
+            assert_band_covered(&slid, &full, &doc, scroll, vh, "a slid window");
+            window_to(&doc, &theme(), fonts, &mut media, &cfg(), &mut pooled, Some(&pool), scroll, vh, true);
+            assert_band_covered(&pooled, &full, &doc, scroll, vh, "a pooled window");
+        }
+
+        let (from, to) = (full.height * ends.0, full.height * ends.1);
+        let at = |y: DocY, fonts: &mut FontStore| selection::pos_at(&full, &doc, fonts, width / 2.0, y);
+        if let (Some(start), Some(end)) = (at(from, fonts), at(to, fonts)) {
+            let sel = selection::Selection { start, end };
+            let boxes = selection::rects(&sel, &full, &doc, fonts);
+            let (a, b) = sel.ordered();
+            for image in &diagrams {
+                let block = image.diagram_block().unwrap();
+                let whole = selection::whole_block(&doc, block).unwrap();
+                let boxed = boxes.contains(&(image.x, image.y, image.width, image.height));
+                prop_assert_eq!(boxed, a <= whole.start && whole.end <= b && a < b);
+            }
+            let (low, high) = (from.min(to), from.max(to));
+            selection::rects_between(&sel, &full, &doc, fonts, low, high, 60.0);
+        }
+
+        let geometry = PageGeometry::new(PageSize::A5, Orientation::Portrait, 20.0);
+        // A diagram as high as a page starts under the pad of its quote,
+        // and ends that much past the page, as a picture does.
+        let pad = metrics::QUOTE_PAD * cfg().body_size;
+        let content = DocY::from(geometry.content_height() + pad);
+        let pages = paginate(&doc, &full, &geometry);
+        let shown: usize = pages.iter().map(|page| page.images.len()).sum();
+        prop_assert_eq!(shown, full.images.len());
+        for page in &pages {
+            for image in &page.images {
+                let bottom = image.y + DocY::from(image.height);
+                prop_assert!(image.y >= page.top - 0.5 && bottom <= page.top + content + 1.0);
+            }
+        }
+    });
+    assert!(drawn.get() > 0 && refused.get() > 0);
 }

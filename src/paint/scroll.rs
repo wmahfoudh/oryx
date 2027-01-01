@@ -190,6 +190,9 @@ pub fn offset_top(lay: &LayoutDoc, doc: &Document, offset: usize) -> Option<DocY
 /// `LONG_LINE`. None before the pass places the block.
 pub fn offset_span(lay: &LayoutDoc, doc: &Document, offset: usize) -> Option<Range<DocY>> {
     let block = doc.block_at_offset(offset)?;
+    if lay.draws(block) {
+        return lay.block_span(block);
+    }
     if let Some((line, byte)) = line_place(doc, block, offset) {
         return lay.code_span_at(block, line, byte);
     }
@@ -399,11 +402,10 @@ pub fn table_row_top(lay: &LayoutDoc, doc: &Document, block: usize, offset: usiz
 
 /// How far under the top of the view a landing stands its block, when
 /// `below` was asked for a line inside it that draws no row of its own,
-/// an image's or a rule's. A block that would run past the bottom edge
+/// an image's, a rule's or a diagram's. A block that would run past the bottom edge
 /// is lifted until it shows whole, and one taller than the view stands
-/// at the top edge, so the reader sees where it starts. A line of a
-/// code block whose lines answer for a source offset is placed itself,
-/// not its block, and keeps `below`.
+/// at the top edge, so the reader sees where it starts. A line that is
+/// placed by itself (`LayoutDoc::places_lines`) keeps `below`.
 pub fn fitted_below(
     lay: &LayoutDoc,
     doc: &Document,
@@ -414,8 +416,7 @@ pub fn fitted_below(
     let Some(block) = doc.block_at_offset(offset) else {
         return below;
     };
-    if matches!(&doc.blocks[block].kind, BlockKind::CodeBlock { lines, .. } if !lines.is_empty() && lines.has_rows())
-    {
+    if lay.places_lines(doc, block) {
         return below;
     }
     match lay.block_span(block) {
@@ -1117,6 +1118,44 @@ mod tests {
             -12.0,
             "a top the edge cut keeps its cut"
         );
+    }
+
+    /// A diagram is one thing on the page, as a picture is: each line of
+    /// its source is placed with the whole of it.
+    #[test]
+    fn a_line_of_a_diagram_is_placed_with_its_diagram() {
+        // The second line is a comment longer than `LONG_LINE`.
+        let long = "a comment ".repeat(1_000);
+        let fence = format!("```mermaid\npie\n%% {long}\n\"A\" : 1\n\"B\" : 2\n```");
+        let source = format!("Before.\n\n{fence}\n\nAfter.\n");
+        let doc = crate::doc::markdown::parse(source.as_str());
+        let lay = lay_of(&doc);
+        assert!(lay.draws(1));
+        let span = lay.block_span(1).expect("a placed block");
+        let height = span.end - span.start;
+        let start = source.find("```mermaid").unwrap();
+        for needle in [
+            "```mermaid",
+            "pie",
+            "%% a",
+            "\"A\"",
+            "\"B\"",
+            "```\n\nAfter",
+        ] {
+            let at = source.find(needle).unwrap();
+            assert_eq!(offset_top(&lay, &doc, at), Some(span.start), "{needle}");
+            assert_eq!(offset_span(&lay, &doc, at), Some(span.clone()), "{needle}");
+            // It is lifted until it shows whole, and starts at the top of
+            // a view that is too short for it.
+            let view_h = height as f32 + 100.0;
+            let below = fitted_below(&lay, &doc, at, 290.0, view_h);
+            assert!((below - 100.0).abs() < 0.01, "{needle}: {below}");
+            assert_eq!(fitted_below(&lay, &doc, at, 290.0, 200.0), 0.0, "{needle}");
+        }
+        for share in [0.0, 0.5, 0.9] {
+            let inside = span.start + height * share;
+            assert_eq!(top_offset(&lay, &doc, inside), start);
+        }
     }
 
     #[test]

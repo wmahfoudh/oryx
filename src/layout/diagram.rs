@@ -11,15 +11,18 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::Arc;
 
 use cosmic_text::Weight;
 use oryx_mermaid::{
-    left_to_right, Color, Drawing, Error, Extent, Figure, Ink, Kind, Limits, Line, Measure,
+    left_to_right, Color, Drawing, Error, Extent, Figure, Ink, Kind, Limit, Limits, Line, Measure,
     Outline, Part, Piece as LinePiece, Row, Seg, Shape, TEXT_SIZE,
 };
 
 use super::engine::visual_order;
+use super::metrics::Measures;
 use super::{DocY, LayoutDoc, TextRun, ViewConfig};
+use crate::doc::model::{Block, BlockKind, CodeBody};
 use crate::style::diagram::Palette;
 use crate::style::fonts::{
     line_width, row_end_levels, script_family, script_segments, shapable, FontStore, Reading,
@@ -50,6 +53,9 @@ pub struct Diagram {
     pub height: f32,
     /// The pixels of one unit of the drawing.
     pub scale: f32,
+    /// The page's body family, the face of each label that has none of
+    /// its own.
+    pub family: String,
     /// The figures and the labels, in painting order: a figure can
     /// cover a label drawn before it.
     pub shapes: Vec<Piece>,
@@ -131,12 +137,136 @@ pub enum Refused {
     Fault,
 }
 
+/// The line a page shows under the source of the diagram.
 impl fmt::Display for Refused {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Diagram not drawn")?;
         match self {
-            Refused::Source(error) => error.fmt(f),
-            Refused::Fault => write!(f, "the diagram could not be drawn"),
+            Refused::Source(Error::Empty) => write!(f, ": the block has no diagram"),
+            Refused::Source(Error::UnknownType(word)) => {
+                write!(f, ": unknown type \"{word}\"")
+            }
+            Refused::Source(Error::NotDrawn(name)) => {
+                write!(f, ": Oryx does not draw this type yet ({name})")
+            }
+            Refused::Source(Error::Syntax { message, line, .. }) => {
+                write!(f, ", line {line}: {message}")
+            }
+            Refused::Source(error @ Error::Limit(_)) => write!(f, ": {error}"),
+            Refused::Fault => write!(f, ": an error in Oryx"),
         }
+    }
+}
+
+/// Whether a block of a page asks for a diagram: a code block whose
+/// language is `mermaid`.
+pub fn asked(block: &Block) -> bool {
+    matches!(
+        &block.kind,
+        BlockKind::CodeBlock { language: Some(language), .. }
+            if language.eq_ignore_ascii_case("mermaid")
+    )
+}
+
+/// The source of a diagram, the lines of its block. One longer than the
+/// limit is refused before it is copied.
+fn source_of(lines: &CodeBody, source: &str) -> Result<String, Refused> {
+    let most = Limits::default().source;
+    let breaks = lines.len().saturating_sub(1);
+    let bytes = breaks + (0..lines.len()).map(|at| lines.line_len(at)).sum::<usize>();
+    if bytes > most {
+        return Err(Refused::Source(Error::Limit(Limit::Source { bytes, most })));
+    }
+    let mut out = String::with_capacity(bytes);
+    for (at, line) in lines.iter(source).enumerate() {
+        if at > 0 {
+            out.push('\n');
+        }
+        out.push_str(line);
+    }
+    Ok(out)
+}
+
+/// The most diagrams kept. The older half goes past it.
+const KEPT_MOST: usize = 512;
+
+/// The diagrams laid out so far. One is kept by its source, the text
+/// size and the body family: a new width of the page reduces it again
+/// and does not read the source again. A source that is refused is kept
+/// too, since a fault of the layout costs the fonts their caches at
+/// each try.
+#[derive(Debug, Default)]
+pub struct Kept {
+    diagrams: HashMap<KeptBy, Slot>,
+    /// How many times a diagram was asked for: the age of a slot.
+    asks: u64,
+}
+
+/// The source, the bits of the text size and the body family.
+type KeptBy = (String, u32, String);
+
+#[derive(Debug)]
+struct Slot {
+    /// The diagram at its own size.
+    whole: Result<Arc<Diagram>, Refused>,
+    /// The diagram at the last width it was reduced to.
+    reduced: Option<Arc<Diagram>>,
+    asked: u64,
+}
+
+impl Kept {
+    /// The diagram of a block for a column of `avail` pixels, or why it
+    /// has none. `source` is the document's.
+    pub fn diagram(
+        &mut self,
+        fonts: &mut FontStore,
+        cfg: &ViewConfig,
+        lines: &CodeBody,
+        source: &str,
+        avail: f32,
+    ) -> Result<Arc<Diagram>, Refused> {
+        let text = source_of(lines, source)?;
+        self.asks += 1;
+        let size = (cfg.body_size * cfg.zoom).to_bits();
+        let by = (text, size, cfg.body_family.clone());
+        if !self.diagrams.contains_key(&by) {
+            self.forget_old();
+            let whole = whole(fonts, cfg, &by.0).map(Arc::new);
+            self.diagrams.insert(
+                by.clone(),
+                Slot {
+                    whole,
+                    reduced: None,
+                    asked: 0,
+                },
+            );
+        }
+        let slot = self.diagrams.get_mut(&by).expect("the slot was just made");
+        slot.asked = self.asks;
+        let whole = slot.whole.clone()?;
+        let Some(share) = whole.share_of(avail) else {
+            return Ok(whole);
+        };
+        let scale = whole.scale * share;
+        match &slot.reduced {
+            Some(reduced) if reduced.scale == scale => Ok(Arc::clone(reduced)),
+            _ => {
+                let reduced = Arc::new(whole.reduced(share));
+                slot.reduced = Some(Arc::clone(&reduced));
+                Ok(reduced)
+            }
+        }
+    }
+
+    /// Makes room for a diagram when the most are kept.
+    fn forget_old(&mut self) {
+        if self.diagrams.len() < KEPT_MOST {
+            return;
+        }
+        let mut ages: Vec<u64> = self.diagrams.values().map(|slot| slot.asked).collect();
+        ages.sort_unstable();
+        let middle = ages[ages.len() / 2];
+        self.diagrams.retain(|_, slot| slot.asked >= middle);
     }
 }
 
@@ -149,7 +279,17 @@ pub fn layout(
     source: &str,
     avail: f32,
 ) -> Result<Diagram, Refused> {
-    layout_of(fonts, cfg, avail, |measure| {
+    let whole = whole(fonts, cfg, source)?;
+    Ok(match whole.share_of(avail) {
+        Some(share) => whole.reduced(share),
+        None => whole,
+    })
+}
+
+/// Lays out the diagram of `source` at its own size, whatever the
+/// column is.
+fn whole(fonts: &mut FontStore, cfg: &ViewConfig, source: &str) -> Result<Diagram, Refused> {
+    layout_of(fonts, cfg, |measure| {
         oryx_mermaid::draw(source, measure, &Limits::default())
     })
 }
@@ -159,7 +299,6 @@ pub fn layout(
 fn layout_of(
     fonts: &mut FontStore,
     cfg: &ViewConfig,
-    avail: f32,
     draw: impl FnOnce(&dyn Measure) -> Result<Drawing, Error>,
 ) -> Result<Diagram, Refused> {
     let unit = cfg.body_size * cfg.zoom * TEXT_SHARE / TEXT_SIZE;
@@ -180,15 +319,6 @@ fn layout_of(
             return Err(refused);
         }
     };
-    // A column narrower than a pixel is taken as one: a label then has
-    // a size, which the shaper needs.
-    let scale = if drawing.width * unit > avail.max(1.0) {
-        avail.max(1.0) / drawing.width
-    } else {
-        unit
-    };
-    debug_assert!(scale.is_finite() && scale > 0.0, "a diagram has a scale");
-    let shrink = scale / unit;
     let shapes = drawing
         .shapes
         .into_iter()
@@ -197,20 +327,18 @@ fn layout_of(
             Shape::Label(label) => {
                 // The canvas of `oryx-mermaid` refuses a text with no
                 // size: the shaper stops on one.
-                debug_assert!(label.size * scale > 0.0, "a label has a size");
-                // The label as the measurer shaped it, at the size it
-                // has when the diagram is not scaled down.
+                debug_assert!(label.size * unit > 0.0, "a label has a size");
                 let how = measure.how(label.tag, &label.text);
                 let (reading, family) = how;
                 let shaped =
                     measure.shaped(&label.text, label.size, label.weight, label.italic, how);
                 Piece::Label(Text {
-                    x: settled(label.x * scale),
-                    baseline: settled(label.y * scale),
-                    width: label.width * scale,
-                    size: label.size * scale,
-                    ascent: shaped.ascent * shrink,
-                    descent: shaped.descent * shrink,
+                    x: label.x * unit,
+                    baseline: label.y * unit,
+                    width: label.width * unit,
+                    size: label.size * unit,
+                    ascent: shaped.ascent,
+                    descent: shaped.descent,
                     family,
                     weight: shaped.weight,
                     italic: slanted(label.italic, family),
@@ -226,9 +354,10 @@ fn layout_of(
         .collect();
     Ok(Diagram {
         kind: drawing.kind,
-        width: drawing.width * scale,
-        height: drawing.height * scale,
-        scale,
+        width: drawing.width * unit,
+        height: drawing.height * unit,
+        scale: unit,
+        family: cfg.body_family.clone(),
         shapes,
     })
 }
@@ -281,6 +410,46 @@ fn dash(line: &Line, scale: f32) -> Option<[f32; 2]> {
 }
 
 impl Diagram {
+    /// The share of its size a diagram has in a column of `avail`
+    /// pixels, or None when it goes in as it is. A column narrower than
+    /// a pixel is taken as one: a label then has a size, which the
+    /// shaper needs.
+    fn share_of(&self, avail: f32) -> Option<f32> {
+        let avail = avail.max(1.0);
+        (self.width > avail).then_some(avail / self.width)
+    }
+
+    /// The diagram at a share of its size, its labels included. Its
+    /// lines are reduced by the painter, which keeps them from fading
+    /// (`thick`).
+    pub fn reduced(&self, share: f32) -> Diagram {
+        debug_assert!(share.is_finite() && share > 0.0, "a diagram has a size");
+        let shapes = self
+            .shapes
+            .iter()
+            .map(|piece| match piece {
+                Piece::Figure(figure) => Piece::Figure(figure.clone()),
+                Piece::Label(label) => Piece::Label(Text {
+                    x: label.x * share,
+                    baseline: label.baseline * share,
+                    width: label.width * share,
+                    size: label.size * share,
+                    ascent: label.ascent * share,
+                    descent: label.descent * share,
+                    ..label.clone()
+                }),
+            })
+            .collect();
+        Diagram {
+            kind: self.kind,
+            width: self.width * share,
+            height: self.height * share,
+            scale: self.scale * share,
+            family: self.family.clone(),
+            shapes,
+        }
+    }
+
     /// The figures, in painting order.
     pub fn figures(&self) -> impl Iterator<Item = &Figure> {
         self.shapes.iter().filter_map(|piece| match piece {
@@ -328,7 +497,7 @@ impl Diagram {
     pub fn shown(
         &self,
         palette: &Palette,
-        cfg: &ViewConfig,
+        measures: &Measures,
         (x, y): (f32, DocY),
         block: usize,
         out: &mut LayoutDoc,
@@ -345,17 +514,17 @@ impl Diagram {
             let Some(color) = palette.text(label.ink, label.over) else {
                 continue;
             };
-            let line_height = cfg.measures.row(label.size);
-            let baseline = y + DocY::from(label.baseline);
+            let line_height = measures.row(label.size);
+            let baseline = y + DocY::from(settled(label.baseline));
             // The line box the painter gives a run: the shaper centers
             // the ascent and the descent of the face in a row.
             let top = baseline - DocY::from((line_height + label.ascent - label.descent) / 2.0);
             let text = out.side_ref(&label.text);
-            let family = out.family_id(label.family.unwrap_or(&cfg.body_family));
+            let family = out.family_id(label.family.unwrap_or(&self.family));
             shown.push(Shown::Label(label, out.runs.len()));
             out.runs.push(TextRun {
                 text,
-                x: x + label.x,
+                x: x + settled(label.x),
                 y: top,
                 baseline,
                 width: label.width,
@@ -718,6 +887,7 @@ mod tests {
             width: 10.0,
             height: 10.0,
             scale,
+            family: ViewConfig::default().body_family,
             shapes: Vec::new(),
         };
         let width = |scale: f32, of: f32| {
@@ -1386,12 +1556,130 @@ mod tests {
         );
         assert_eq!(
             fault.to_string(),
-            "line 2: a value cannot be negative: '-1'"
+            "Diagram not drawn, line 2: a value cannot be negative: '-1'"
         );
         assert_eq!(
             layout(&mut fonts, &cfg, "", 800.0),
             Err(Refused::Source(Error::Empty))
         );
+    }
+
+    #[test]
+    fn each_refusal_is_one_line_that_says_why() {
+        let mut fonts = FontStore::new();
+        let cfg = ViewConfig::default();
+        let many = format!("pie\n{}", "\"A\" : 1\n".repeat(1_200));
+        for (source, said) in [
+            ("", "Diagram not drawn: the block has no diagram"),
+            ("%% a note\n", "Diagram not drawn: the block has no diagram"),
+            ("cake\n", "Diagram not drawn: unknown type \"cake\""),
+            (
+                "gantt\ntitle A\n",
+                "Diagram not drawn: Oryx does not draw this type yet (gantt chart)",
+            ),
+            (
+                &many,
+                "Diagram not drawn: the diagram has 1,200 entries, the limit is 1,000",
+            ),
+        ] {
+            let refused = layout(&mut fonts, &cfg, source, 800.0).unwrap_err();
+            assert_eq!(refused.to_string(), said);
+        }
+        assert_eq!(
+            Refused::Fault.to_string(),
+            "Diagram not drawn: an error in Oryx"
+        );
+    }
+
+    /// The code block of a page whose first block is a diagram's.
+    fn body_of(doc: &Document) -> &CodeBody {
+        let BlockKind::CodeBlock { lines, .. } = &doc.blocks[0].kind else {
+            panic!("a code block");
+        };
+        lines
+    }
+
+    fn fenced(source: &str) -> Document {
+        let source = source.trim_end_matches('\n');
+        crate::doc::markdown::parse(format!("```mermaid\n{source}\n```\n"))
+    }
+
+    #[test]
+    fn a_diagram_is_read_once_and_reduced_for_each_width() {
+        let mut fonts = FontStore::new();
+        let cfg = ViewConfig::default();
+        let doc = fenced(PIE);
+        let mut kept = Kept::default();
+        let mut ask = |kept: &mut Kept, cfg: &ViewConfig, avail: f32| {
+            let given = kept.diagram(&mut fonts, cfg, body_of(&doc), &doc.source, avail);
+            let given = given.expect("a diagram");
+            let fresh = layout(&mut fonts, cfg, PIE, avail).expect("a diagram");
+            assert_eq!(*given, fresh);
+            given
+        };
+        let whole = ask(&mut kept, &cfg, 4_000.0);
+        assert!(Arc::ptr_eq(&whole, &ask(&mut kept, &cfg, 3_000.0)));
+        let small = ask(&mut kept, &cfg, 300.0);
+        assert!(small.width <= 300.0 && whole.width > 300.0);
+        assert!(Arc::ptr_eq(&small, &ask(&mut kept, &cfg, 300.0)));
+        assert!(!Arc::ptr_eq(&small, &ask(&mut kept, &cfg, 320.0)));
+        assert!(Arc::ptr_eq(&whole, &ask(&mut kept, &cfg, 4_000.0)));
+        assert_eq!(kept.diagrams.len(), 1);
+        // Another text size or another font is another diagram.
+        let zoomed = ViewConfig {
+            zoom: 1.5,
+            ..cfg.clone()
+        };
+        assert!(ask(&mut kept, &zoomed, 4_000.0).width > whole.width);
+        let other = ViewConfig {
+            body_family: crate::style::fonts::CODE_FAMILY.to_string(),
+            ..cfg.clone()
+        };
+        ask(&mut kept, &other, 4_000.0);
+        assert_eq!(kept.diagrams.len(), 3);
+    }
+
+    #[test]
+    fn a_source_past_the_limit_is_refused_and_not_kept() {
+        let mut fonts = FontStore::new();
+        let cfg = ViewConfig::default();
+        let most = Limits::default().source;
+        let long = fenced(&format!("pie\n%% {}\n\"A\" : 1\n", "a".repeat(most)));
+        let mut kept = Kept::default();
+        let given = kept.diagram(&mut fonts, &cfg, body_of(&long), &long.source, 800.0);
+        let bytes = most + "pie\n%% \n\"A\" : 1".len();
+        let limit = Limit::Source { bytes, most };
+        assert_eq!(given, Err(Refused::Source(Error::Limit(limit))));
+        assert!(kept.diagrams.is_empty());
+    }
+
+    #[test]
+    fn the_diagrams_asked_for_last_are_kept() {
+        let mut fonts = FontStore::new();
+        let cfg = ViewConfig::default();
+        let docs: Vec<Document> = (0..KEPT_MOST + 1)
+            .map(|at| fenced(&format!("cake{at}")))
+            .collect();
+        let mut kept = Kept::default();
+        let mut ask = |kept: &mut Kept, at: usize| {
+            let doc = &docs[at];
+            let given = kept.diagram(&mut fonts, &cfg, body_of(doc), &doc.source, 800.0);
+            assert!(given.is_err());
+        };
+        let has = |kept: &Kept, at: usize| {
+            let source = format!("cake{at}");
+            kept.diagrams.keys().any(|(kept, ..)| *kept == source)
+        };
+        for at in 0..KEPT_MOST {
+            ask(&mut kept, at);
+        }
+        assert_eq!(kept.diagrams.len(), KEPT_MOST);
+        // The first one is asked for again: it is not the oldest.
+        ask(&mut kept, 0);
+        ask(&mut kept, KEPT_MOST);
+        assert!(kept.diagrams.len() <= KEPT_MOST / 2 + 1);
+        assert!(has(&kept, 0) && has(&kept, KEPT_MOST) && has(&kept, KEPT_MOST - 1));
+        assert!(!has(&kept, 1));
     }
 
     #[test]
@@ -1404,7 +1692,6 @@ mod tests {
         }
         let draw = |measure: &dyn Measure| oryx_mermaid::draw(PIE, measure, &Limits::default());
         assert_eq!(drawn(draw, &Broken), Err(Refused::Fault));
-        assert_eq!(Refused::Fault.to_string(), "the diagram could not be drawn");
     }
 
     #[test]
@@ -1417,7 +1704,7 @@ mod tests {
         let other = fonts.font_system.db().faces().next().unwrap().id;
         assert_ne!(other, math);
         fonts.math_face = other;
-        let fault = layout_of(&mut fonts, &cfg, 4_000.0, |measure| {
+        let fault = layout_of(&mut fonts, &cfg, |measure| {
             measure.text("a text", 14.0, REGULAR, false);
             panic!("a layout that stops")
         });
@@ -1439,14 +1726,14 @@ mod tests {
         let theme = Theme::default_dark();
         let palette = Table::shipped().palette(diagram.kind, &theme, theme.surface.background);
         let mut out = LayoutDoc::default();
-        diagram.shown(&palette, &cfg, (30.0, 1_000.0), 7, &mut out);
+        diagram.shown(&palette, &cfg.measures, (30.0, 1_000.0), 7, &mut out);
         assert_eq!(out.runs.len(), diagram.labels().count());
         let doc = Document::default();
         for (run, label) in out.runs.iter().zip(diagram.labels()) {
             assert_eq!(out.run_text(&doc, run), label.text);
             assert_eq!(out.run_family(run), cfg.body_family);
-            assert_eq!(run.x, 30.0 + label.x);
-            assert_eq!(run.baseline, 1_000.0 + DocY::from(label.baseline));
+            assert_eq!(run.x, 30.0 + settled(label.x));
+            assert_eq!(run.baseline, 1_000.0 + DocY::from(settled(label.baseline)));
             assert_eq!(run.color, palette.text(label.ink, label.over).unwrap());
             assert_eq!((run.block, run.span), (7, usize::MAX));
             // The run's box holds the face, above and below.
@@ -1486,9 +1773,9 @@ mod tests {
         let palette = Table::shipped().palette(diagram.kind, &theme, theme.surface.background);
         let mut out = LayoutDoc::default();
         // A page has other runs before those of a diagram.
-        diagram.shown(&palette, &cfg, (0.0, 0.0), 0, &mut out);
+        diagram.shown(&palette, &cfg.measures, (0.0, 0.0), 0, &mut out);
         let before = out.runs.len();
-        let shown = diagram.shown(&palette, &cfg, (0.0, 0.0), 1, &mut out);
+        let shown = diagram.shown(&palette, &cfg.measures, (0.0, 0.0), 1, &mut out);
         let doc = Document::default();
         let (mut figures, mut labels) = (0, 0);
         for shape in shown {
@@ -1515,7 +1802,7 @@ mod tests {
         let cfg = ViewConfig::default();
         let source = "pie\n\"Dusk <b>Dusk</b>\" : 1\n";
         let weighed = |fonts: &mut FontStore, regular: u16| {
-            let diagram = layout_of(fonts, &cfg, 4_000.0, |measure| {
+            let diagram = layout_of(fonts, &cfg, |measure| {
                 let mut drawing = oryx_mermaid::draw(source, measure, &Limits::default())?;
                 // The same word in one size, at three weights.
                 for shape in &mut drawing.shapes {

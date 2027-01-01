@@ -11,7 +11,7 @@ use cosmic_text::LayoutGlyph;
 
 use crate::doc::model::{BlockKind, Document, Span};
 use crate::edit::caret;
-use crate::layout::{DocY, LayoutDoc, TextRef, TextRun};
+use crate::layout::{DocY, ImagePlace, LayoutDoc, TextRef, TextRun};
 use crate::style::fonts::{shape, shape_part, FontStore, Reading, Shaped};
 
 /// Marker runs (bullets, numbers, checkmarks, alert titles) carry this
@@ -728,6 +728,47 @@ pub fn paragraph_at(doc: &Document, pos: ModelPos) -> Option<Selection> {
     }
 }
 
+/// The whole text of a block, what a double click on a diagram selects.
+/// None for a block with no text.
+pub fn whole_block(doc: &Document, block: usize) -> Option<Selection> {
+    Some(Selection {
+        start: ModelPos {
+            block,
+            span: 0,
+            byte: 0,
+        },
+        end: last_addr(doc, block)?,
+    })
+}
+
+/// The positions of the text a diagram stands for: all of its block's.
+/// None for a picture and a note.
+fn diagram_interval(doc: &Document, image: &ImagePlace) -> Option<(ModelPos, ModelPos)> {
+    whole_block(doc, image.diagram_block()?).map(|whole| (whole.start, whole.end))
+}
+
+/// The boxes of the diagrams among `images` that a selection reaches. A
+/// diagram is selected whole.
+fn diagram_boxes<'a>(
+    sel: &Selection,
+    doc: &Document,
+    images: impl Iterator<Item = &'a ImagePlace>,
+    out: &mut Vec<(f32, DocY, f32, f32)>,
+) {
+    let (a, b) = sel.ordered();
+    for image in images {
+        let Some((start, end)) = diagram_interval(doc, image) else {
+            continue;
+        };
+        if a < end && start < b {
+            out.push((image.x, image.y, image.width, image.height));
+        }
+    }
+}
+
+/// The model position nearest to a point of the page: a character of a
+/// run, or an end of the text of a diagram, its start in the upper half
+/// and its end in the lower one.
 pub fn pos_at(
     lay: &LayoutDoc,
     doc: &Document,
@@ -736,35 +777,41 @@ pub fn pos_at(
     y: DocY,
 ) -> Option<ModelPos> {
     let measures = lay.measures();
-    let mut best: Option<(DocY, f32, usize)> = None;
+    // How far the point is from a box, down then across.
+    let away = |left: f32, top: DocY, width: f32, height: f32| {
+        let bottom = top + DocY::from(height);
+        let dy = (top - y).max(y - bottom).max(0.0);
+        let dx = (left - x).max(x - (left + width)).max(0.0);
+        (dy, dx)
+    };
+    let mut best: Option<((DocY, f32), usize)> = None;
     for (i, run) in lay.runs.iter().enumerate() {
         if run.span == MARKER_SPAN {
             continue;
         }
-        let bottom = run.y + DocY::from(measures.row(run.size));
-        let dy = if y < run.y {
-            run.y - y
-        } else if y > bottom {
-            y - bottom
-        } else {
-            0.0
-        };
-        let dx = if x < run.x {
-            run.x - x
-        } else if x > run.x + run.width {
-            x - (run.x + run.width)
-        } else {
-            0.0
-        };
-        let better = match best {
-            Some((bdy, bdx, _)) => (dy, dx) < (bdy, bdx),
-            None => true,
-        };
-        if better {
-            best = Some((dy, dx, i));
+        let far = away(run.x, run.y, run.width, measures.row(run.size));
+        if best.is_none_or(|(nearest, _)| far < nearest) {
+            best = Some((far, i));
         }
     }
-    let (_, _, index) = best?;
+    let mut diagram: Option<((DocY, f32), &ImagePlace)> = None;
+    for image in &lay.images {
+        if image.diagram_block().is_none() {
+            continue;
+        }
+        let far = away(image.x, image.y, image.width, image.height);
+        let nearest = diagram.map(|(nearest, _)| nearest);
+        let nearest = nearest.or(best.map(|(nearest, _)| nearest));
+        if nearest.is_none_or(|nearest| far < nearest) {
+            diagram = Some((far, image));
+        }
+    }
+    if let Some((_, image)) = diagram {
+        let whole = whole_block(doc, image.diagram_block()?)?;
+        let middle = image.y + DocY::from(image.height / 2.0);
+        return Some(if y < middle { whole.start } else { whole.end });
+    }
+    let (_, index) = best?;
     let run = &lay.runs[index];
     let (iv_start, iv_end) = run_interval(run)?;
     match run.text {
@@ -789,8 +836,8 @@ pub fn pos_at(
 }
 
 /// Highlight boxes for the selection, one `(x, y, width, height)` per
-/// selected run fragment, in document coordinates. Boxes on the same line
-/// share the height of the line's tallest run.
+/// selected run fragment, in document coordinates, then one per diagram.
+/// Boxes on the same line share the height of the line's tallest run.
 pub fn rects(
     sel: &Selection,
     lay: &LayoutDoc,
@@ -827,7 +874,9 @@ pub fn rects_cached(
     fonts: &mut FontStore,
     cache: &mut ShapeCache,
 ) -> Vec<(f32, DocY, f32, f32)> {
-    rects_for(sel, lay, doc, fonts, cache, 0..lay.runs.len())
+    let mut out = rects_for(sel, lay, doc, fonts, cache, 0..lay.runs.len());
+    diagram_boxes(sel, doc, lay.images.iter(), &mut out);
+    out
 }
 
 /// As `rects_cached`, but only over the runs the y index answers for a
@@ -843,7 +892,9 @@ pub fn rects_window(
     y1: DocY,
 ) -> Vec<(f32, DocY, f32, f32)> {
     let (head, tail) = lay.runs_in(y0, y1);
-    rects_for(sel, lay, doc, fonts, cache, head.chain(tail))
+    let mut out = rects_for(sel, lay, doc, fonts, cache, head.chain(tail));
+    diagram_boxes(sel, doc, lay.diagrams_in(y0, y1), &mut out);
+    out
 }
 
 /// The selection's boxes on the lines between `top` and `bottom`, what
@@ -936,10 +987,10 @@ pub fn window_rects(
     rects
 }
 
-/// The matches the layout's placed runs can give a rectangle: those
-/// overlapping the model positions the runs cover, both ends included,
-/// so a match of line breaks beside a run's end is in. The others have
-/// no run to be drawn on, and a rebuild skips them before it looks up
+/// The matches the layout's placed runs and diagrams can give a
+/// rectangle: those overlapping the model positions they cover, both
+/// ends included, so a match of line breaks beside a run's end is in.
+/// The others have nothing to be drawn on, and a rebuild skips them before it looks up
 /// their tops. `matches` is in document order and its matches do not
 /// overlap, so their ends are in order too.
 pub fn held_matches(
@@ -948,6 +999,12 @@ pub fn held_matches(
     matches: &[Selection],
 ) -> std::ops::Range<usize> {
     let mut held: Option<(ModelPos, ModelPos)> = None;
+    let mut hold = |start: ModelPos, end: ModelPos| {
+        held = Some(match held {
+            None => (start, end),
+            Some((first, last)) => (first.min(start), last.max(end)),
+        });
+    };
     for (index, run) in lay.runs.iter().enumerate() {
         let Some((start, mut end)) = run_interval(run) else {
             continue;
@@ -955,10 +1012,12 @@ pub fn held_matches(
         end.byte = end
             .byte
             .saturating_add(run_tail(lay, doc, index, run).len());
-        held = Some(match held {
-            None => (start, end),
-            Some((first, last)) => (first.min(start), last.max(end)),
-        });
+        hold(start, end);
+    }
+    for image in &lay.images {
+        if let Some((start, end)) = diagram_interval(doc, image) {
+            hold(start, end);
+        }
     }
     let Some((first, last)) = held else {
         return 0..0;
@@ -1034,7 +1093,8 @@ pub fn first_match_from(
 
 /// The height each match covers: the y of the first and of the last
 /// placed run it overlaps, in one walk over the runs with a binary
-/// search into the sorted matches. A match with no placed run answers
+/// search into the sorted matches, and a diagram from its top to its
+/// bottom. A match with no placed run answers
 /// with its recorded block top for both, so a windowed layout still
 /// positions every match; `f32::MAX` only where nothing was ever placed.
 pub fn match_spans(lay: &LayoutDoc, doc: &Document, matches: &[Selection]) -> Vec<(DocY, DocY)> {
@@ -1057,6 +1117,19 @@ pub fn match_spans(lay: &LayoutDoc, doc: &Document, matches: &[Selection]) -> Ve
             }
         }
     }
+    for image in &lay.images {
+        let Some((start, end)) = diagram_interval(doc, image) else {
+            continue;
+        };
+        let first = matches.partition_point(|m| m.ordered().1 <= start);
+        for (span, m) in spans.iter_mut().zip(matches).skip(first) {
+            if m.ordered().0 >= end {
+                break;
+            }
+            let bottom = image.y + DocY::from(image.height);
+            *span = (span.0.min(image.y), span.1.max(bottom));
+        }
+    }
     for (span, m) in spans.iter_mut().zip(matches) {
         if span.0 == DocY::MAX {
             let pos = m.ordered().0;
@@ -1069,15 +1142,36 @@ pub fn match_spans(lay: &LayoutDoc, doc: &Document, matches: &[Selection]) -> Ve
     spans
 }
 
-/// Where the current match sits: the topmost overlapping run's y and
-/// text size, for scrolling it into view. None while nothing placed
-/// covers it.
+/// The box of a highlight: its left, its top, its width and its height.
+type Highlight = (f32, DocY, f32, f32);
+
+/// What a frame paints of the matches `window_rects` answers: each box
+/// once, and whether it is the current match's. The matches in one
+/// diagram have the same box, and a color painted twice would be darker
+/// there.
+pub fn match_boxes(rects: &[(usize, Highlight)], current: usize) -> Vec<(bool, Highlight)> {
+    rects
+        .chunk_by(|a, b| a.1 == b.1)
+        .map(|same| (same.iter().any(|(index, _)| *index == current), same[0].1))
+        .collect()
+}
+
+/// Where the current match sits: the top of the topmost overlapping run
+/// and the height of its row, or those of a diagram, for scrolling it
+/// into view. None while nothing placed covers it.
 pub fn match_anchor(lay: &LayoutDoc, doc: &Document, m: &Selection) -> Option<(DocY, f32)> {
     let (a, b) = m.ordered();
+    let row = |run: &TextRun| (run.y, lay.measures().row(run.size));
+    let diagram = || {
+        let mut boxes = Vec::new();
+        diagram_boxes(m, doc, lay.images.iter(), &mut boxes);
+        boxes.first().map(|&(_, y, _, height)| (y, height))
+    };
     if breaks_only(doc, m).is_some() {
         // No run overlaps a match made of line breaks; the run ending
         // the piece before the first break stands for it.
-        return piece_end_run(lay, a, 0..lay.runs.len()).map(|i| (lay.runs[i].y, lay.runs[i].size));
+        let run = piece_end_run(lay, a, 0..lay.runs.len());
+        return run.map(|i| row(&lay.runs[i])).or_else(diagram);
     }
     let mut best: Option<(DocY, f32)> = None;
     for (index, run) in lay.runs.iter().enumerate() {
@@ -1089,10 +1183,13 @@ pub fn match_anchor(lay: &LayoutDoc, doc: &Document, m: &Selection) -> Option<(D
             continue;
         }
         if best.is_none_or(|(y, _)| run.y < y) {
-            best = Some((run.y, run.size));
+            best = Some(row(run));
         }
     }
-    best
+    match (best, diagram()) {
+        (Some(run), Some(diagram)) => Some(if diagram.0 < run.0 { diagram } else { run }),
+        (run, diagram) => run.or(diagram),
+    }
 }
 
 /// The whitespace past a run's visible end that the run owns: the spaces
@@ -2855,10 +2952,10 @@ mod tests {
         let spaces = crate::ui::search::matches(&doc, " ");
         let last = spaces.last().expect("four spaces");
         let first_line = line_runs(&l, 0, 0)[0];
-        let (top, size) =
+        let (top, height) =
             match_anchor(&l, &doc, last).expect("the trailing space anchors on its line");
         assert_eq!(top, first_line.y);
-        assert_eq!(size, first_line.size);
+        assert_eq!(height, l.measures().row(first_line.size));
         let tops = match_tops(&l, &doc, &spaces);
         assert!(tops.iter().all(|t| *t == first_line.y), "{tops:?}");
     }
@@ -3343,5 +3440,125 @@ mod tests {
         for (_, _, _, height) in boxes {
             assert_eq!(height, 2.0 * cfg.body_size, "the box of a row");
         }
+    }
+    const PIE_PAGE: &str =
+        "Dogs above.\n\n```mermaid\npie\n\n\"Dogs\" : 3\n\"Cats and Dogs\" : 1\n```\n\nDogs below.\n";
+
+    /// The box of the page's diagram, as a highlight has it.
+    fn diagram_box(l: &LayoutDoc) -> (f32, DocY, f32, f32) {
+        let mut diagrams = l.diagrams_in(DocY::MIN, DocY::MAX);
+        let place = diagrams.next().expect("a diagram");
+        assert!(diagrams.next().is_none());
+        (place.x, place.y, place.width, place.height)
+    }
+
+    #[test]
+    fn a_diagram_is_selected_whole_or_not_at_all() {
+        let (doc, l, mut fonts) = lay_doc(PIE_PAGE);
+        let whole = diagram_box(&l);
+        let (x, y, w, h) = whole;
+        let mut at = |down: f32| {
+            let pos = pos_at(&l, &doc, &mut fonts, x + w / 3.0, y + DocY::from(h * down));
+            pos.expect("a position")
+        };
+        // The upper half is before the diagram, the lower one after it.
+        let (start, end) = (at(0.1), at(0.9));
+        assert_eq!((start.block, start.span, start.byte), (1, 0, 0));
+        assert_eq!(Some(end), last_addr(&doc, 1));
+        let boxes =
+            |start, end, fonts: &mut FontStore| rects(&Selection { start, end }, &l, &doc, fonts);
+        let (top, bottom) = {
+            let all = select_all(&doc);
+            all.ordered()
+        };
+        // A selection that stops before the diagram or starts after it
+        // leaves it out.
+        let before = boxes(top, start, &mut fonts);
+        assert!(!before.is_empty() && !before.contains(&whole));
+        let after = boxes(end, bottom, &mut fonts);
+        assert!(!after.is_empty() && !after.contains(&whole));
+        // One that goes past it has its box once.
+        for (from, to) in [(top, end), (start, bottom), (start, end), (bottom, top)] {
+            let found = boxes(from, to, &mut fonts);
+            assert_eq!(found.iter().filter(|found| **found == whole).count(), 1);
+        }
+        assert_eq!(boxes(start, end, &mut fonts), [whole]);
+        // The copy is the source.
+        let copied = plain_text(&Selection { start, end }, &doc);
+        assert_eq!(copied, "pie\n\n\"Dogs\" : 3\n\"Cats and Dogs\" : 1");
+    }
+
+    #[test]
+    fn the_boxes_near_the_view_have_the_diagrams_there_only() {
+        let (doc, l, mut fonts) = lay_doc(PIE_PAGE);
+        let whole = diagram_box(&l);
+        let all = select_all(&doc);
+        let mut near = |top: DocY, bottom: DocY| {
+            rects_between(&all, &l, &doc, &mut fonts, top, bottom, 1.0).contains(&whole)
+        };
+        let (top, bottom) = (whole.1, whole.1 + DocY::from(whole.3));
+        assert!(near(top + 20.0, top + 40.0));
+        assert!(near(0.0, l.height));
+        assert!(!near(0.0, top - 10.0));
+        assert!(!near(bottom + 10.0, l.height));
+    }
+
+    #[test]
+    fn a_match_in_the_source_of_a_diagram_is_its_box() {
+        let (doc, l, mut fonts) = lay_doc(PIE_PAGE);
+        let whole = diagram_box(&l);
+        let found = crate::ui::search::matches(&doc, "Dogs");
+        assert_eq!(found.len(), 4);
+        let found_boxes = window_rects(&l, &doc, &mut fonts, &found, 0.0, l.height);
+        let of = |index: usize| -> Vec<_> {
+            let mine = found_boxes.iter().filter(|(at, _)| *at == index);
+            mine.map(|(_, found)| *found).collect()
+        };
+        assert_eq!((of(1), of(2)), (vec![whole], vec![whole]));
+        assert!(of(0).len() == 1 && of(3).len() == 1);
+        assert!(!of(0).contains(&whole) && !of(3).contains(&whole));
+        // Two matches in one diagram are painted once, as the current
+        // one when it is one of them.
+        for (current, marked) in [(0, false), (1, true), (2, true), (3, false)] {
+            let painted = match_boxes(&found_boxes, current);
+            assert_eq!(painted.len(), 3);
+            assert_eq!(painted[1], (marked, whole));
+        }
+        // The view that shows a part of the diagram has its box.
+        let low = whole.1 + DocY::from(whole.3) - 5.0;
+        let part = window_rects(&l, &doc, &mut fonts, &found, low, low + 2.0);
+        assert!(part.iter().any(|(_, found)| *found == whole));
+        // The view goes to the diagram, and has all of it when it can.
+        let anchor = match_anchor(&l, &doc, &found[2]);
+        assert_eq!(anchor, Some((whole.1, whole.3)));
+        assert_eq!(match_tops(&l, &doc, &found)[1..3], [whole.1, whole.1]);
+        // A match of line breaks too.
+        let breaks = Selection {
+            start: ModelPos {
+                block: 1,
+                span: 0,
+                byte: 3,
+            },
+            end: ModelPos {
+                block: 1,
+                span: 2,
+                byte: 0,
+            },
+        };
+        assert_eq!(rects(&breaks, &l, &doc, &mut fonts), [whole]);
+        assert_eq!(match_anchor(&l, &doc, &breaks), anchor);
+    }
+
+    #[test]
+    fn a_page_that_is_one_diagram_has_its_matches() {
+        let (doc, l, mut fonts) = lay_doc("```mermaid\npie\n\"Dogs\" : 3\n```\n");
+        assert!(l.runs.is_empty());
+        let whole = diagram_box(&l);
+        let found = crate::ui::search::matches(&doc, "Dogs");
+        assert_eq!(held_matches(&l, &doc, &found), 0..1);
+        let boxes = window_rects(&l, &doc, &mut fonts, &found, 0.0, l.height);
+        assert_eq!(boxes, [(0, whole)]);
+        let pos = pos_at(&l, &doc, &mut fonts, 0.0, l.height).unwrap();
+        assert_eq!(whole_block(&doc, pos.block).map(|sel| sel.end), Some(pos));
     }
 }

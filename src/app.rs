@@ -7155,6 +7155,8 @@ impl App {
                 "the held lines' matches draw the file's"
             );
         }
+        // The matches in one diagram have the same box.
+        found.rects.dedup();
         found.rects_scroll = scroll;
         found.rects_view = vh;
         found.stale = false;
@@ -7187,12 +7189,11 @@ impl App {
         if asked {
             self.reader_scrolls();
         }
-        let Some((top, size, exact)) = self.match_top() else {
+        let Some((top, height, exact)) = self.match_top() else {
             return;
         };
-        let line_h = self.cfg.measures.row(size);
         let (view, page) = self.page();
-        if !view.show_match(&page, top, line_h, asked) {
+        if !view.show_match(&page, top, height, asked) {
             return;
         }
         if !exact {
@@ -7203,19 +7204,19 @@ impl App {
         self.after_scroll();
     }
 
-    /// The top of the current match, the size of its text, and whether
-    /// the layout holds its rows: a cold match answers its recorded top
+    /// The top of the current match, its height, and whether the layout holds its rows: a cold match answers its recorded top
     /// from the block table. None when there is no match, or the layout
     /// has no place for it yet.
     fn match_top(&self) -> Option<(DocY, f32, bool)> {
         let (lay, state) = (self.layout.as_ref()?, self.search.as_ref()?);
         let m = state.matches.get(state.current)?;
         match selection::match_anchor(lay, &self.document, m) {
-            Some((top, size)) => Some((top, size, true)),
+            Some((top, height)) => Some((top, height, true)),
             None => {
                 let pos = m.ordered().0;
                 let top = lay.approx_top_at(pos.block, pos.span, pos.byte)?;
-                Some((top, self.cfg.body_size * self.cfg.zoom, false))
+                let size = self.cfg.body_size * self.cfg.zoom;
+                Some((top, self.cfg.measures.row(size), false))
             }
         }
     }
@@ -7234,7 +7235,7 @@ impl App {
             self.search.as_mut().expect("search open").settle = false;
             return;
         };
-        let Some((top, size)) = selection::match_anchor(lay, &self.document, m) else {
+        let Some((top, height)) = selection::match_anchor(lay, &self.document, m) else {
             // The rows of the match are drawn once the view is at it.
             // With nothing that waits and the view elsewhere, the reader
             // has moved on, and the match is not to pull the view back
@@ -7251,8 +7252,8 @@ impl App {
             return;
         };
         self.search.as_mut().expect("search open").settle = false;
-        let line_h = self.cfg.measures.row(size);
         let vh = self.viewport_h();
+        let line_h = height.min(vh);
         if top < self.view.scroll_y
             || top + DocY::from(line_h) > self.view.scroll_y + DocY::from(vh)
         {
@@ -7370,6 +7371,14 @@ impl App {
             return;
         };
         self.sel_anchor = None;
+        // A diagram has no word to take and no text to light elsewhere.
+        if lay.draws(pos.block) {
+            self.selection = selection::whole_block(&self.document, pos.block);
+            self.occurrences = None;
+            self.band = None;
+            self.request_redraw();
+            return;
+        }
         let sel = if paragraph {
             selection::paragraph_at(&self.document, pos)
         } else {
@@ -10998,8 +11007,8 @@ impl App {
             _ => Vec::new(),
         };
         if let Some(state) = self.search.as_ref() {
-            for &(index, (x, y, w, h)) in &state.rects {
-                let color = if index == state.current {
+            for (current, (x, y, w, h)) in selection::match_boxes(&state.rects, state.current) {
+                let color = if current {
                     self.theme.ui.search_current_bg
                 } else {
                     self.theme.ui.search_match_bg

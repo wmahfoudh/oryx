@@ -41,16 +41,23 @@ pub enum SyntaxKind {
     Malformed,
 }
 
-/// The limit a diagram passed.
+/// The limit a diagram passed. `most` is the value of the limit, so
+/// that a host can say it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Limit {
-    /// The source is longer than `Limits::source`.
-    Source,
-    /// The diagram has more nodes than `Limits::nodes`: the slices of a
-    /// pie.
-    Nodes,
-    /// The drawing has more shapes than `Limits::shapes`.
-    Shapes,
+    /// The source has `bytes` bytes, more than `Limits::source`.
+    Source { bytes: usize, most: usize },
+    /// The diagram has `count` nodes, more than `Limits::nodes`. `name`
+    /// is the plain word for a node of this type of diagram, in the
+    /// plural: "entries" for a pie.
+    Nodes {
+        name: &'static str,
+        count: usize,
+        most: usize,
+    },
+    /// The drawing has more shapes than `Limits::shapes`. They are not
+    /// counted: the drawing stops at the limit.
+    Shapes { most: usize },
     /// A number of the drawing is not finite, or the drawing is larger
     /// than a host can place.
     Size,
@@ -104,9 +111,23 @@ impl fmt::Display for Error {
             Error::UnknownType(word) => write!(f, "unknown diagram type: {word}"),
             Error::NotDrawn(name) => write!(f, "not drawn: {name}"),
             Error::Syntax { message, line, .. } => write!(f, "line {line}: {message}"),
-            Error::Limit(Limit::Source) => write!(f, "the source is too long"),
-            Error::Limit(Limit::Nodes) => write!(f, "the diagram has too many nodes"),
-            Error::Limit(Limit::Shapes) => write!(f, "the diagram has too many shapes"),
+            Error::Limit(Limit::Source { bytes, most }) => write!(
+                f,
+                "the source has {} bytes, the limit is {}",
+                thousands(*bytes),
+                thousands(*most)
+            ),
+            Error::Limit(Limit::Nodes { name, count, most }) => write!(
+                f,
+                "the diagram has {} {name}, the limit is {}",
+                thousands(*count),
+                thousands(*most)
+            ),
+            Error::Limit(Limit::Shapes { most }) => write!(
+                f,
+                "the drawing has too many shapes, the limit is {}",
+                thousands(*most)
+            ),
             Error::Limit(Limit::Size) => write!(f, "the diagram is too large"),
         }
     }
@@ -114,9 +135,48 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// A count with a comma between its thousands: 1,200.
+fn thousands(count: usize) -> String {
+    let digits = count.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_limit_says_its_value() {
+        let said = |limit| Error::Limit(limit).to_string();
+        let nodes = Limit::Nodes {
+            name: "entries",
+            count: 1_200,
+            most: 1_000,
+        };
+        assert_eq!(
+            said(nodes),
+            "the diagram has 1,200 entries, the limit is 1,000"
+        );
+        let source = Limit::Source {
+            bytes: 1_234_567,
+            most: 262_144,
+        };
+        assert_eq!(
+            said(source),
+            "the source has 1,234,567 bytes, the limit is 262,144"
+        );
+        assert_eq!(
+            said(Limit::Shapes { most: 999 }),
+            "the drawing has too many shapes, the limit is 999"
+        );
+    }
 
     #[test]
     fn a_message_is_one_short_line() {

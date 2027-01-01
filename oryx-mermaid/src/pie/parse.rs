@@ -113,19 +113,19 @@ pub(crate) fn parse(input: &str, limits: &Limits) -> Result<PieDiagram, Error> {
         show_data: reader.word("showData"),
         ..PieDiagram::default()
     };
-    // The slices read so far, those that are left out included.
+    // The slices read so far, those that are left out included. Past
+    // the limit they are counted alone, for the message.
     let mut read = 0;
     loop {
         if !reader.at_line_end() {
             if let Some(entry) = statement(&mut reader, &mut pie)? {
                 read += 1;
-                if read > limits.nodes {
-                    return Err(Error::Limit(Limit::Nodes));
-                }
                 // Mermaid keeps the first value of a label, and leaves
                 // out a value past the largest number.
-                let known = pie.entries.iter().any(|known| known.label == entry.label);
-                if entry.value.is_finite() && !known {
+                let keeps = read <= limits.nodes
+                    && entry.value.is_finite()
+                    && pie.entries.iter().all(|known| known.label != entry.label);
+                if keeps {
                     pie.entries.push(entry);
                 }
             }
@@ -140,9 +140,17 @@ pub(crate) fn parse(input: &str, limits: &Limits) -> Result<PieDiagram, Error> {
             }
         }
         if !reader.next_line() {
-            return Ok(pie);
+            break;
         }
     }
+    if read > limits.nodes {
+        return Err(Error::Limit(Limit::Nodes {
+            name: "entries",
+            count: read,
+            most: limits.nodes,
+        }));
+    }
+    Ok(pie)
 }
 
 /// Reads a statement. One that is a slice is the answer, and a title is
@@ -417,15 +425,22 @@ mod tests {
             nodes: 2,
             ..Limits::default()
         };
+        let past = |count| {
+            Err(Error::Limit(Limit::Nodes {
+                name: "entries",
+                count,
+                most: 2,
+            }))
+        };
         let two = "pie\n\"a\": 1\n\"b\": 1\n";
         assert!(super::parse(two, &limits).is_ok());
         // A slice that is left out counts: it was read.
         for third in ["\"c\": 1", "\"a\": 1"] {
-            assert_eq!(
-                super::parse(&format!("{two}{third}"), &limits),
-                Err(Error::Limit(Limit::Nodes))
-            );
+            assert_eq!(super::parse(&format!("{two}{third}"), &limits), past(3));
         }
+        // The slices are counted to the last one.
+        let many = format!("{two}{}", "\"c\": 1\n".repeat(7));
+        assert_eq!(super::parse(&many, &limits), past(9));
     }
 
     #[test]

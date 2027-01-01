@@ -16,6 +16,7 @@ use oryx_mermaid::{Figure, Outline, Seg};
 
 use crate::doc::model::Document;
 use crate::layout::diagram::{paintable, Diagram, Shown, Stroke as LineStroke, Text, KAPPA, MITER};
+use crate::layout::metrics::Measures;
 use crate::layout::{DecoRect, DocY, LayoutDoc, TextRun, ViewConfig};
 use crate::style::diagram::Palette;
 use crate::style::fonts::{shape, FontStore, Reading};
@@ -34,7 +35,7 @@ const TURNED_MOST: f32 = 16_000_000.0;
 pub fn paint(
     pixmap: &mut Pixmap,
     fonts: &mut FontStore,
-    cfg: &ViewConfig,
+    measures: &Measures,
     diagram: &Diagram,
     palette: &Palette,
     x: f32,
@@ -42,14 +43,14 @@ pub fn paint(
 ) {
     let (x, y) = (nearest(x), nearest(y));
     let mut out = LayoutDoc::default();
-    let shown = diagram.shown(palette, cfg, (x, f64::from(y)), 0, &mut out);
+    let shown = diagram.shown(palette, measures, (x, f64::from(y)), 0, &mut out);
     let doc = Document::default();
     for shape in shown {
         match shape {
             Shown::Figure(shape) => figure(pixmap, diagram, palette, shape, (x, y)),
             Shown::Label(label, run) => {
                 let run = &out.runs[run];
-                let row = cfg.measures.row(run.size);
+                let row = measures.row(run.size);
                 let (text, family) = (out.run_text(&doc, run), out.run_family(run));
                 if label.turn == 0.0 {
                     underline(pixmap, label, run);
@@ -549,7 +550,15 @@ pub fn picture(
     pixmap.fill(tiny_skia::Color::from_rgba8(
         ground.r, ground.g, ground.b, 255,
     ));
-    paint(&mut pixmap, fonts, cfg, diagram, palette, MARGIN, MARGIN);
+    paint(
+        &mut pixmap,
+        fonts,
+        &cfg.measures,
+        diagram,
+        palette,
+        MARGIN,
+        MARGIN,
+    );
     if !caption.is_empty() {
         let mut out = LayoutDoc::default();
         let text = out.side_ref(caption);
@@ -669,6 +678,7 @@ mod tests {
             width: 200.0,
             height: 200.0,
             scale,
+            family: ViewConfig::default().body_family,
             shapes,
         }
     }
@@ -713,7 +723,9 @@ mod tests {
                 ground.r, ground.g, ground.b, ground.a,
             ));
         }
-        FONTS.with_borrow_mut(|fonts| paint(&mut pixmap, fonts, &cfg, diagram, &palette, x, y));
+        FONTS.with_borrow_mut(|fonts| {
+            paint(&mut pixmap, fonts, &cfg.measures, diagram, &palette, x, y)
+        });
         pixmap
     }
 
@@ -752,7 +764,15 @@ mod tests {
             let (width, height) = (diagram.width as u32 + 20, diagram.height as u32 + 20);
             let mut picture = |by: f32| {
                 let mut pixmap = Pixmap::new(width, height).unwrap();
-                paint(&mut pixmap, &mut fonts, &cfg, &diagram, &palette, by, by);
+                paint(
+                    &mut pixmap,
+                    &mut fonts,
+                    &cfg.measures,
+                    &diagram,
+                    &palette,
+                    by,
+                    by,
+                );
                 let mut found = Vec::new();
                 for row in 0..(label.size * 1.5) as u32 {
                     for column in 0..label.width as u32 + 4 {
@@ -930,7 +950,7 @@ mod tests {
                         ground.r, ground.g, ground.b, 255,
                     ));
                     let mut out = LayoutDoc::default();
-                    for shape in diagram.shown(&palette, &cfg, (0.0, 0.0), 0, &mut out) {
+                    for shape in diagram.shown(&palette, &cfg.measures, (0.0, 0.0), 0, &mut out) {
                         let label = match shape {
                             Shown::Figure(shape) => {
                                 figure(&mut pixmap, &diagram, &palette, shape, (0.0, 0.0));
@@ -1755,7 +1775,7 @@ mod tests {
                 }
             }
             let mut out = LayoutDoc::default();
-            diagram.shown(&palette, &cfg, (0.0, 0.0), 0, &mut out);
+            diagram.shown(&palette, &cfg.measures, (0.0, 0.0), 0, &mut out);
             let row = (out.runs[0].baseline + f64::from(under)).floor();
             let line = out.runs.iter().filter(|run| run.size == label.size);
             let (mut from, mut to, mut parts) = (f32::MAX, 0.0f32, 0);
@@ -1770,7 +1790,15 @@ mod tests {
                 diagram.height.ceil() as u32,
             )
             .unwrap();
-            paint(&mut pixmap, &mut fonts, &cfg, &diagram, &palette, 0.0, 0.0);
+            paint(
+                &mut pixmap,
+                &mut fonts,
+                &cfg.measures,
+                &diagram,
+                &palette,
+                0.0,
+                0.0,
+            );
             let gap = (from.floor() as u32..to.floor() as u32)
                 .find(|column| pixel(&pixmap, *column as f32, row as f32) == CLEAR);
             assert_eq!(

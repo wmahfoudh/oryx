@@ -85,6 +85,12 @@ fn on(color: Rgba, under: Rgba) -> Rgba {
     }
 }
 
+/// The color behind a diagram that is in a quote: the quote's over the
+/// page's.
+pub fn quote_ground(theme: &Theme) -> Rgba {
+    on(theme.blocks.quote_bg, theme.surface.background)
+}
+
 /// The colors of a part: of its fill, its line and its text. None is a
 /// color the table leaves out, and nothing is drawn with it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

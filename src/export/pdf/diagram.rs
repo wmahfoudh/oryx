@@ -7,12 +7,12 @@
 //! is text, written as a page writes a run.
 
 use pdf_writer::types::LineCapStyle;
-use pdf_writer::{Chunk, Content, Filter, Name};
+use pdf_writer::{Chunk, Content, Filter, Name, Ref};
 
 use oryx_mermaid::{Figure, Outline, Seg};
 
 use super::{
-    alpha_name, deflate, device_y, draw_rect, finish, set_fill, set_stroke, Builder, Job,
+    alpha_name, deflate, device_y, draw_rect, finish, set_fill, set_stroke, Builder, Embedded, Job,
     PageContent,
 };
 use crate::doc::model::Document;
@@ -78,6 +78,84 @@ pub(super) fn figures<'a>(
         content.restore_state();
     }
     content.restore_state();
+}
+
+impl Builder {
+    /// Writes a diagram on a page whose top is `top`, the diagram's top
+    /// left corner at (`x`, `y`) of the layout: the figures and the
+    /// labels, in the order of the drawing. A label is text of the PDF.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn draw_diagram(
+        &mut self,
+        content: &mut Content,
+        diagram: &Diagram,
+        palette: &Palette,
+        measures: &Measures,
+        (x, y): (f32, DocY),
+        top: DocY,
+        geometry: &PageGeometry,
+        fonts: &mut FontStore,
+        used: &mut Vec<Embedded>,
+        images: &mut Vec<(String, Ref)>,
+        alphas: &mut Vec<u8>,
+    ) {
+        let doc = Document::default();
+        let mut out = LayoutDoc::default();
+        let shown = diagram.shown(palette, measures, (x, y), 0, &mut out);
+        let mut rest = shown.as_slice();
+        while !rest.is_empty() {
+            // The figures up to the next label, under one transform.
+            let group: Vec<&Figure> = rest
+                .iter()
+                .map_while(|shape| match shape {
+                    Shown::Figure(figure) => Some(*figure),
+                    Shown::Label(..) => None,
+                })
+                .collect();
+            rest = &rest[group.len()..];
+            if !group.is_empty() {
+                let edge = device_y(y, top, geometry);
+                figures(content, diagram, group, palette, x, edge, alphas);
+            }
+            if let Some((&Shown::Label(label, run), after)) = rest.split_first() {
+                rest = after;
+                let run = &out.runs[run];
+                // A turned label is written under a transform about the
+                // start of its baseline: clockwise on the page, whose
+                // heights grow downward where the sheet's grow upward.
+                let turned = label.turn != 0.0 && label.turn.is_finite();
+                if turned {
+                    let (sin, cos) = label.turn.to_radians().sin_cos();
+                    let (x, y) = (run.x, device_y(run.baseline, top, geometry));
+                    content.save_state();
+                    content.transform([
+                        cos,
+                        -sin,
+                        sin,
+                        cos,
+                        x - (cos * x + sin * y),
+                        y - (cos * y - sin * x),
+                    ]);
+                }
+                if let Some((under, thick)) = label.underline() {
+                    let rect = DecoRect::fill(
+                        run.x,
+                        run.baseline + DocY::from(under),
+                        run.width,
+                        DocY::from(thick),
+                        run.color,
+                    );
+                    draw_rect(content, &rect, top, geometry, alphas);
+                }
+                self.draw_run(
+                    content, &doc, &out, run, None, top, geometry, fonts, used, images,
+                );
+                if turned {
+                    content.restore_state();
+                }
+            }
+        }
+    }
 }
 
 /// The path of an outline, in the units of the drawing. A rounded
@@ -235,9 +313,6 @@ impl Page<'_> {
     ) {
         let left = centered(self.diagram, geometry);
         let mut out = LayoutDoc::default();
-        let shown = self
-            .diagram
-            .shown(self.palette, cfg, (left, 0.0), 0, &mut out);
         let size = cfg.body_size * cfg.zoom;
         let row = cfg.measures.row(size);
         let under = DocY::from(self.diagram.height + row / 2.0);
@@ -275,75 +350,19 @@ impl Page<'_> {
         let mut alphas = Vec::new();
         let mut used = Vec::new();
         let mut images = Vec::new();
-        let mut rest = shown.as_slice();
-        while !rest.is_empty() {
-            // The figures up to the next label, under one transform.
-            let group: Vec<&Figure> = rest
-                .iter()
-                .map_while(|shape| match shape {
-                    Shown::Figure(figure) => Some(*figure),
-                    Shown::Label(..) => None,
-                })
-                .collect();
-            rest = &rest[group.len()..];
-            if !group.is_empty() {
-                figures(
-                    &mut content,
-                    self.diagram,
-                    group,
-                    self.palette,
-                    left,
-                    device_y(0.0, 0.0, geometry),
-                    &mut alphas,
-                );
-            }
-            if let Some((&Shown::Label(label, run), after)) = rest.split_first() {
-                rest = after;
-                let run = &out.runs[run];
-                // A turned label is written under a transform about the
-                // start of its baseline: clockwise on the page, whose
-                // heights grow downward where the sheet's grow upward.
-                let turned = label.turn != 0.0 && label.turn.is_finite();
-                if turned {
-                    let (sin, cos) = label.turn.to_radians().sin_cos();
-                    let (x, y) = (run.x, device_y(run.baseline, 0.0, geometry));
-                    content.save_state();
-                    content.transform([
-                        cos,
-                        -sin,
-                        sin,
-                        cos,
-                        x - (cos * x + sin * y),
-                        y - (cos * y - sin * x),
-                    ]);
-                }
-                if let Some((under, thick)) = label.underline() {
-                    let rect = DecoRect::fill(
-                        run.x,
-                        run.baseline + DocY::from(under),
-                        run.width,
-                        DocY::from(thick),
-                        run.color,
-                    );
-                    draw_rect(&mut content, &rect, 0.0, geometry, &mut alphas);
-                }
-                builder.draw_run(
-                    &mut content,
-                    doc,
-                    &out,
-                    run,
-                    None,
-                    0.0,
-                    geometry,
-                    fonts,
-                    &mut used,
-                    &mut images,
-                );
-                if turned {
-                    content.restore_state();
-                }
-            }
-        }
+        builder.draw_diagram(
+            &mut content,
+            self.diagram,
+            self.palette,
+            &cfg.measures,
+            (left, 0.0),
+            0.0,
+            geometry,
+            fonts,
+            &mut used,
+            &mut images,
+            &mut alphas,
+        );
         builder.draw_run(
             &mut content,
             doc,
@@ -450,6 +469,7 @@ mod tests {
             width: 200.0,
             height: 100.0,
             scale,
+            family: ViewConfig::default().body_family,
             shapes: figures.into_iter().map(Piece::Figure).collect(),
         }
     }
@@ -681,6 +701,94 @@ mod tests {
                     label.size
                 );
             }
+        }
+    }
+
+    /// A diagram of a page is written at its place. One higher than the
+    /// page is reduced with its labels, and its lines stay as wide as a
+    /// reader sees them. The line under a refused one is text.
+    #[test]
+    fn a_diagram_of_a_page_is_written_at_its_place_and_size() {
+        use crate::export::paginate::paginate;
+        use crate::export::{pdf, Orientation, PageSize};
+        let source = format!("Text.\n\n```mermaid\n{PIE}```\n\n```mermaid\npie\n\"A\" : -1\n```\n");
+        let doc = crate::doc::markdown::parse(source.as_str());
+        let theme = Theme::default_dark();
+        // The second sheet has less height for its text than the pie.
+        for (orientation, margin, reduced) in [
+            (Orientation::Portrait, 11.0, false),
+            (Orientation::Landscape, 120.0, true),
+        ] {
+            let mut fonts = FontStore::new();
+            let mut media = crate::doc::images::MediaCache::offline(std::path::PathBuf::from("."));
+            let settings = ExportSettings {
+                page_numbers: false,
+                ..ExportSettings::default()
+            };
+            let cfg = page_view(&settings);
+            let geometry = PageGeometry::new(PageSize::A4, orientation, margin);
+            let lay = crate::layout::layout(&doc, &theme, &mut fonts, &mut media, &cfg, 560.0);
+            let pages = paginate(&doc, &lay, &geometry);
+            let job = Job {
+                doc: &doc,
+                layout: &lay,
+                theme: &theme,
+                geometry: &geometry,
+                settings: &settings,
+                title: "test",
+                toc: &[],
+            };
+            let bytes = pdf::build(&job, &pages, &mut fonts, &mut media).expect("the PDF builds");
+            let pdf = Pdf::load_mem(&bytes).unwrap();
+            let on = |diagram: bool| {
+                let holds = |page: &crate::export::paginate::Page| {
+                    let wanted = |image: &&crate::layout::ImagePlace| {
+                        image.block().is_some() && image.diagram_block().is_some() == diagram
+                    };
+                    page.images.iter().find(wanted).cloned()
+                };
+                let found = pages.iter().enumerate();
+                let mut found = found.filter_map(|(at, page)| Some((at, page.top, holds(page)?)));
+                found.next().expect("it is on a page")
+            };
+            let ops_of = |at: usize| ops(&pdf.get_page_content(pdf.page_iter().nth(at).unwrap()));
+
+            let (at, top, place) = on(true);
+            let crate::layout::Placed::Diagram { diagram, .. } = &place.what else {
+                panic!("a diagram");
+            };
+            let share = place.width / diagram.width;
+            assert_eq!(share < 0.99, reduced, "{share}");
+            let edge = device_y(place.y, top, &geometry);
+            let page = ops_of(at);
+            let scale = diagram.scale * share;
+            let frame = [scale, 0.0, 0.0, -scale, place.x, edge];
+            let frames = page.iter().filter(|(op, _)| op == "cm");
+            assert_eq!(frames.filter(|(_, found)| close(found, &frame)).count(), 3);
+            let found = |op: &str| -> Vec<Vec<f32>> {
+                let found = page.iter().filter(|(found, _)| found == op);
+                found.map(|(_, values)| values.clone()).collect()
+            };
+            let (starts, sizes) = (found("Tm"), found("Tf"));
+            for label in diagram.labels() {
+                let start = [place.x + label.x * share, edge - label.baseline * share];
+                let seat = starts.iter().position(|found| close(&found[4..], &start));
+                let seat = seat.unwrap_or_else(|| panic!("{:?} is at {start:?}", label.text));
+                assert!((sizes[seat][0] - label.size * share).abs() < 0.01);
+            }
+
+            let (at, top, place) = on(false);
+            let crate::layout::Placed::Note { note, .. } = &place.what else {
+                panic!("a note");
+            };
+            let run = &note.text.runs[0];
+            let start = [
+                place.x + run.x,
+                device_y(place.y + run.baseline, top, &geometry),
+            ];
+            let page = ops_of(at);
+            let mut starts = page.iter().filter(|(op, _)| op == "Tm");
+            assert!(starts.any(|(_, found)| close(&found[4..], &start)));
         }
     }
 
@@ -1158,7 +1266,7 @@ mod tests {
         let refused = sample(&wrong, Table::shipped(), &themes, &settings, &mut fonts);
         assert_eq!(
             refused.unwrap_err(),
-            "third: line 2: a value cannot be negative: '-1'"
+            "third: Diagram not drawn, line 2: a value cannot be negative: '-1'"
         );
         assert!(sample(&sources, Table::shipped(), &[], &settings, &mut fonts).is_err());
         assert!(sample(&[], Table::shipped(), &themes, &settings, &mut fonts).is_err());
@@ -1428,7 +1536,7 @@ mod tests {
             let mut pixmap = tiny_skia::Pixmap::new(side, side).expect("a pixmap");
             pixmap.fill(tiny_skia::Color::BLACK);
             crate::paint::diagram::paint(
-                &mut pixmap, &mut fonts, &cfg, &diagram, &palette, 0.0, 0.0,
+                &mut pixmap, &mut fonts, &cfg.measures, &diagram, &palette, 0.0, 0.0,
             );
             let at = |x: f32, y: f32| {
                 let found = pixmap.pixel((x * scale) as u32, (y * scale) as u32).unwrap();

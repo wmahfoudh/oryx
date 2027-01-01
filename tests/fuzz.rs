@@ -2165,7 +2165,7 @@ fn check_mermaid(
             );
             return Ok(());
         }
-        Err(Error::Limit(Limit::Source)) => {
+        Err(Error::Limit(Limit::Source { .. })) => {
             prop_assert!(source.len() > limits.source, "{source:?}");
             return Ok(());
         }
@@ -2587,7 +2587,7 @@ fn fuzz_diagram() {
                     let mut pixmap = tiny_skia::Pixmap::new(width, height)
                         .expect("a pixmap of the diagram's size");
                     let (x, y) = (dx as f32, dy as f32);
-                    paint(&mut pixmap, &mut fonts, &cfg, &diagram, &palette, x, y);
+                    paint(&mut pixmap, &mut fonts, &cfg.measures, &diagram, &palette, x, y);
                     pixmap
                 };
                 let (one, other) = (picture(0, 0), picture(dx, dy));

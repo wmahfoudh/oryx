@@ -822,16 +822,15 @@ fn run_spans(kind: &BlockKind) -> Vec<&Span> {
 /// block is taller than the view: the bottom of the block. Such a block
 /// cannot show whole, and its end is where the line is. None for a block
 /// that fits in the view, which shows whole, for a line of the block's
-/// own, and for a code block whose lines answer, which places its last
-/// line. Asked only for a line that draws no row.
+/// own, and for a code block whose lines are placed by themselves, which
+/// places its last line. Asked only for a line that draws no row.
 pub fn tall_block_end(lay: &LayoutDoc, doc: &Document, offset: usize, view_h: f32) -> Option<DocY> {
     let index = doc.block_at_offset(offset)?;
     let block = &doc.blocks[index];
     if offset < block.range.end {
         return None;
     }
-    if matches!(&block.kind, BlockKind::CodeBlock { lines, .. } if !lines.is_empty() && lines.has_rows())
-    {
+    if lay.places_lines(doc, index) {
         return None;
     }
     let span = lay.block_span(index)?;
@@ -3770,6 +3769,33 @@ mod tests {
             line_of(&doc, at(&doc, "| 5 |")),
             "the top of the table is in view and its end is not"
         );
+    }
+
+    /// The page has no row for a line of a diagram's source: the caret of
+    /// such a line goes to the diagram, and the blank line after one that
+    /// is higher than the view goes to its end.
+    #[test]
+    fn a_line_of_a_diagram_has_the_place_of_its_diagram() {
+        let doc = md_doc(
+            "Before.\n\n```mermaid\npie\n\n\"A\" : 1\n\"B\" : 2\n```\n\nAfter.\n\nThe end.\n",
+        );
+        let (l, _) = lay_of(&doc);
+        assert!(l.draws(1));
+        let span = l.block_span(1).unwrap();
+        let height = (span.end - span.start) as f32;
+        let fence = at(&doc, "```mermaid");
+        let end = at(&doc, "```\n\nAfter") + 3;
+        for offset in fence..end {
+            assert_eq!(line_top(&l, &doc, offset), None, "{offset}");
+            let place = place_box(&l, &doc, offset, height + 100.0);
+            assert_eq!(place, Some((span.start, 0.0)), "{offset}");
+            let seen = landing(&l, &doc, None, Some(offset), span.start + 40.0, 200.0);
+            assert_eq!(seen, offset, "a view inside the diagram keeps the caret");
+        }
+        let blank = end + 1;
+        assert_eq!(tall_block_end(&l, &doc, blank, 200.0), Some(span.end));
+        assert_eq!(tall_block_end(&l, &doc, blank, height + 1.0), None);
+        assert_eq!(tall_block_end(&l, &doc, fence, 200.0), None);
     }
 
     #[test]

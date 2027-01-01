@@ -37,8 +37,8 @@ pub use engine::{
     code_framed, code_lines_in, column_geometry, edit_code_lines, layout, layout_begin,
     layout_extend, layout_more, layout_step, line_face, math_display, recolor_batch,
     recolor_code_lines, window_to, CodeLine, CodeRow, ComicFit, DecoRect, DirectionMode,
-    FrontMatterLook, ImagePlace, KeySplice, LayoutDoc, LayoutPass, LineSeat, MathGlyph, TableRow,
-    TextRef, TextRun, ViewConfig, KEY_SHAPE_BYTES, OPEN_SLICE, SLICE,
+    FrontMatterLook, ImagePlace, KeySplice, LayoutDoc, LayoutPass, LineSeat, MathGlyph, Note,
+    Placed, TableRow, TextRef, TextRun, ViewConfig, KEY_SHAPE_BYTES, OPEN_SLICE, SLICE,
 };
 
 pub use rows::{average_char, COLUMN_SLACK};

@@ -2115,3 +2115,61 @@ fn a_code_block_of_wrapped_lines_exports() {
         }
     }
 }
+
+const PIE: &str = "```mermaid\npie showData\n\"Dogs\" : 386\n\"Cats\" : 85\n```\n\n";
+
+/// The labels of a diagram and the line under a refused one are text of
+/// the PDF, and the diagram is drawn with no picture.
+#[test]
+fn a_diagram_is_exported_as_shapes_and_text() {
+    let refused = "```mermaid\npie\n\"A\" : -1\n```\n";
+    let doc = markdown::parse(format!("Before.\n\n{PIE}Between.\n\n{refused}\nAfter.\n"));
+    let pdf = Pdf::load_mem(&export_to_bytes(&doc, PageSize::A4)).unwrap();
+    let pages: Vec<u32> = pdf.get_pages().into_keys().collect();
+    let text = pdf.extract_text(&pages).expect("text extracts");
+    for said in [
+        "Dogs", "Cats", "82%", "18%", "Before.", "Between.", "After.",
+    ] {
+        assert!(text.contains(said), "{said} in {text:?}");
+    }
+    assert!(!text.contains("showData"), "the source is not written");
+    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let reason = "Diagram not drawn, line 2: a value cannot be negative: '-1'";
+    assert!(words.contains(reason), "{words:?}");
+    assert_eq!(image_xobjects(&pdf), 0);
+    // The colored slices are paths: the page has curves, which a page of
+    // the same text in another language lacks.
+    let curves = |pdf: &Pdf| -> usize {
+        let pages = pdf.page_iter();
+        let page = |id| lopdf::content::Content::decode(&pdf.get_page_content(id)).unwrap();
+        pages
+            .flat_map(|id| page(id).operations)
+            .filter(|op| op.operator == "c")
+            .count()
+    };
+    let other = markdown::parse(format!("Before.\n\n{PIE}").replace("mermaid", "text"));
+    let other = Pdf::load_mem(&export_to_bytes(&other, PageSize::A4)).unwrap();
+    assert!(curves(&pdf) > curves(&other) + 4);
+}
+
+#[test]
+fn a_streamed_export_of_diagrams_reads_back_like_the_one_shot_build() {
+    let refused = "```mermaid\npie\n\"A\" : -1\n```\n\n";
+    let round = format!(
+        "# Pets\n\nA line.\n\n{PIE}{refused}> {}\n",
+        PIE.trim_end().replace('\n', "\n> ")
+    );
+    let doc = markdown::parse(format!("{round}\n").repeat(8));
+    let target = std::env::temp_dir().join(format!("oryx-mermaid-{}.pdf", std::process::id()));
+    let (pages, _) = stream_to(&doc, &target, None);
+    let streamed = std::fs::read(&target).expect("the streamed file");
+    std::fs::remove_file(&target).ok();
+    let streamed = Pdf::load_mem(&streamed).expect("a reader parses the streamed file");
+    let reference = Pdf::load_mem(&export_with(&doc, PageSize::A4, true)).unwrap();
+    assert!(pages > 4);
+    assert_eq!(reference.get_pages().len(), pages);
+    let content = |pdf: &Pdf| -> Vec<Vec<u8>> {
+        pdf.page_iter().map(|id| pdf.get_page_content(id)).collect()
+    };
+    assert_eq!(content(&streamed), content(&reference));
+}

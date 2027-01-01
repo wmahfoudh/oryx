@@ -43,12 +43,25 @@ struct Item {
 }
 
 impl Item {
-    /// The block an item belongs to, absent for an image standing alone.
+    /// The block an item belongs to, absent for a picture alone.
     fn block(&self, layout: &LayoutDoc) -> Option<usize> {
         if !self.runs.is_empty() {
             return Some(layout.runs[self.runs.start].block);
         }
-        (!self.math.is_empty()).then(|| layout.math_glyphs[self.math.start].block)
+        if !self.math.is_empty() {
+            return Some(layout.math_glyphs[self.math.start].block);
+        }
+        layout.images[*self.images.first()?].block()
+    }
+
+    /// Whether an item is a line of a code block in its panel. A diagram
+    /// and the line under a panel are of a code block and have no run.
+    fn in_panel(&self, doc: &Document, layout: &LayoutDoc) -> bool {
+        code_framed(doc)
+            && !self.runs.is_empty()
+            && self
+                .block(layout)
+                .is_some_and(|block| matches!(doc.blocks[block].kind, BlockKind::CodeBlock { .. }))
     }
 }
 
@@ -205,9 +218,7 @@ fn extended_bottom(
     // the block's last: a panel that carries on overleaf closes on
     // this page too, one padding below whichever line ends it. A code
     // or text file draws no panel, so it reserves nothing.
-    let code = code_framed(doc)
-        && block.is_some_and(|block| matches!(doc.blocks[block].kind, BlockKind::CodeBlock { .. }));
-    if code {
+    if item.in_panel(doc, layout) {
         bottom += DocY::from(metrics::CODE_PAD);
     }
     // A run with an Image block is a placeholder's alt text; the box
@@ -396,7 +407,7 @@ fn item_top(doc: &Document, layout: &LayoutDoc, item: &Item, content: f32) -> (D
         // way, and a top left past the boundary strands an empty strip
         // of it on the page before. A frameless file has no rect to
         // open, so its page starts at the line.
-        if code_framed(doc) && matches!(doc.blocks[block].kind, BlockKind::CodeBlock { .. }) {
+        if item.in_panel(doc, layout) {
             return (item.top - DocY::from(metrics::CODE_PAD), true);
         }
         // A placeholder's alt text brings its whole box: the border
@@ -900,7 +911,8 @@ impl Paginator {
 /// it is scaled to the content box and keeps its aspect. The width it
 /// loses goes where its block's alignment puts the room: half on each
 /// side of a centered image, all at the left of one placed right, so
-/// the image stays where the page shows it.
+/// the image stays where the page shows it. A diagram is in the middle
+/// of its column unless its block says otherwise.
 fn scaled(doc: &Document, layout: &LayoutDoc, image: &ImagePlace, content: f32) -> ImagePlace {
     let mut placed = image.clone();
     if placed.height > content {
@@ -912,7 +924,11 @@ fn scaled(doc: &Document, layout: &LayoutDoc, image: &ImagePlace, content: f32) 
             .block_at(image.y + DocY::from(image.height / 2.0))
             .and_then(|block| doc.blocks.get(block))
             .and_then(|block| block.align_factor())
-            .unwrap_or(0.0);
+            .unwrap_or(if image.diagram_block().is_some() {
+                0.5
+            } else {
+                0.0
+            });
         placed.x += factor * lost;
     }
     placed
@@ -1424,6 +1440,82 @@ mod rules {
         let before = source.width / source.height;
         let after = placed.width / placed.height;
         assert!((before - after).abs() < 0.01, "aspect kept");
+    }
+
+    const PIE: &str = "```mermaid\npie\n\"Dogs\" : 386\n\"Cats\" : 85\n```\n\n";
+
+    /// A diagram goes whole to a page, with the heading above it, and
+    /// the line under a diagram that is refused goes with the code. The
+    /// filler takes the diagram past each place of a page.
+    #[test]
+    fn a_diagram_is_not_cut_and_its_heading_stays_with_it() {
+        let refused = "```mermaid\npie\none\ntwo\nthree\nfour\n```\n\n";
+        let (mut moved, mut split) = (0, 0);
+        for filler in 0..30 {
+            let mut src = "A filler.\n\n".repeat(filler);
+            src.push_str(&format!("## Pets\n\n{PIE}"));
+            src.push_str(&"A filler.\n\n".repeat(30 - filler));
+            src.push_str(&format!("{refused}The end.\n"));
+            let doc = markdown::parse(src.as_str());
+            let l = laid_out(&doc);
+            let pages = paginate(&doc, &l, &geometry());
+            let at = |y: DocY| pages.iter().rposition(|page| page.top <= y + SLACK);
+            let diagram = l.images.iter().find(|i| i.diagram_block().is_some());
+            let diagram = diagram.expect("the diagram is placed");
+            let bottom = diagram.y + DocY::from(diagram.height);
+            let content = DocY::from(geometry().content_height());
+            let page = at(diagram.y).unwrap();
+            assert!(bottom - pages[page].top <= content + SLACK, "{filler}");
+            assert_eq!(at(diagram.y), at(bottom - 1.0), "{filler}: it is cut");
+            let heading = l
+                .runs
+                .iter()
+                .find(|run| matches!(doc.blocks[run.block].kind, BlockKind::Heading { .. }));
+            assert_eq!(at(heading.unwrap().y), at(diagram.y), "{filler}");
+            moved +=
+                usize::from(pages[page].top > 0.0 && heading.unwrap().y < pages[page].top + 1.0);
+            // The line that says why is on the page of the last line of
+            // its code.
+            let note = l
+                .images
+                .iter()
+                .find(|i| i.src().is_none() && i.diagram_block().is_none());
+            let note = note.expect("the note is placed");
+            let code: Vec<_> = l
+                .runs
+                .iter()
+                .filter(|r| Some(r.block) == note.block())
+                .collect();
+            assert_eq!(
+                at(note.y),
+                at(code[code.len() - 1].y),
+                "{filler}: the note is alone"
+            );
+            split += usize::from(at(code[0].y) != at(note.y));
+        }
+        assert!(moved > 0, "no filler takes the heading to the next page");
+        assert!(split > 0, "no filler cuts the code");
+    }
+
+    #[test]
+    fn a_diagram_taller_than_a_page_is_reduced_in_the_middle() {
+        let g = PageGeometry::new(PageSize::A4, Orientation::Landscape, 120.0);
+        for (source, side) in [
+            (PIE.to_string(), 0.5),
+            (format!("<div align=\"right\">\n\n{PIE}</div>\n"), 1.0),
+        ] {
+            let doc = markdown::parse(source.as_str());
+            let l = laid_out(&doc);
+            let whole = l.images[0].clone();
+            assert!(g.content_height() > 100.0 && whole.height > g.content_height());
+            let pages = paginate(&doc, &l, &g);
+            let placed = pages.iter().flat_map(|page| &page.images).next().unwrap();
+            assert!((placed.height - g.content_height()).abs() < 0.01);
+            let share = placed.height / whole.height;
+            assert!((placed.width - whole.width * share).abs() < 0.01);
+            let lost = whole.width - placed.width;
+            assert!((placed.x - whole.x - side * lost).abs() < 0.01, "{side}");
+        }
     }
 
     /// The defect a split panel showed in the app: the page's clipping
