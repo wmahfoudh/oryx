@@ -129,6 +129,9 @@ pub(crate) fn print(drawing: &Drawing) -> String {
                     if let Some([on, off]) = line.dash {
                         let _ = write!(out, " stroke-dasharray=\"{} {}\"", fnum(on), fnum(off));
                     }
+                    if line.round {
+                        out.push_str(" stroke-linecap=\"round\"");
+                    }
                 }
                 out.push_str("/>\n");
             }

@@ -104,12 +104,13 @@ impl Text {
 }
 
 /// A line as a painter draws it: its color, its width in the units of
-/// the drawing, and its dash.
+/// the drawing, its dash, and whether its ends are round.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Stroke {
     pub color: Rgba,
     pub width: f32,
     pub dash: Option<[f32; 2]>,
+    pub round: bool,
 }
 
 /// Why a diagram is not drawn.
@@ -229,11 +230,14 @@ pub fn paintable(outline: &Outline) -> bool {
 }
 
 /// The dash of a line when a painter can draw it: two lengths, none
-/// negative and one above zero. Any other line is solid.
-fn dash(line: &Line) -> Option<[f32; 2]> {
+/// negative, and a pixel long together at least at the scale of the
+/// diagram. Any other line is solid. Shorter dashes are not seen, each
+/// one costs its time, and the painter of the page draws no line at all
+/// past a million of them, where a PDF has one.
+fn dash(line: &Line, scale: f32) -> Option<[f32; 2]> {
     line.dash
-        .filter(|[dash, gap]| *dash >= 0.0 && *gap >= 0.0 && dash + gap > 0.0)
-        .filter(|[dash, gap]| (dash + gap).is_finite())
+        .filter(|[dash, gap]| *dash >= 0.0 && *gap >= 0.0)
+        .filter(|[dash, gap]| (dash + gap).is_finite() && (dash + gap) * scale >= 1.0)
 }
 
 impl Diagram {
@@ -265,7 +269,8 @@ impl Diagram {
         Some(Stroke {
             color: palette.line(line.ink)?,
             width: line.width.max(1.0 / self.scale),
-            dash: dash(line),
+            dash: dash(line, self.scale),
+            round: line.round,
         })
     }
 
@@ -651,7 +656,12 @@ mod tests {
             author: None,
             opacity: u8::MAX,
         };
-        let line = |width: f32, dash: Option<[f32; 2]>| Line { ink, width, dash };
+        let line = |width: f32, dash: Option<[f32; 2]>| Line {
+            ink,
+            width,
+            dash,
+            round: false,
+        };
         let diagram = |scale: f32| Diagram {
             kind: Kind::Pie,
             width: 10.0,
@@ -686,6 +696,7 @@ mod tests {
                 ink,
                 width: 2.0,
                 dash: None,
+                round: false,
             };
             assert_eq!(diagram(1.0).stroke(&hidden, &palette), None);
         }
@@ -710,6 +721,17 @@ mod tests {
         ] {
             assert_eq!(dash(wrong), None, "{wrong:?}");
         }
+        // A dash and its gap are a pixel together at least, at the
+        // scale of the diagram.
+        let scaled = |scale: f32, of: [f32; 2]| {
+            let line = line(1.0, Some(of));
+            diagram(scale).stroke(&line, &palette).unwrap().dash
+        };
+        assert_eq!(scaled(1.0, [0.0001, 0.0001]), None);
+        assert_eq!(scaled(1.0, [0.4, 0.5]), None);
+        assert_eq!(scaled(2.0, [0.25, 0.25]), Some([0.25, 0.25]));
+        assert_eq!(scaled(0.05, [5.0, 6.0]), None);
+        assert_eq!(scaled(0.1, [5.0, 6.0]), Some([5.0, 6.0]));
     }
 
     #[test]

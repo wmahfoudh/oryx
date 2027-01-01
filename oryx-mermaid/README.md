@@ -112,7 +112,7 @@ A `Drawing` has its `kind`, its `width`, its `height` and its `shapes`, in paint
 | `Outline::Rect` | A rectangle whose four corners are rounded by `radius` |
 | `Outline::Ellipse` | A center and two radii |
 | `Outline::Path` | Moves, lines, cubic curves and closes. An arc is cubic curves |
-| `Line` | An ink, a width, and a dash of two lengths. A width of zero is no line |
+| `Line` | An ink, a width, a dash of two lengths, and whether its ends are `round`. A width of zero is no line |
 | `Label` | One piece of text in one style, on one line |
 
 A `Label` has the left end of its baseline (`x`, `y`), its `width` as the measurer answered it, its `size`, and its style: `bold`, `italic`, `underline`. A line with two styles is two labels or more: one for each part that the measurer answers. `turn` is the angle of the baseline in degrees, clockwise: zero is a text from left to right, and -90 a text that reads upward. `over` is the fill the author wrote under the label, when there is one. `tag` is the tag the measurer gave the part, and zero for a line that the crate set.
@@ -143,6 +143,7 @@ Two things come from the author of the diagram:
 - The shapes in their order: a figure can cover a label that comes before it.
 - The underline of a label with the label, along its baseline.
 - No line for a width of zero, or for an ink with no opacity.
+- The round ends of a line past its two ends, and past the ends of each dash: a dash of one unit with round ends is a dot. A dash too short to be seen can be a solid line.
 - A text at any angle: a label turns about the left end of its baseline.
 
 ## The limits and the errors

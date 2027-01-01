@@ -6,6 +6,7 @@
 //! a figure, the colors of the palette, a fill then its line. A label
 //! is text, written as a page writes a run.
 
+use pdf_writer::types::LineCapStyle;
 use pdf_writer::{Chunk, Content, Filter, Name};
 
 use oryx_mermaid::{Figure, Outline, Seg};
@@ -61,6 +62,9 @@ pub(super) fn figures<'a>(
         if let Some(stroke) = stroke {
             set_stroke(content, stroke.color);
             content.set_line_width(stroke.width);
+            if stroke.round {
+                content.set_line_cap(LineCapStyle::RoundCap);
+            }
             if let Some(pattern) = stroke.dash {
                 content.set_dash_pattern(pattern, 0.0);
             }
@@ -736,6 +740,7 @@ mod tests {
                         ink: faint,
                         width: 2.0,
                         dash: None,
+                        round: false,
                     }),
                 },
                 // A fill that shows nothing is not written.
@@ -800,6 +805,7 @@ mod tests {
                         ink: red,
                         width: 1.0,
                         dash: Some([10.0, 4.0]),
+                        round: false,
                     }),
                 },
             ],
@@ -847,6 +853,7 @@ mod tests {
             ink: red,
             width: 1.0,
             dash: None,
+            round: false,
         });
         let diagram = of(
             vec![
@@ -925,6 +932,7 @@ mod tests {
                 ink,
                 width,
                 dash: None,
+                round: false,
             }),
         };
         let diagram = of(
@@ -990,6 +998,39 @@ mod tests {
         );
         // The label, then the box, which covers it.
         assert_eq!(order(vec![Piece::Label(label), cover]), (false, 0));
+    }
+
+    #[test]
+    fn the_ends_of_a_line_and_its_dash_are_those_of_the_painter() {
+        let of_line = |dash: Option<[f32; 2]>, round: bool| {
+            let figure = Figure {
+                outline: Outline::Path(vec![
+                    Seg::Move { x: 0.0, y: 10.3 },
+                    Seg::Line { x: 90.0, y: 10.3 },
+                ]),
+                fill: None,
+                line: Some(Line {
+                    ink: author([255, 0, 0, 255]),
+                    width: 2.0,
+                    dash,
+                    round,
+                }),
+            };
+            written(&of(vec![figure], 1.0)).0
+        };
+        let cap = |ops: &[(String, Vec<f32>)]| {
+            let found = ops.iter().find(|(op, _)| op == "J");
+            found.map(|(_, values)| values[0])
+        };
+        let dotted = of_line(Some([1.0, 7.0]), true);
+        assert_eq!(cap(&dotted), Some(1.0));
+        assert_eq!(count(&dotted, "d"), 1);
+        assert_eq!(cap(&of_line(None, false)), None);
+        // A dash and its gap under a point together are a solid line.
+        assert_eq!(count(&of_line(Some([0.0001, 0.0001]), false), "d"), 0);
+        // The line is where the drawing has it, not on whole points.
+        let (_, at) = dotted.iter().find(|(op, _)| op == "m").unwrap();
+        assert!(close(at, &[0.0, 10.3]), "{at:?}");
     }
 
     #[test]

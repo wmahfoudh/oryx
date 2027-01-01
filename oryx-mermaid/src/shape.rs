@@ -115,6 +115,10 @@ pub struct Line {
     /// line. A dash of more lengths, which an author can write, is
     /// drawn by its first two.
     pub dash: Option<[f32; 2]>,
+    /// Whether the ends of the line, and those of its dashes, are
+    /// round: half a circle as wide as the line, past each end. A dash
+    /// of one unit with round ends is a dot.
+    pub round: bool,
 }
 
 impl Line {
@@ -123,6 +127,7 @@ impl Line {
             ink: Ink::of(part),
             width: width as f32,
             dash: None,
+            round: false,
         }
     }
 }
