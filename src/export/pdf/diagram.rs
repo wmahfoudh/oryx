@@ -743,7 +743,7 @@ mod tests {
             let on = |diagram: bool| {
                 let holds = |page: &crate::export::paginate::Page| {
                     let wanted = |image: &&crate::layout::ImagePlace| {
-                        image.block().is_some() && image.diagram_block().is_some() == diagram
+                        image.src().is_none() && image.diagram_block().is_some() == diagram
                     };
                     page.images.iter().find(wanted).cloned()
                 };

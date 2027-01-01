@@ -14,6 +14,8 @@
 - A long table no longer gets slower towards its end. In a table of 30,000 rows, `Page Up` at the end now takes 0.01 s. Before, it took 0.3 s. In a table of 6,000 rows, the search bar now opens in 0.05 s. Before, it took 3 s.
 - In a code file, the text after a tab is now at its place. Before, in a line with colors, it could be drawn up to five cells to the right, over the characters after it.
 - When you close the sidebar or widen the window and then scroll up, a code block now shows its text. Before, its box could be empty.
+- In the PDF, a heading is now on the same page as the picture under it. Before, the heading could be at the end of a page, with its picture on the next one.
+- In the PDF, a page break before or after a picture now starts a new page. Before, it was ignored. In a book, the chapter after a cover picture now starts on a new page too.
 - A line with several prices in bold is now shown as written: in `**$300.50** vs **$245.00**` the two amounts are in bold. Before, the asterisks were shown and the bold was on the wrong words. The links, the italics and the code between two prices were shown as typed too.
 - The word count now counts a price such as `$5-$10` as one word. Before, it counted two.
 - `Ctrl+U` no longer changes the case of a code span or a link address between two prices when the second price is in bold.

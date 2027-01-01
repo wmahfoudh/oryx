@@ -4821,13 +4821,11 @@ fn rect_keys_in(lay: &LayoutDoc, y0: DocY, y1: DocY) -> Vec<RectKey> {
 /// What is at a place, with the runs of a note resolved.
 fn placed_key(image: &ImagePlace) -> String {
     match &image.what {
-        Placed::File(src) => src.clone(),
-        Placed::Diagram {
-            diagram,
-            palette,
-            block,
-        } => format!("{block} {palette:?} {diagram:?}"),
-        Placed::Note { note, block } => {
+        Placed::File(src) => format!("{} {src}", image.block),
+        Placed::Diagram { diagram, palette } => {
+            format!("{} {palette:?} {diagram:?}", image.block)
+        }
+        Placed::Note { note } => {
             let none = Document::default();
             let runs: Vec<String> = note
                 .text
@@ -4838,7 +4836,7 @@ fn placed_key(image: &ImagePlace) -> String {
                     format!("{text} {:?} {:?}", (run.x, run.y, run.size), run.color)
                 })
                 .collect();
-            format!("{block} {runs:?}")
+            format!("{} {runs:?}", image.block)
         }
     }
 }
@@ -12404,7 +12402,7 @@ fn a_refused_diagram_is_its_code_with_the_reason_under_it() {
     let (diagrams, notes) = diagrams_and_notes(&lay);
     assert_eq!((diagrams.len(), notes.len()), (0, 1));
     assert!(!lay.draws(1));
-    assert_eq!(notes[0].block(), Some(1));
+    assert_eq!(notes[0].block, 1);
     assert_eq!(note_text(notes[0]), REASON);
     // The code is where the same block in another language has it.
     let plain = markdown::parse(source.replace("mermaid", "text"));
@@ -12625,12 +12623,13 @@ fn a_diagram_is_the_same_with_each_line_end() {
     assert!(laid.iter().all(|one| *one == laid[0]));
 }
 
-/// Random pages with a diagram or a refusal in each place a block can
-/// be: the window and the slides of the window show what the page laid
-/// out whole shows, with the pool and without it, a selection boxes the
-/// diagrams between its ends and no other, and no page of the export
-/// cuts one or leaves its heading alone. Pages cut while the layout
-/// grows are the pages cut at once.
+/// Random pages with a diagram, a refusal or pictures in each place a
+/// block can be: the window and the slides of the window show what the
+/// page laid out whole shows, with the pool and without it, a selection
+/// boxes the diagrams between its ends and no other. In the export, no
+/// page cuts a drawing, goes over a page break or ends on the heading
+/// of a drawing. Pages cut while the layout grows are the pages cut at
+/// once.
 #[test]
 #[ignore]
 fn fuzz_pages_of_diagrams() {
@@ -12653,6 +12652,23 @@ fn fuzz_pages_of_diagrams() {
         "gantt\ntitle A".to_string(),
         String::new(),
     ];
+    let picture = |width: u32, height: u32| {
+        format!("<img src=\"tests/fixtures/oryx-test.png\" width=\"{width}\" height=\"{height}\">")
+    };
+    let others = [
+        "A line of text.".to_string(),
+        "# A heading".to_string(),
+        "# A heading".to_string(),
+        "```rust\nlet a = 1;\n\nlet b;\n```".to_string(),
+        "- item".to_string(),
+        picture(300, 200),
+        picture(200, 700),
+        format!("{} {}", picture(90, 500), picture(20, 20)),
+        format!("{}<br>{}", picture(300, 250), picture(300, 250)),
+        format!("# {}", picture(60, 40)),
+        format!("{}<br>{}", picture(200, 90), "some words of it ".repeat(30)),
+        "<div style=\"page-break-after: always\"></div>".to_string(),
+    ];
     let config = ProptestConfig {
         failure_persistence: None,
         // Each case lays a page out several times.
@@ -12663,7 +12679,7 @@ fn fuzz_pages_of_diagrams() {
     let pool = std::sync::Arc::new(ShapePool::new(3, &fonts.borrow().seed()));
     let (drawn, refused) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
     proptest!(config, |(
-        parts in prop::collection::vec((0usize..bodies.len() + 4, 0usize..7), 1..14),
+        parts in prop::collection::vec((0usize..bodies.len() + others.len(), 0usize..7), 1..14),
         width in 180.0f32..1_200.0,
         places in prop::collection::vec(0.0f64..1.0, 1..5),
         ends in (0.0f64..1.0, 0.0f64..1.0),
@@ -12673,10 +12689,11 @@ fn fuzz_pages_of_diagrams() {
     )| {
         let mut source = String::new();
         for (what, place) in &parts {
+            // A page break is written between two blocks of the page.
+            let place = if *what + 1 == bodies.len() + others.len() { &0 } else { place };
             let block = match bodies.get(*what) {
                 Some(body) => format!("```mermaid\n{body}\n```"),
-                None => ["A line of text.", "# A heading", "```rust\nlet a = 1;\n\nlet b;\n```", "- item"]
-                    [what - bodies.len()].to_string(),
+                None => others[what - bodies.len()].clone(),
             };
             let (first, rest) = [("", ""), ("> ", "> "), ("- ", "  "), ("> [!TIP]\n> ", "> "), ("> > ", "> > "), ("", ""), ("", "")][*place];
             let lined = format!("{first}{}", block.replace('\n', &format!("\n{rest}")));
@@ -12697,7 +12714,7 @@ fn fuzz_pages_of_diagrams() {
         let asked = doc.blocks.iter().filter(|block| oryx::layout::diagram::asked(block)).count();
         prop_assert_eq!(diagrams.len() + notes.len(), asked);
         for image in diagrams.iter().chain(&notes) {
-            let span = full.block_span(image.block().unwrap()).unwrap();
+            let span = full.block_span(image.block).unwrap();
             prop_assert!(image.y >= span.start && image.y + DocY::from(image.height) <= span.end + 0.01);
             prop_assert!(image.x >= 0.0);
         }
@@ -12751,7 +12768,9 @@ fn fuzz_pages_of_diagrams() {
         // and ends that much past the page, as a picture does.
         let pad = metrics::QUOTE_PAD * cfg().body_size;
         let content = DocY::from(geometry.content_height() + pad);
-        let pages = paginate(&doc, &full, &geometry);
+        let print = ViewConfig { print: true, ..cfg() };
+        let printed = layout(&doc, &theme(), fonts, &mut media, &print, width);
+        let pages = paginate(&doc, &printed, &geometry);
         let shown: usize = pages.iter().map(|page| page.images.len()).sum();
         prop_assert_eq!(shown, full.images.len());
         for page in &pages {
@@ -12779,13 +12798,30 @@ fn fuzz_pages_of_diagrams() {
         prop_assert!(sliced == pages, "the pages of a growing layout");
         let content = DocY::from(geometry.content_height());
         let heading = |block: usize| matches!(doc.blocks[block].kind, BlockKind::Heading { .. });
-        for pair in pages.windows(2) {
-            let runs = &lay.runs[pair[0].runs.clone()];
-            let alone = pair[0].images.is_empty() && !runs.is_empty() && runs.iter().all(|run| heading(run.block));
-            let first = lay.runs.get(pair[1].runs.start).filter(|_| !pair[1].runs.is_empty()).map_or(DocY::INFINITY, |run| run.y);
-            let next = pair[1].images.first().filter(|image| image.diagram_block().is_some() && image.y < first);
-            if let (true, Some(image)) = (alone, next) {
-                prop_assert!(image.y - pair[0].top > content / 2.0, "a heading is alone on its page");
+        let breaks = |block: &usize| matches!(doc.blocks[*block].kind, BlockKind::PageBreak);
+        // The pieces of a page, each with its top and its block.
+        let pieces = |page: &Page| {
+            let runs = lay.runs[page.runs.clone()].iter().map(|run| (run.y, run.block, false));
+            let images = page.images.iter().map(|image| (image.y, image.block, image.src().is_some() || image.diagram_block().is_some()));
+            let mut all: Vec<(DocY, usize, bool)> = runs.chain(images).collect();
+            all.sort_by(|a, b| a.0.total_cmp(&b.0));
+            all
+        };
+        // The page before: its top, the block it ends on, and whether it
+        // is made of headings alone.
+        let mut before: Option<(DocY, usize, bool)> = None;
+        for page in &pages {
+            let here = pieces(page);
+            if let (Some(first), Some(last)) = (here.iter().map(|one| one.1).min(), here.iter().map(|one| one.1).max()) {
+                prop_assert!(!(first..last).any(|block| breaks(&block)), "a page goes over a page break");
+            }
+            if let (Some((top, end, alone)), Some(first)) = (before, here.first()) {
+                if heading(end) && first.2 && !(end..first.1).any(|block| breaks(&block)) {
+                    prop_assert!(alone && first.0 - top > content / 2.0, "a page ends on the heading of a drawing");
+                }
+            }
+            if let Some(last) = here.last() {
+                before = Some((page.top, last.1, here.iter().all(|one| heading(one.1))));
             }
         }
     });

@@ -117,6 +117,33 @@ fn book_chapters_start_on_fresh_pages() {
     assert!(third.contains("Gamma"), "{third}");
 }
 
+/// A chapter that is a picture alone, such as a cover, has its page.
+#[test]
+fn a_chapter_of_one_picture_has_its_page() {
+    let bytes = epub_common::book()
+        .image("images/pic.png", epub_common::png_bytes(8, 4))
+        .chapter(
+            "cover.xhtml",
+            "<html><body><p><img src=\"../images/pic.png\"/></p></body></html>",
+        )
+        .chapter(
+            "one.xhtml",
+            "<html><body><p>Alpha chapter text.</p></body></html>",
+        )
+        .chapter(
+            "plate.xhtml",
+            "<html><body><p><img src=\"../images/pic.png\"/></p></body></html>",
+        )
+        .build();
+    let (_, _, job) = oryx::doc::epub::open_prefix(bytes.clone()).unwrap();
+    let mut media = MediaCache::offline(PathBuf::from("tests/fixtures"));
+    media.adopt(job.expect("images leave a job").take_sources());
+    let book = oryx::doc::epub::open_book(bytes).unwrap();
+    let pdf = Pdf::load_mem(&export_book_with(&book, &mut media)).unwrap();
+    assert_eq!(pdf.get_pages().len(), 3, "one page per chapter");
+    assert!(pdf.extract_text(&[2]).unwrap().contains("Alpha"));
+}
+
 #[test]
 fn adjacent_and_trailing_chapter_breaks_collapse() {
     use oryx::doc::model::{Block, BlockKind, Span};

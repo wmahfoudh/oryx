@@ -6,7 +6,9 @@ use std::ops::Range;
 
 use crate::doc::model::{BlockKind, Document};
 use crate::export::PageGeometry;
-use crate::layout::{code_framed, metrics, DecoRect, DocY, ImagePlace, LayoutDoc, MathGlyph};
+use crate::layout::{
+    code_framed, metrics, DecoRect, DocY, ImagePlace, LayoutDoc, MathGlyph, Placed,
+};
 
 /// Float slack for comparing positions that arithmetic should have made
 /// equal.
@@ -43,15 +45,24 @@ struct Item {
 }
 
 impl Item {
-    /// The block an item belongs to, absent for a picture alone.
-    fn block(&self, layout: &LayoutDoc) -> Option<usize> {
+    /// The block an item belongs to, read from its first piece: an item
+    /// has one at least.
+    fn block(&self, layout: &LayoutDoc) -> usize {
         if !self.runs.is_empty() {
-            return Some(layout.runs[self.runs.start].block);
+            return layout.runs[self.runs.start].block;
         }
         if !self.math.is_empty() {
-            return Some(layout.math_glyphs[self.math.start].block);
+            return layout.math_glyphs[self.math.start].block;
         }
-        layout.images[*self.images.first()?].block()
+        layout.images[self.images[0]].block
+    }
+
+    /// Whether an item is a picture, a row of pictures or a diagram, with
+    /// no text beside it. It is not a line, and a page can show it
+    /// smaller.
+    fn is_drawn(&self, layout: &LayoutDoc) -> bool {
+        let drawn = |image: &usize| !matches!(layout.images[*image].what, Placed::Note { .. });
+        self.runs.is_empty() && self.math.is_empty() && self.images.iter().all(drawn)
     }
 
     /// Whether an item is a line of a code block in its panel. A diagram
@@ -59,9 +70,10 @@ impl Item {
     fn in_panel(&self, doc: &Document, layout: &LayoutDoc) -> bool {
         code_framed(doc)
             && !self.runs.is_empty()
-            && self
-                .block(layout)
-                .is_some_and(|block| matches!(doc.blocks[block].kind, BlockKind::CodeBlock { .. }))
+            && matches!(
+                doc.blocks[self.block(layout)].kind,
+                BlockKind::CodeBlock { .. }
+            )
     }
 }
 
@@ -172,12 +184,6 @@ fn group_into(
     *math_seen = math;
 }
 
-/// The block an item is in: its own, or for a picture alone the block
-/// that stands at its top.
-fn block_around(layout: &LayoutDoc, item: &Item) -> Option<usize> {
-    item.block(layout).or_else(|| layout.block_at(item.top))
-}
-
 /// Grows each item to cover the decoration that belongs to it and hangs
 /// below its text: a table row's stripe carries padding under its cells,
 /// and a code block's panel closes one padding below its last line. The
@@ -223,15 +229,13 @@ fn extended_bottom(
     }
     // A run with an Image block is a placeholder's alt text; the box
     // closes one padding below it and the fit carries the border too.
-    let placeholder =
-        block.is_some_and(|block| matches!(doc.blocks[block].kind, BlockKind::Image { .. }));
-    if placeholder {
+    if !item.runs.is_empty() && matches!(doc.blocks[block].kind, BlockKind::Image { .. }) {
         bottom += DocY::from(metrics::PLACEHOLDER_PAD);
     }
     // The last item of a quote's panel reaches the panel's end, a pad
     // under it: the pad travels with the line it closes, and stays out
     // of the margin. The item after it starts under that end.
-    if let Some(end) = block_around(layout, item).and_then(|block| layout.panel_end(block)) {
+    if let Some(end) = layout.panel_end(block) {
         let last = next.is_none_or(|next| next.top >= end - SLACK);
         if last && end > bottom {
             bottom = end;
@@ -240,16 +244,16 @@ fn extended_bottom(
     bottom
 }
 
-/// Where each block's items begin and end, so the widow rule costs a
-/// lookup rather than a scan.
+/// Where the lines of each block begin and end, so the widow rule costs
+/// a lookup rather than a scan.
 fn block_spans(layout: &LayoutDoc, items: &[Item]) -> HashMap<usize, (usize, usize)> {
     let mut spans: HashMap<usize, (usize, usize)> = HashMap::new();
     for (index, item) in items.iter().enumerate() {
-        let Some(block) = item.block(layout) else {
+        if item.is_drawn(layout) {
             continue;
-        };
+        }
         spans
-            .entry(block)
+            .entry(item.block(layout))
             .and_modify(|span| span.1 = index)
             .or_insert((index, index));
     }
@@ -287,18 +291,14 @@ fn forced_break(
     if markers.is_empty() {
         return j;
     }
-    let Some(first) = items[i].block(layout) else {
-        return j;
+    let chapter_of = |item: &Item| {
+        let block = item.block(layout);
+        markers.partition_point(|&m| m <= block)
     };
-    let chapter = markers.partition_point(|&m| m <= first);
-    for (k, item) in items.iter().enumerate().take(j).skip(i + 1) {
-        if let Some(block) = item.block(layout) {
-            if markers.partition_point(|&m| m <= block) > chapter {
-                return k;
-            }
-        }
-    }
-    j
+    let chapter = chapter_of(&items[i]);
+    (i + 1..j)
+        .find(|&k| chapter_of(&items[k]) > chapter)
+        .unwrap_or(j)
 }
 
 /// The row band an item is in, when the band fits the content box:
@@ -334,16 +334,16 @@ fn rejected(
     if row.is_some() && row == whole_row(layout, &items[k - 1], content) {
         return true;
     }
-    let (Some(previous), Some(next)) = (items[k - 1].block(layout), items[k].block(layout)) else {
-        return false;
-    };
+    let (previous, next) = (items[k - 1].block(layout), items[k].block(layout));
     // A heading belongs with what it introduces.
     if matches!(doc.blocks[previous].kind, BlockKind::Heading { .. }) {
         return true;
     }
     // A block that splits leaves at least two lines on each side, which
-    // means a block of three or fewer lines never splits at all.
-    if previous == next {
+    // means a block of three or fewer lines never splits at all. A
+    // picture is not a line: a break is free on each side of it.
+    let lines = !items[k - 1].is_drawn(layout) && !items[k].is_drawn(layout);
+    if previous == next && lines {
         if let Some((first, last)) = spans.get(&previous) {
             let here = k - (*first).max(i);
             let there = last + 1 - k;
@@ -355,12 +355,12 @@ fn rejected(
     false
 }
 
-/// The height left on a page for the diagram `items[j]`, when the page
-/// starts at item `i` and holds headings alone before it. A heading
-/// belongs with what it introduces, and a diagram can be reduced: one
-/// that does not fit under its headings joins their page at this
-/// height. None when the headings leave less than half of the page,
-/// where the diagram would be too small.
+/// The height left on a page for the pictures or the diagram of item
+/// `j`, when the page starts at item `i` and holds headings alone before
+/// it. A heading belongs with what it introduces, and a picture can be
+/// reduced: one that does not fit under its headings joins their page
+/// at this height. None when the headings leave less than half of the
+/// page, where the picture would be too small.
 fn room_under_headings(
     doc: &Document,
     layout: &LayoutDoc,
@@ -370,18 +370,17 @@ fn room_under_headings(
     i: usize,
     j: usize,
 ) -> Option<f32> {
-    let diagram = items.get(j).filter(|item| {
-        item.runs.is_empty()
-            && matches!(item.images[..], [image] if layout.images[image].diagram_block().is_some())
-    })?;
+    let drawn = items.get(j).filter(|item| item.is_drawn(layout))?;
     let heading = |item: &Item| {
-        item.block(layout)
-            .is_some_and(|block| matches!(doc.blocks[block].kind, BlockKind::Heading { .. }))
+        matches!(
+            doc.blocks[item.block(layout)].kind,
+            BlockKind::Heading { .. }
+        )
     };
     if i == j || !items[i..j].iter().all(heading) {
         return None;
     }
-    let room = content - (diagram.top - top) as f32;
+    let room = content - (drawn.top - top) as f32;
     (room >= content / 2.0).then_some(room)
 }
 
@@ -408,7 +407,7 @@ fn page_top(
     // where the panel's rectangle begins: the page starts there, or the
     // pad is left as a strip of the panel on the page before. The item
     // before this one is above that top.
-    if let Some(panel) = block_around(layout, item).and_then(|block| layout.panel_top(block)) {
+    if let Some(panel) = layout.panel_top(item.block(layout)) {
         let opens = before.is_none_or(|before| before < panel - SLACK);
         if opens && panel < top {
             top = panel;
@@ -431,20 +430,19 @@ fn page_top(
 /// Where an item's own decoration begins, and whether the item is in a
 /// box that opens there, a code panel or the box of a missing picture.
 fn item_top(doc: &Document, layout: &LayoutDoc, item: &Item, content: f32) -> (DocY, bool) {
-    if let Some(block) = item.block(layout) {
-        // A code line starts its page one padding up whether the panel
-        // continues or opens fresh here: the rect begins there either
-        // way, and a top left past the boundary strands an empty strip
-        // of it on the page before. A frameless file has no rect to
-        // open, so its page starts at the line.
-        if item.in_panel(doc, layout) {
-            return (item.top - DocY::from(metrics::CODE_PAD), true);
-        }
-        // A placeholder's alt text brings its whole box: the border
-        // opens one padding above the text.
-        if matches!(doc.blocks[block].kind, BlockKind::Image { .. }) {
-            return (item.top - DocY::from(metrics::PLACEHOLDER_PAD), true);
-        }
+    // A code line starts its page one padding up whether the panel
+    // continues or opens fresh here: the rect begins there either way,
+    // and a top left past the boundary strands an empty strip of it on
+    // the page before. A frameless file has no rect to open, so its
+    // page starts at the line.
+    if item.in_panel(doc, layout) {
+        return (item.top - DocY::from(metrics::CODE_PAD), true);
+    }
+    // A placeholder's alt text brings its whole box: the border opens
+    // one padding above the text.
+    let image = matches!(doc.blocks[item.block(layout)].kind, BlockKind::Image { .. });
+    if image && !item.runs.is_empty() {
+        return (item.top - DocY::from(metrics::PLACEHOLDER_PAD), true);
     }
     let row = layout
         .table_rows
@@ -482,8 +480,9 @@ pub fn paginate(doc: &Document, layout: &LayoutDoc, geometry: &PageGeometry) -> 
         while j < items.len() && items[j].bottom - top <= DocY::from(content) + SLACK {
             j += 1;
         }
-        let room = room_under_headings(doc, layout, &items, content, top, i, j);
-        if room.is_some() {
+        let reduced = room_under_headings(doc, layout, &items, content, top, i, j);
+        let reduced = reduced.map(|room| (j, room));
+        if reduced.is_some() {
             j += 1;
         }
         // An item taller than the whole content box is placed anyway. It
@@ -513,18 +512,11 @@ pub fn paginate(doc: &Document, layout: &LayoutDoc, geometry: &PageGeometry) -> 
         }
         let end = items[j - 1].runs.end.max(cursor);
         let math_end = items[j - 1].math.end.max(math_cursor);
-        let carried: Vec<usize> = items[i..j]
-            .iter()
-            .flat_map(|item| item.images.clone())
-            .collect();
         pages.push(Page {
             top,
             bottom: DocY::INFINITY,
             runs: cursor..end,
-            images: carried
-                .iter()
-                .map(|index| scaled(doc, layout, &layout.images[*index], content, room))
-                .collect(),
+            images: page_images(doc, layout, &items, i..j, content, reduced),
             rects: Vec::new(),
             math: layout.math_glyphs[math_cursor..math_end].to_vec(),
         });
@@ -656,9 +648,10 @@ impl Paginator {
                 self.items.get(index + 1),
             );
             self.items[index].bottom = bottom;
-            if let Some(block) = self.items[index].block(layout) {
+            let item = &self.items[index];
+            if !item.is_drawn(layout) {
                 self.spans
-                    .entry(block)
+                    .entry(item.block(layout))
                     .and_modify(|span| span.1 = index)
                     .or_insert((index, index));
             }
@@ -674,12 +667,18 @@ impl Paginator {
         if complete {
             return true;
         }
-        let Some(block) = self.items[j].block(layout) else {
-            return true;
-        };
-        let behind = layout
-            .block_position(block)
-            .is_some_and(|position| position + 1 < layout.placed_positions());
+        let block = self.items[j].block(layout);
+        // The block after it can draw nothing, a page break for one: the
+        // last line of this block is then the last item, not settled yet
+        // and not in the block's span.
+        let ended = self
+            .items
+            .last()
+            .is_some_and(|last| last.block(layout) != block);
+        let behind = ended
+            && layout
+                .block_position(block)
+                .is_some_and(|position| position + 1 < layout.placed_positions());
         if behind {
             return true;
         }
@@ -718,8 +717,9 @@ impl Paginator {
             j += 1;
         }
         let settled = &self.items[..self.settled.max(i)];
-        let room = room_under_headings(doc, layout, settled, content, top, i, j);
-        if room.is_some() {
+        let reduced = room_under_headings(doc, layout, settled, content, top, i, j);
+        let reduced = reduced.map(|room| (j, room));
+        if reduced.is_some() {
             j += 1;
         }
         if self.markers.is_none() {
@@ -768,11 +768,7 @@ impl Paginator {
             }
         }
         let end = self.items[j - 1].runs.end.max(self.cursor);
-        let images: Vec<ImagePlace> = self.items[i..j]
-            .iter()
-            .flat_map(|item| item.images.iter())
-            .map(|index| scaled(doc, layout, &layout.images[*index], content, room))
-            .collect();
+        let images = page_images(doc, layout, &self.items, i..j, content, reduced);
         for item in &self.items[i..j] {
             for &image in &item.images {
                 self.images_done = self.images_done.max(image + 1);
@@ -946,42 +942,84 @@ impl Paginator {
     }
 }
 
-/// An image taller than a whole page cannot be moved anywhere useful, so
-/// it is scaled to the content box and keeps its aspect. The width it
-/// loses goes where its block's alignment puts the room: half on each
-/// side of a centered image, all at the left of one placed right, so
-/// the image stays where the page shows it. A diagram is in the middle
-/// of its column unless its block says otherwise. `room` is the height
-/// a diagram has under the headings of its page
-/// (`room_under_headings`), none for the whole content box.
-fn scaled(
+/// The images of the items `on` as their page shows them. One taller
+/// than the content box cannot be moved anywhere useful, so it is scaled
+/// to it. `reduced` is an item and the height it has under the headings
+/// of its page (`room_under_headings`), less than the content box.
+/// Pictures side by side are scaled as one piece, and a picture beside a
+/// text on its own.
+fn page_images(
     doc: &Document,
     layout: &LayoutDoc,
-    image: &ImagePlace,
+    items: &[Item],
+    on: Range<usize>,
     content: f32,
-    room: Option<f32>,
-) -> ImagePlace {
-    let mut placed = image.clone();
-    let most = room
-        .filter(|_| image.diagram_block().is_some())
-        .unwrap_or(content);
-    if placed.height > most {
-        let scale = most / placed.height;
-        let lost = placed.width * (1.0 - scale);
+    reduced: Option<(usize, f32)>,
+) -> Vec<ImagePlace> {
+    let mut out = Vec::new();
+    for index in on {
+        let item = &items[index];
+        let most = match reduced {
+            Some((at, room)) if at == index => room,
+            _ => content,
+        };
+        let together = if item.is_drawn(layout) {
+            item.images.len()
+        } else {
+            1
+        };
+        for piece in item.images.chunks(together) {
+            scale_into(doc, layout, piece, most, &mut out);
+        }
+    }
+    out
+}
+
+/// Scales the images of a piece to the height `most` when the piece is
+/// taller, and keeps its aspect. The width it loses goes where its
+/// block's alignment puts the room: half on each side of a centered
+/// image, all at the left of one placed right, so the image stays where
+/// the page shows it. A diagram is in the middle of its column unless
+/// its block says otherwise.
+fn scale_into(
+    doc: &Document,
+    layout: &LayoutDoc,
+    piece: &[usize],
+    most: f32,
+    out: &mut Vec<ImagePlace>,
+) {
+    let images = || piece.iter().map(|&index| &layout.images[index]);
+    let top = images()
+        .map(|image| image.y)
+        .fold(DocY::INFINITY, DocY::min);
+    let bottom = images()
+        .map(|image| image.y + DocY::from(image.height))
+        .fold(DocY::NEG_INFINITY, DocY::max);
+    let height = (bottom - top) as f32;
+    if height <= most {
+        out.extend(images().cloned());
+        return;
+    }
+    let scale = most / height;
+    let left = images().map(|image| image.x).fold(f32::INFINITY, f32::min);
+    let right = images()
+        .map(|image| image.x + image.width)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let lost = (right - left) * (1.0 - scale);
+    for image in images() {
+        let middle = if image.diagram_block().is_some() {
+            0.5
+        } else {
+            0.0
+        };
+        let factor = doc.blocks[image.block].align_factor().unwrap_or(middle);
+        let mut placed = image.clone();
+        placed.x = left + (image.x - left) * scale + factor * lost;
+        placed.y = top + (image.y - top) * DocY::from(scale);
         placed.width *= scale;
         placed.height *= scale;
-        let factor = layout
-            .block_at(image.y + DocY::from(image.height / 2.0))
-            .and_then(|block| doc.blocks.get(block))
-            .and_then(|block| block.align_factor())
-            .unwrap_or(if image.diagram_block().is_some() {
-                0.5
-            } else {
-                0.0
-            });
-        placed.x += factor * lost;
+        out.push(placed);
     }
-    placed
 }
 
 /// Sets where each page's content ends. A page normally ends where the
@@ -1309,9 +1347,7 @@ mod rules {
         let all = items(&l);
         let mut totals: HashMap<usize, usize> = HashMap::new();
         for item in &all {
-            if let Some(block) = item.block(&l) {
-                *totals.entry(block).or_default() += 1;
-            }
+            *totals.entry(item.block(&l)).or_default() += 1;
         }
         for page in &pages {
             let mut here: HashMap<usize, usize> = HashMap::new();
@@ -1320,9 +1356,7 @@ mod rules {
                     && item.runs.start >= page.runs.start
                     && item.runs.end <= page.runs.end;
                 if inside {
-                    if let Some(block) = item.block(&l) {
-                        *here.entry(block).or_default() += 1;
-                    }
+                    *here.entry(item.block(&l)).or_default() += 1;
                 }
             }
             for (block, count) in here {
@@ -1531,11 +1565,7 @@ mod rules {
                 .iter()
                 .find(|i| i.src().is_none() && i.diagram_block().is_none());
             let note = note.expect("the note is placed");
-            let code: Vec<_> = l
-                .runs
-                .iter()
-                .filter(|r| Some(r.block) == note.block())
-                .collect();
+            let code: Vec<_> = l.runs.iter().filter(|r| r.block == note.block).collect();
             assert_eq!(
                 at(note.y),
                 at(code[code.len() - 1].y),
@@ -1568,11 +1598,25 @@ mod rules {
         }
     }
 
-    /// The pages of a document in landscape at a text size, cut at once
-    /// and while the layout grows, with the layout and the geometry.
-    fn landscape(doc: &Document, size: f32) -> (Vec<Page>, LayoutDoc, PageGeometry) {
+    /// The pages of a document in landscape at a text size.
+    fn landscape(
+        fonts: &mut FontStore,
+        doc: &Document,
+        size: f32,
+    ) -> (Vec<Page>, LayoutDoc, PageGeometry) {
+        cut(fonts, doc, Orientation::Landscape, size)
+    }
+
+    /// The pages of a document at a text size, cut at once and while
+    /// the layout grows, with the layout and the geometry.
+    fn cut(
+        fonts: &mut FontStore,
+        doc: &Document,
+        orientation: Orientation,
+        size: f32,
+    ) -> (Vec<Page>, LayoutDoc, PageGeometry) {
         use crate::layout::{layout_begin, layout_step};
-        let g = PageGeometry::new(PageSize::A4, Orientation::Landscape, size);
+        let g = PageGeometry::new(PageSize::A4, orientation, size);
         let cfg = ViewConfig {
             body_size: size,
             code_size: size * 0.9,
@@ -1580,7 +1624,6 @@ mod rules {
             ..ViewConfig::default()
         };
         let theme = Theme::default_dark();
-        let mut fonts = FontStore::new();
         let mut media = MediaCache::offline(PathBuf::from("tests/fixtures"));
         let mut laid = None;
         for stride in [1, 5, 1000] {
@@ -1589,9 +1632,7 @@ mod rules {
             while !done {
                 for _ in 0..stride {
                     done = done
-                        || layout_step(
-                            doc, &theme, &mut fonts, &mut media, &cfg, &mut l, &mut pass,
-                        );
+                        || layout_step(doc, &theme, fonts, &mut media, &cfg, &mut l, &mut pass);
                 }
                 sliced.extend(paginator.advance(doc, &l, &g, done));
             }
@@ -1608,6 +1649,7 @@ mod rules {
     /// wherever the heading falls.
     #[test]
     fn a_heading_is_on_the_page_of_a_diagram_that_is_reduced() {
+        let mut fonts = FontStore::new();
         let mut reduced = 0;
         for size in [14.0, 18.0, 22.0] {
             for (heading, filler) in ["## Pets\n\n", "# Animals\n\n## Pets\n\n", "> ## Pets\n\n"]
@@ -1616,7 +1658,7 @@ mod rules {
             {
                 let source = format!("{}{heading}{PIE}After.\n", "A filler.\n\n".repeat(filler));
                 let doc = markdown::parse(source.as_str());
-                let (pages, l, g) = landscape(&doc, size);
+                let (pages, l, g) = landscape(&mut fonts, &doc, size);
                 let what = format!("{heading:?} under {filler} fillers at {size}");
                 let whole = &l.images[0];
                 let page = pages.iter().find(|page| !page.images.is_empty()).unwrap();
@@ -1646,13 +1688,235 @@ mod rules {
     /// the diagram is on the next page, as high as the page.
     #[test]
     fn a_diagram_is_not_reduced_under_half_a_page_of_headings() {
+        let mut fonts = FontStore::new();
         let heading = format!("# {}\n\n", "A long heading ".repeat(9));
         let doc = markdown::parse(format!("{heading}{PIE}").as_str());
-        let (pages, l, g) = landscape(&doc, 22.0);
+        let (pages, l, g) = landscape(&mut fonts, &doc, 22.0);
         let above = (l.images[0].y - l.runs[0].y) as f32;
         assert!(above > g.content_height() / 2.0 && above < g.content_height());
         assert_eq!(pages.len(), 2);
         assert!((pages[1].images[0].height - g.content_height()).abs() < 0.01);
+    }
+
+    fn picture(width: u32, height: u32) -> String {
+        format!("<img src=\"oryx-test.png\" width=\"{width}\" height=\"{height}\">")
+    }
+
+    /// A heading is on the page of the picture under it, wherever the
+    /// two fall. A picture that does not fit under its heading on a new
+    /// page is reduced to the room left.
+    #[test]
+    fn a_heading_is_on_the_page_of_the_picture_under_it() {
+        let mut fonts = FontStore::new();
+        let blocks = [
+            format!("## Pets\n\n{}", picture(200, 100)),
+            format!("## Pets\n\n{}", picture(400, 690)),
+            format!("## Pets\n\n{}", picture(300, 1200)),
+            format!("## Pets\n\n{} {}", picture(200, 400), picture(100, 300)),
+            format!("# Animals\n\n## Pets\n\n{}", picture(200, 400)),
+            format!("> ## Pets\n>\n> {}", picture(200, 300)),
+            format!("## {}\n\nSome text.", picture(80, 60)),
+            "## Pets\n\n![logo](oryx-test.png)".to_string(),
+        ];
+        let (mut moved, mut reduced) = (0, 0);
+        for (orientation, size) in [
+            (Orientation::Portrait, 11.0),
+            (Orientation::Landscape, 22.0),
+        ] {
+            for (block, filler) in blocks
+                .iter()
+                .flat_map(|block| (0..34).step_by(3).map(move |filler| (block, filler)))
+            {
+                let source = format!("{}{block}\n\nAfter.\n", "A filler.\n\n".repeat(filler));
+                let doc = markdown::parse(source.as_str());
+                let (pages, l, g) = cut(&mut fonts, &doc, orientation, size);
+                let what = format!("{block:?} under {filler} fillers at {size}");
+                let at = |y: DocY| pages.iter().rposition(|page| page.top <= y + SLACK);
+                let heading = |block: &crate::doc::model::Block| {
+                    matches!(block.kind, BlockKind::Heading { .. })
+                };
+                let last = doc.blocks.iter().rposition(heading).unwrap();
+                let top = |block: usize| l.block_span(block).unwrap().start + 1.0;
+                for index in (filler..=last).filter(|index| heading(&doc.blocks[*index])) {
+                    assert_eq!(at(top(index)), at(top(last + 1)), "{what}");
+                    moved += usize::from(at(top(index)) > Some(0));
+                }
+                let content = DocY::from(g.content_height() + metrics::QUOTE_PAD * size);
+                for page in &pages {
+                    for image in &page.images {
+                        let bottom = image.y + DocY::from(image.height);
+                        assert!(
+                            bottom - page.top <= content + SLACK,
+                            "{what}: past the page"
+                        );
+                        let whole = l.images.iter().any(|i| i.height == image.height);
+                        reduced += usize::from(!whole);
+                    }
+                }
+            }
+        }
+        assert!(moved > 0 && reduced > 0);
+    }
+
+    /// A row of pictures taller than its page is reduced as one piece:
+    /// a small picture beside a tall one stays at its place.
+    #[test]
+    fn a_row_of_pictures_is_reduced_as_one_piece() {
+        let mut fonts = FontStore::new();
+        for heading in ["", "## Pets\n\n"] {
+            let source = format!("{heading}{} {}\n", picture(300, 1600), picture(40, 40));
+            let doc = markdown::parse(source.as_str());
+            let (pages, l, g) = cut(&mut fonts, &doc, Orientation::Portrait, 11.0);
+            assert_eq!(pages.len(), 1);
+            let (whole, placed) = (&l.images, &pages[0].images);
+            assert_eq!((whole.len(), placed.len()), (2, 2));
+            let share = placed[0].height / whole[0].height;
+            assert!(share < 1.0);
+            assert!((placed[1].height - whole[1].height * share).abs() < 0.01);
+            let apart = |row: &[ImagePlace]| (row[1].x - row[0].x, (row[1].y - row[0].y) as f32);
+            let (was, now) = (apart(whole), apart(placed));
+            assert!((now.0 - was.0 * share).abs() < 0.01);
+            assert!((now.1 - was.1 * share).abs() < 0.01);
+            for image in placed {
+                let bottom = image.y + DocY::from(image.height) - pages[0].top;
+                assert!(bottom <= DocY::from(g.content_height()) + SLACK);
+            }
+        }
+    }
+
+    /// A page break is obeyed beside a picture as between two lines.
+    #[test]
+    fn a_page_break_is_obeyed_beside_a_picture() {
+        let mut fonts = FontStore::new();
+        let mut shown = |source: String| -> Vec<String> {
+            let doc = markdown::parse(source.as_str());
+            let (pages, l, _) = cut(&mut fonts, &doc, Orientation::Portrait, 11.0);
+            let of = |page: &Page| {
+                let texts = l.runs[page.runs.clone()].iter();
+                let texts: String = texts.map(|run| l.run_text(&doc, run)).collect();
+                "#".repeat(page.images.len()) + &texts
+            };
+            pages.iter().map(of).collect()
+        };
+        let (cut, image) = (
+            "<div style=\"page-break-after: always\"></div>",
+            picture(200, 100),
+        );
+        for (source, pages) in [
+            (format!("One\n\n{cut}\n\n{image}\n"), vec!["One", "#"]),
+            (
+                format!("One\n\n{cut}\n\n{image}\n\nTwo\n"),
+                vec!["One", "#Two"],
+            ),
+            (format!("{image}\n\n{cut}\n\nTwo\n"), vec!["#", "Two"]),
+            (
+                format!("{image}\n\nOne\n\n{cut}\n\nTwo\n"),
+                vec!["#One", "Two"],
+            ),
+            (
+                format!("{image}\n\n{cut}\n\n{cut}\n\n{image}\n"),
+                vec!["#", "#"],
+            ),
+            (format!("## One\n\n{cut}\n\n{image}\n"), vec!["One", "#"]),
+        ] {
+            assert_eq!(shown(source.clone()), pages, "{source}");
+        }
+    }
+
+    /// A picture stays on a page as long as it fits there, and opens the
+    /// next page at its own top. The lines under a picture of their
+    /// paragraph are cut as other lines are, two at least on each side,
+    /// and a page can end between the two. One layout is cut on pages of
+    /// many heights.
+    #[test]
+    fn a_picture_fills_its_page_to_the_end() {
+        let words = "Some words of a paragraph. ".repeat(40);
+        let source = format!(
+            "{}![logo](oryx-test.png)\n\n{}<br>\n{words}\n\n{}",
+            "A filler.\n\n".repeat(6),
+            picture(200, 150),
+            "A filler.\n\n".repeat(6)
+        );
+        let doc = markdown::parse(source.as_str());
+        let l = laid_out(&doc);
+        let all = items(&l);
+        let (logo, lines) = (&l.images[0], l.images[1].block);
+        assert!(matches!(
+            doc.blocks[logo.block].kind,
+            BlockKind::Image { .. }
+        ));
+        let (mut tight, mut opens, mut split, mut apart) = (0, 0, 0, 0);
+        for height in (130..800).step_by(3) {
+            let mut g = geometry();
+            g.margin_y = (g.height - height as f32) / 2.0;
+            let content = DocY::from(g.content_height());
+            let pages = paginate(&doc, &l, &g);
+            let streamed = Paginator::new().advance(&doc, &l, &g, true);
+            assert!(streamed == pages, "{height}");
+            let at = |y: DocY| pages.iter().rposition(|page| page.top <= y + SLACK);
+            let on = at(logo.y).unwrap();
+            let bottom = logo.y + DocY::from(logo.height);
+            if on > 0 && pages[on].top >= logo.y - 1.0 {
+                assert!((pages[on].top - logo.y).abs() < SLACK, "{height}");
+                assert!(
+                    bottom - pages[on - 1].top > content,
+                    "{height}: it fits above"
+                );
+                opens += 1;
+            }
+            let free = content - (bottom - pages[on].top);
+            tight += usize::from((0.0..8.0).contains(&free));
+            let mut rows = vec![0; pages.len()];
+            for item in &all {
+                if !item.runs.is_empty() && item.block(&l) == lines {
+                    rows[at(item.top).unwrap()] += 1;
+                }
+            }
+            let total: i32 = rows.iter().sum();
+            assert!(total > 4);
+            assert!(rows.iter().all(|&rows| rows != 1), "{height}: a lone line");
+            split += usize::from(rows.iter().all(|&rows| rows < total));
+            apart += usize::from(rows[at(l.images[1].y).unwrap()] == 0);
+        }
+        assert!(tight > 0 && opens > 0 && split > 0 && apart > 0);
+    }
+
+    /// A paragraph before a page break is cut at the same line while the
+    /// layout grows as at once. The break draws nothing: the paragraph is
+    /// behind the pass before its last line is settled.
+    #[test]
+    fn a_paragraph_before_a_page_break_is_cut_at_the_same_line() {
+        let mut fonts = FontStore::new();
+        let mut pages = 0;
+        for lines in 2..40 {
+            let text = "Some words.<br>".repeat(lines);
+            let source = format!(
+                "{text}The end.\n\n<div style=\"page-break-after: always\"></div>\n\n{PIE}"
+            );
+            let doc = markdown::parse(source.as_str());
+            // `cut` compares the two.
+            pages = cut(&mut fonts, &doc, Orientation::Landscape, 22.0).0.len();
+        }
+        assert!(pages > 3);
+    }
+
+    /// A paragraph of pictures is cut between two of them: the rule of
+    /// the lone line does not count a picture as a line.
+    #[test]
+    fn a_paragraph_of_pictures_is_cut_between_two_pictures() {
+        let mut fonts = FontStore::new();
+        let rows = [
+            picture(300, 600),
+            picture(300, 600),
+            picture(300, 600),
+            picture(300, 600),
+        ];
+        let doc = markdown::parse(rows.join("<br>\n"));
+        let (pages, l, g) = cut(&mut fonts, &doc, Orientation::Portrait, 11.0);
+        assert_eq!((doc.blocks.len(), l.images.len()), (1, 4));
+        let fits = (g.content_height() / l.images[0].height) as usize;
+        assert!((2..4).contains(&fits));
+        assert_eq!(pages[0].images.len(), fits);
     }
 
     /// The defect a split panel showed in the app: the page's clipping

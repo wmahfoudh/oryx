@@ -1937,15 +1937,13 @@ pub struct LineSeat {
 pub enum Placed {
     /// A picture, by its source in the media cache.
     File(String),
-    /// The diagram of the code block `block`, with its colors.
+    /// The diagram of a code block, with its colors.
     Diagram {
         diagram: Arc<Diagram>,
         palette: Arc<Palette>,
-        block: usize,
     },
-    /// The line under the code block `block`, which says why it has no
-    /// diagram.
-    Note { note: Arc<Note>, block: usize },
+    /// The line under a code block, which says why it has no diagram.
+    Note { note: Arc<Note> },
 }
 
 /// A text placed whole, outside the runs of the page: a selection and a
@@ -1966,6 +1964,8 @@ impl PartialEq for Note {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImagePlace {
     pub what: Placed,
+    /// The model block it is a part of.
+    pub block: usize,
     pub x: f32,
     pub y: DocY,
     pub width: f32,
@@ -1985,19 +1985,7 @@ impl ImagePlace {
 
     /// The block of a diagram, None for the others.
     pub fn diagram_block(&self) -> Option<usize> {
-        match self.what {
-            Placed::Diagram { block, .. } => Some(block),
-            Placed::File(_) | Placed::Note { .. } => None,
-        }
-    }
-
-    /// The block of a diagram or of a note. None for a picture, which
-    /// can be a part of a line of text.
-    pub fn block(&self) -> Option<usize> {
-        match self.what {
-            Placed::Diagram { block, .. } | Placed::Note { block, .. } => Some(block),
-            Placed::File(_) => None,
-        }
+        matches!(self.what, Placed::Diagram { .. }).then_some(self.block)
     }
 }
 
@@ -3033,6 +3021,7 @@ fn layout_comic(
         };
         out.images.push(ImagePlace {
             what: Placed::File(path.clone()),
+            block: block_index,
             x,
             y,
             width: w,
@@ -6773,8 +6762,8 @@ fn layout_diagram(
         what: Placed::Diagram {
             diagram,
             palette: Arc::new(palette),
-            block: block_index,
         },
+        block: block_index,
         x: x0 + ((avail - width) / 2.0).max(0.0),
         y: 0.0,
         width,
@@ -6823,8 +6812,8 @@ fn place_note(
     out.images.push(ImagePlace {
         what: Placed::Note {
             note: Arc::new(Note { text }),
-            block: block_index,
         },
+        block: block_index,
         x: x0,
         y: under + DocY::from(gap),
         width,
@@ -6856,6 +6845,7 @@ fn layout_image(
         let height = ih as f32 * width / iw as f32;
         out.images.push(ImagePlace {
             what: Placed::File(path.to_string()),
+            block: block_index,
             x: x0,
             y: y0,
             width,
@@ -8281,6 +8271,7 @@ fn place_image(
 ) {
     out.images.push(ImagePlace {
         what: Placed::File(image.src.clone()),
+        block: block_index,
         x,
         y,
         width: w,
