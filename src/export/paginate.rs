@@ -355,6 +355,36 @@ fn rejected(
     false
 }
 
+/// The height left on a page for the diagram `items[j]`, when the page
+/// starts at item `i` and holds headings alone before it. A heading
+/// belongs with what it introduces, and a diagram can be reduced: one
+/// that does not fit under its headings joins their page at this
+/// height. None when the headings leave less than half of the page,
+/// where the diagram would be too small.
+fn room_under_headings(
+    doc: &Document,
+    layout: &LayoutDoc,
+    items: &[Item],
+    content: f32,
+    top: DocY,
+    i: usize,
+    j: usize,
+) -> Option<f32> {
+    let diagram = items.get(j).filter(|item| {
+        item.runs.is_empty()
+            && matches!(item.images[..], [image] if layout.images[image].diagram_block().is_some())
+    })?;
+    let heading = |item: &Item| {
+        item.block(layout)
+            .is_some_and(|block| matches!(doc.blocks[block].kind, BlockKind::Heading { .. }))
+    };
+    if i == j || !items[i..j].iter().all(heading) {
+        return None;
+    }
+    let room = content - (diagram.top - top) as f32;
+    (room >= content / 2.0).then_some(room)
+}
+
 /// Where a page starts, given the first item it carries. Decoration that
 /// sits above that item and belongs to it comes too: a continued code
 /// panel keeps its inner padding, a table row starts at its band so
@@ -452,6 +482,10 @@ pub fn paginate(doc: &Document, layout: &LayoutDoc, geometry: &PageGeometry) -> 
         while j < items.len() && items[j].bottom - top <= DocY::from(content) + SLACK {
             j += 1;
         }
+        let room = room_under_headings(doc, layout, &items, content, top, i, j);
+        if room.is_some() {
+            j += 1;
+        }
         // An item taller than the whole content box is placed anyway. It
         // overflows, and the pass moves on instead of stalling here.
         if j == i {
@@ -489,7 +523,7 @@ pub fn paginate(doc: &Document, layout: &LayoutDoc, geometry: &PageGeometry) -> 
             runs: cursor..end,
             images: carried
                 .iter()
-                .map(|index| scaled(doc, layout, &layout.images[*index], content))
+                .map(|index| scaled(doc, layout, &layout.images[*index], content, room))
                 .collect(),
             rects: Vec::new(),
             math: layout.math_glyphs[math_cursor..math_end].to_vec(),
@@ -683,6 +717,11 @@ impl Paginator {
         while j < self.settled && self.items[j].bottom - top <= DocY::from(content) + SLACK {
             j += 1;
         }
+        let settled = &self.items[..self.settled.max(i)];
+        let room = room_under_headings(doc, layout, settled, content, top, i, j);
+        if room.is_some() {
+            j += 1;
+        }
         if self.markers.is_none() {
             self.markers = Some(marker_blocks(doc));
         }
@@ -732,7 +771,7 @@ impl Paginator {
         let images: Vec<ImagePlace> = self.items[i..j]
             .iter()
             .flat_map(|item| item.images.iter())
-            .map(|index| scaled(doc, layout, &layout.images[*index], content))
+            .map(|index| scaled(doc, layout, &layout.images[*index], content, room))
             .collect();
         for item in &self.items[i..j] {
             for &image in &item.images {
@@ -912,11 +951,22 @@ impl Paginator {
 /// loses goes where its block's alignment puts the room: half on each
 /// side of a centered image, all at the left of one placed right, so
 /// the image stays where the page shows it. A diagram is in the middle
-/// of its column unless its block says otherwise.
-fn scaled(doc: &Document, layout: &LayoutDoc, image: &ImagePlace, content: f32) -> ImagePlace {
+/// of its column unless its block says otherwise. `room` is the height
+/// a diagram has under the headings of its page
+/// (`room_under_headings`), none for the whole content box.
+fn scaled(
+    doc: &Document,
+    layout: &LayoutDoc,
+    image: &ImagePlace,
+    content: f32,
+    room: Option<f32>,
+) -> ImagePlace {
     let mut placed = image.clone();
-    if placed.height > content {
-        let scale = content / placed.height;
+    let most = room
+        .filter(|_| image.diagram_block().is_some())
+        .unwrap_or(content);
+    if placed.height > most {
+        let scale = most / placed.height;
         let lost = placed.width * (1.0 - scale);
         placed.width *= scale;
         placed.height *= scale;
@@ -1516,6 +1566,93 @@ mod rules {
             let lost = whole.width - placed.width;
             assert!((placed.x - whole.x - side * lost).abs() < 0.01, "{side}");
         }
+    }
+
+    /// The pages of a document in landscape at a text size, cut at once
+    /// and while the layout grows, with the layout and the geometry.
+    fn landscape(doc: &Document, size: f32) -> (Vec<Page>, LayoutDoc, PageGeometry) {
+        use crate::layout::{layout_begin, layout_step};
+        let g = PageGeometry::new(PageSize::A4, Orientation::Landscape, size);
+        let cfg = ViewConfig {
+            body_size: size,
+            code_size: size * 0.9,
+            print: true,
+            ..ViewConfig::default()
+        };
+        let theme = Theme::default_dark();
+        let mut fonts = FontStore::new();
+        let mut media = MediaCache::offline(PathBuf::from("tests/fixtures"));
+        let mut laid = None;
+        for stride in [1, 5, 1000] {
+            let (mut l, mut pass) = layout_begin(doc, &cfg, g.width);
+            let (mut paginator, mut sliced, mut done) = (Paginator::new(), Vec::new(), false);
+            while !done {
+                for _ in 0..stride {
+                    done = done
+                        || layout_step(
+                            doc, &theme, &mut fonts, &mut media, &cfg, &mut l, &mut pass,
+                        );
+                }
+                sliced.extend(paginator.advance(doc, &l, &g, done));
+            }
+            let pages = paginate(doc, &l, &g);
+            assert!(sliced == pages, "cut in slices of {stride}");
+            laid = Some((pages, l));
+        }
+        let (pages, l) = laid.unwrap();
+        (pages, l, g)
+    }
+
+    /// A diagram that does not fit under its heading on a new page is
+    /// reduced to the room the heading leaves, at each text size and
+    /// wherever the heading falls.
+    #[test]
+    fn a_heading_is_on_the_page_of_a_diagram_that_is_reduced() {
+        let mut reduced = 0;
+        for size in [14.0, 18.0, 22.0] {
+            for (heading, filler) in ["## Pets\n\n", "# Animals\n\n## Pets\n\n", "> ## Pets\n\n"]
+                .into_iter()
+                .flat_map(|heading| [0, 1, 4, 7].map(|filler| (heading, filler)))
+            {
+                let source = format!("{}{heading}{PIE}After.\n", "A filler.\n\n".repeat(filler));
+                let doc = markdown::parse(source.as_str());
+                let (pages, l, g) = landscape(&doc, size);
+                let what = format!("{heading:?} under {filler} fillers at {size}");
+                let whole = &l.images[0];
+                let page = pages.iter().find(|page| !page.images.is_empty()).unwrap();
+                let placed = &page.images[0];
+                for run in &l.runs {
+                    if matches!(doc.blocks[run.block].kind, BlockKind::Heading { .. }) {
+                        assert!(run.y >= page.top - SLACK && run.y < placed.y, "{what}");
+                    }
+                }
+                let content = DocY::from(g.content_height());
+                let room = (page.top + content - placed.y) as f32;
+                assert!(
+                    (placed.height - whole.height.min(room)).abs() < 0.01,
+                    "{what}"
+                );
+                let share = placed.height / whole.height;
+                assert!((placed.width - whole.width * share).abs() < 0.01, "{what}");
+                let lost = whole.width - placed.width;
+                assert!((placed.x - whole.x - lost / 2.0).abs() < 0.01, "{what}");
+                reduced += usize::from(share < 1.0);
+            }
+        }
+        assert!(reduced > 0, "no diagram is reduced");
+    }
+
+    /// Headings that take more than half of a page leave too little room:
+    /// the diagram is on the next page, as high as the page.
+    #[test]
+    fn a_diagram_is_not_reduced_under_half_a_page_of_headings() {
+        let heading = format!("# {}\n\n", "A long heading ".repeat(9));
+        let doc = markdown::parse(format!("{heading}{PIE}").as_str());
+        let (pages, l, g) = landscape(&doc, 22.0);
+        let above = (l.images[0].y - l.runs[0].y) as f32;
+        assert!(above > g.content_height() / 2.0 && above < g.content_height());
+        assert_eq!(pages.len(), 2);
+        assert!((pages[1].images[0].height - g.content_height()).abs() < 0.01);
     }
 
     /// The defect a split panel showed in the app: the page's clipping
