@@ -14,36 +14,41 @@ use crate::parse::{PieDiagram, PieEntry};
 use crate::shape::{
     circle, rect, Across, Block, Canvas, Down, Drawing, Ink, Line, Path, TextStyle,
 };
-use crate::Kind;
+use crate::{Kind, KindPart};
 
-/// The parts of a pie. A slice takes its color by its place in the
-/// source, and the thirteenth slice has the color of the first.
-pub(crate) const PARTS: &[&str] = &[
-    "title",
-    "slice-1",
-    "slice-2",
-    "slice-3",
-    "slice-4",
-    "slice-5",
-    "slice-6",
-    "slice-7",
-    "slice-8",
-    "slice-9",
-    "slice-10",
-    "slice-11",
-    "slice-12",
-    "slice-line",
-    "slice-text",
-    "legend-text",
-    "outline",
+/// The parts of a pie. A slice takes its colors by its place in the
+/// source, and the thirteenth slice has those of the first. The text of
+/// a slice is its percentage. The lines between the slices are a part
+/// for the whole pie: they are drawn once, over the slices.
+pub(crate) const PARTS: &[KindPart] = &[
+    KindPart::of("title").text(),
+    slice("slice-1"),
+    slice("slice-2"),
+    slice("slice-3"),
+    slice("slice-4"),
+    slice("slice-5"),
+    slice("slice-6"),
+    slice("slice-7"),
+    slice("slice-8"),
+    slice("slice-9"),
+    slice("slice-10"),
+    slice("slice-11"),
+    slice("slice-12"),
+    KindPart::of("slice-line").line(),
+    KindPart::of("legend").text(),
+    KindPart::of("outline").line(),
 ];
+
+const fn slice(name: &'static str) -> KindPart {
+    KindPart::of(name).fill().text()
+}
+
 const TITLE: u16 = 0;
 const FIRST_SLICE: u16 = 1;
 const SLICE_COLORS: usize = 12;
 const SLICE_LINE: u16 = 13;
-const SLICE_TEXT: u16 = 14;
-const LEGEND_TEXT: u16 = 15;
-const OUTLINE: u16 = 16;
+const LEGEND: u16 = 14;
+const OUTLINE: u16 = 15;
 
 const RADIUS: f64 = 185.0;
 /// The margin between the content and the edge of the drawing.
@@ -107,8 +112,7 @@ pub(crate) fn draw(
 ) -> Result<Drawing, Error> {
     let mut canvas = Canvas::new(measure, limits);
     let total: f64 = p.entries.iter().map(|e| e.value).sum();
-    let legend_style = TextStyle::of(LEGEND_TEXT, TEXT_SIZE);
-    let slice_style = TextStyle::of(SLICE_TEXT, TEXT_SIZE);
+    let legend_style = TextStyle::of(LEGEND, TEXT_SIZE);
 
     // The slices that are drawn, each with its place in the source,
     // which gives its color. A share is of the whole, the slices left
@@ -226,10 +230,10 @@ pub(crate) fn draw(
 
     // The slices turn clockwise from the top. Each is a fill, and the
     // lines between them are drawn once, after the fills.
-    let fill_of = |slice: usize| Ink::of(FIRST_SLICE + (slice % SLICE_COLORS) as u16);
+    let part_of = |slice: usize| FIRST_SLICE + (slice % SLICE_COLORS) as u16;
     let slice_line = Line::of(SLICE_LINE, LINE_WIDTH);
     let mut spokes = Path::new();
-    let mut labels: Vec<(f64, String)> = Vec::new();
+    let mut labels: Vec<(f64, u16, String)> = Vec::new();
     let mut angle = -FRAC_PI_2;
     for row in &rows {
         let share = row.entry.value / total;
@@ -261,13 +265,14 @@ pub(crate) fn draw(
             path.close();
             path.outline()
         };
-        canvas.figure(outline, Some(fill_of(row.slice)), None)?;
+        canvas.figure(outline, Some(Ink::of(part_of(row.slice))), None)?;
         if !whole {
             spokes.move_to(cx + hole * cos, cy + hole * sin);
             spokes.line_to(cx + RADIUS * cos, cy + RADIUS * sin);
         }
         labels.push((
             angle + share * TAU / 2.0,
+            part_of(row.slice),
             format!("{}%", (share * 100.0).round()),
         ));
         angle = end;
@@ -288,8 +293,8 @@ pub(crate) fn draw(
     let reach = RADIUS * text_pos;
     let step = RADIUS * LABEL_STEP;
     let mut placed: Vec<(f64, f64, f64)> = Vec::new();
-    for (middle, text) in &labels {
-        let block = canvas.block(text, &slice_style);
+    for (middle, part, text) in &labels {
+        let block = canvas.block(text, &TextStyle::of(*part, TEXT_SIZE));
         let half = block.width / 2.0;
         let (sin, cos) = middle.sin_cos();
         // Further out, the text stays in the pie. Further in, it stays
@@ -324,7 +329,7 @@ pub(crate) fn draw(
         let middle = top + row.height / 2.0;
         canvas.figure(
             rect(legend_x, middle - SWATCH / 2.0, SWATCH, SWATCH, 0.0),
-            Some(fill_of(row.slice)),
+            Some(Ink::of(part_of(row.slice))),
             None,
         )?;
         canvas.place(
@@ -463,8 +468,8 @@ mod tests {
             "three slices and the lines"
         );
         for part in ["slice-1", "slice-2", "slice-3"] {
-            // The slice and its swatch in the legend.
-            assert_eq!(out.matches(&format!("fill=\"{part}\"")).count(), 2);
+            // The slice, its percentage and its swatch in the legend.
+            assert_eq!(out.matches(&format!("fill=\"{part}\"")).count(), 3);
         }
     }
 
@@ -472,15 +477,15 @@ mod tests {
     fn contains_title_and_legend_labels() {
         let out = render(&pie(vec![("Chrome", 60.0), ("Firefox", 40.0)]));
         assert!(out.contains("fill=\"title\">test</text>"));
-        assert!(out.contains("fill=\"legend-text\">Chrome</text>"));
-        assert!(out.contains("fill=\"legend-text\">Firefox</text>"));
+        assert!(out.contains("fill=\"legend\">Chrome</text>"));
+        assert!(out.contains("fill=\"legend\">Firefox</text>"));
     }
 
     #[test]
     fn percentage_on_slices_not_legend() {
         let out = render(&pie(vec![("Chrome", 60.0), ("Firefox", 40.0)]));
-        assert!(out.contains("fill=\"slice-text\">60%</text>"));
-        assert!(out.contains("fill=\"slice-text\">40%</text>"));
+        assert!(out.contains("fill=\"slice-1\">60%</text>"));
+        assert!(out.contains("fill=\"slice-2\">40%</text>"));
         assert!(!out.contains("Chrome (60%)"));
     }
 
@@ -530,9 +535,9 @@ mod tests {
             .iter()
             .map(|(l, v)| (l.as_str(), *v))
             .collect()));
-        // Two slices and their two swatches.
-        assert_eq!(out.matches("fill=\"slice-1\"").count(), 4);
-        assert_eq!(out.matches("fill=\"slice-12\"").count(), 2);
+        // Two slices, each with its percentage and its swatch.
+        assert_eq!(out.matches("fill=\"slice-1\"").count(), 6);
+        assert_eq!(out.matches("fill=\"slice-12\"").count(), 3);
     }
 
     #[test]
@@ -601,7 +606,7 @@ mod tests {
         d.shapes
             .iter()
             .filter_map(|s| match s {
-                Shape::Label(l) if l.ink.part == SLICE_TEXT => {
+                Shape::Label(l) if (FIRST_SLICE..SLICE_LINE).contains(&l.ink.part) => {
                     Some([l.x, l.y - 0.8 * l.size, l.x + l.width, l.y + 0.2 * l.size])
                 }
                 _ => None,
@@ -774,7 +779,7 @@ mod tests {
         let out = print(&d);
         assert!(out.contains(&format!(">{long} [1]</text>")));
         assert!(out.contains(">two</text>") && out.contains(">lines [1]</text>"));
-        assert!(out.contains(" bold fill=\"legend-text\">bold</text>"));
+        assert!(out.contains(" bold fill=\"legend\">bold</text>"));
         assert_inside(&d);
     }
 

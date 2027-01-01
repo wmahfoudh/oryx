@@ -43,7 +43,7 @@ pub fn paint(
     diagram.emit_labels(palette, cfg, x, f64::from(y), 0, &mut out);
     let doc = Document::default();
     let mut runs = out.runs.iter();
-    for piece in &diagram.shapes {
+    for piece in diagram.shown(palette) {
         match piece {
             Piece::Figure(shape) => figure(pixmap, diagram, palette, shape, transform),
             Piece::Label(label) => {
@@ -82,8 +82,7 @@ fn figure(
         anti_alias: true,
         ..Paint::default()
     };
-    if let Some(ink) = figure.fill {
-        let color = palette.ink(ink);
+    if let Some(color) = figure.fill.and_then(|ink| palette.fill(ink)) {
         paint.set_color_rgba8(color.r, color.g, color.b, color.a);
         pixmap.fill_path(&path, &paint, FillRule::Winding, transform, None);
     }
@@ -372,7 +371,11 @@ mod tests {
     use oryx_mermaid::{Ink, Kind, Line};
 
     fn part(name: &str) -> Ink {
-        let part = Kind::Pie.parts().iter().position(|p| *p == name).unwrap();
+        let part = Kind::Pie
+            .parts()
+            .iter()
+            .position(|p| p.name == name)
+            .unwrap();
         Ink {
             part: part as u16,
             author: None,
@@ -465,7 +468,8 @@ mod tests {
     fn painted(diagram: &Diagram, ground: Option<Rgba>) -> Pixmap {
         let mut fonts = FontStore::new();
         let cfg = ViewConfig::default();
-        let palette = Table::shipped().palette(Kind::Pie, &Theme::default_dark());
+        let theme = Theme::default_dark();
+        let palette = Table::shipped().palette(Kind::Pie, &theme, theme.surface.background);
         let mut pixmap = Pixmap::new(200, 200).unwrap();
         if let Some(ground) = ground {
             pixmap.fill(tiny_skia::Color::from_rgba8(
@@ -519,7 +523,7 @@ mod tests {
         // is 225.5 units from the corner of its drawing: the margin of
         // 40, half its line, and its radius.
         let diagram = layout(&mut fonts, &cfg, "pie\n\"A\" : 1\n\"B\" : 1\n", 4_000.0).unwrap();
-        let palette = Table::shipped().palette(diagram.kind, &theme);
+        let palette = Table::shipped().palette(diagram.kind, &theme, theme.surface.background);
         let pixmap = picture(&diagram, &palette, &theme, &mut fonts, &cfg, "").unwrap();
         assert_eq!(pixmap.width(), (diagram.width + 2.0 * MARGIN).ceil() as u32);
         assert_eq!(
@@ -536,11 +540,11 @@ mod tests {
         let opaque = |color: Rgba| Rgba { a: 255, ..color };
         assert_eq!(
             at(225.5 + 60.0, 225.5 - 60.0),
-            opaque(palette.ink(part("slice-1")))
+            opaque(palette.fill(part("slice-1")).unwrap())
         );
         assert_eq!(
             at(225.5 - 60.0, 225.5 - 60.0),
-            opaque(palette.ink(part("slice-2")))
+            opaque(palette.fill(part("slice-2")).unwrap())
         );
         assert_eq!(at(10.0, 10.0), theme.surface.background);
         // The line between the two halves, down the middle of the pie:
@@ -551,8 +555,15 @@ mod tests {
             20.0 * diagram.scale,
             1.0,
         );
-        let halves = count(&pixmap, middle, opaque(palette.ink(part("slice-1"))))
-            + count(&pixmap, middle, opaque(palette.ink(part("slice-2"))));
+        let halves = count(
+            &pixmap,
+            middle,
+            opaque(palette.fill(part("slice-1")).unwrap()),
+        ) + count(
+            &pixmap,
+            middle,
+            opaque(palette.fill(part("slice-2")).unwrap()),
+        );
         let columns = (middle.0 + middle.2).ceil() as usize - middle.0.floor() as usize;
         let rows = (middle.1 + middle.3).ceil() as usize - middle.1.floor() as usize;
         assert!(
@@ -561,7 +572,10 @@ mod tests {
         );
         // The swatch of the second row of the legend, at the right of
         // the pie, and a label's ink.
-        assert_eq!(at(425.0, 236.0), opaque(palette.ink(part("slice-2"))));
+        assert_eq!(
+            at(425.0, 236.0),
+            opaque(palette.fill(part("slice-2")).unwrap())
+        );
         let label = diagram.labels().next().unwrap();
         let ink = (
             MARGIN + label.x,
@@ -569,7 +583,7 @@ mod tests {
             label.width,
             label.ascent + label.descent,
         );
-        assert!(count(&pixmap, ink, palette.text(label.ink)) > 5);
+        assert!(count(&pixmap, ink, palette.text(label.ink, label.over).unwrap()) > 5);
     }
 
     #[test]
@@ -578,7 +592,7 @@ mod tests {
         let cfg = ViewConfig::default();
         let theme = Theme::default_dark();
         let diagram = layout(&mut fonts, &cfg, "pie\n\"A\" : 1\n", 4_000.0).unwrap();
-        let palette = Table::shipped().palette(diagram.kind, &theme);
+        let palette = Table::shipped().palette(diagram.kind, &theme, theme.surface.background);
         let plain = picture(&diagram, &palette, &theme, &mut fonts, &cfg, "").unwrap();
         let named = picture(&diagram, &palette, &theme, &mut fonts, &cfg, "dracula").unwrap();
         let row = cfg.measures.row(cfg.body_size * cfg.zoom);
@@ -717,7 +731,7 @@ mod tests {
     #[test]
     fn the_opacity_of_a_line_is_a_mix_with_the_page() {
         let theme = Theme::default_dark();
-        let palette = Table::shipped().palette(Kind::Pie, &theme);
+        let palette = Table::shipped().palette(Kind::Pie, &theme, theme.surface.background);
         let faint = author([255, 0, 0, 128]);
         // A line at half opacity across a blue box.
         let diagram = of(
@@ -741,7 +755,7 @@ mod tests {
         let pixmap = painted(&diagram, None);
         // On the box as beside it, the line has the color the PDF
         // writes: no blue shows through.
-        let mixed = palette.line(faint);
+        let mixed = palette.line(faint).unwrap();
         assert_eq!(mixed.a, 255);
         assert_eq!(pixel(&pixmap, 50.0, 50.0), mixed);
         assert_eq!(pixel(&pixmap, 4.0, 50.0), mixed);
@@ -779,6 +793,33 @@ mod tests {
     }
 
     #[test]
+    fn a_label_of_no_opacity_is_not_painted() {
+        // Each hidden label is over a box, where a mix with the page
+        // would show. The last label has a color: it takes its own run.
+        let whole = (0.0, 0.0, 200.0, 200.0);
+        let cover = || filled(boxed(0.0, 0.0, 200.0, 200.0, 0.0), author([0, 0, 255, 255]));
+        let label = |baseline: f32, ink: Ink| {
+            Piece::Label(Text {
+                x: 20.0,
+                baseline,
+                ink,
+                ..title("<u>Under</u>")
+            })
+        };
+        let red = author([255, 0, 0, 255]);
+        let faint = label(60.0, Ink { opacity: 0, ..red });
+        let clear = label(110.0, author([255, 0, 0, 0]));
+        let hidden = painted(&of(vec![cover(), faint.clone(), clear.clone()], 1.0), None);
+        assert_eq!(count(&hidden, whole, BLUE), 40_000);
+        let shown = painted(
+            &of(vec![cover(), faint, clear, label(160.0, red)], 1.0),
+            None,
+        );
+        assert_eq!(count(&shown, (0.0, 0.0, 200.0, 130.0), BLUE), 26_000);
+        assert!(count(&shown, (0.0, 130.0, 200.0, 70.0), RED) > 50);
+    }
+
+    #[test]
     fn the_figures_and_the_labels_are_painted_in_their_order() {
         // An underlined label and a blue box that covers its place.
         let label = Text {
@@ -786,8 +827,9 @@ mod tests {
             baseline: 100.0,
             ..title("<u>Under</u>")
         };
-        let palette = Table::shipped().palette(Kind::Pie, &Theme::default_dark());
-        let text = palette.text(label.ink);
+        let theme = Theme::default_dark();
+        let palette = Table::shipped().palette(Kind::Pie, &theme, theme.surface.background);
+        let text = palette.text(label.ink, label.over).unwrap();
         let (under, thick) = label.underline().unwrap();
         let line = (label.x, label.baseline + under, label.width, thick);
         let cover = || filled(boxed(0.0, 0.0, 200.0, 200.0, 0.0), author([0, 0, 255, 255]));
@@ -816,7 +858,8 @@ mod tests {
             "pie title <u>Tom \u{5d5} Jerry <b>and</b> \u{645}\u{631}\u{62d}\u{628}\u{627} \
                       Spike</u>\n\"A\" : 1\n";
         let diagram = layout(&mut fonts, &cfg, source, 4_000.0).unwrap();
-        let palette = Table::shipped().palette(Kind::Pie, &Theme::default_dark());
+        let theme = Theme::default_dark();
+        let palette = Table::shipped().palette(Kind::Pie, &theme, theme.surface.background);
         let label = diagram.labels().next().unwrap();
         let (under, _) = label.underline().unwrap();
         for eighth in 0..8u8 {

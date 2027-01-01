@@ -39,7 +39,7 @@ pub(crate) fn print(drawing: &Drawing) -> String {
     let name = |ink: &Ink| {
         let color = match ink.author {
             Some([r, g, b, a]) => format!("#{r:02x}{g:02x}{b:02x}{a:02x}"),
-            None => parts[ink.part as usize].to_string(),
+            None => parts[ink.part as usize].name.to_string(),
         };
         // The author's opacity, when it is not whole.
         if ink.opacity == u8::MAX {

@@ -32,7 +32,7 @@
 //! let parts = drawing.kind.parts();
 //! for shape in &drawing.shapes {
 //!     if let Shape::Label(label) = shape {
-//!         println!("{} in the color of {}", label.text, parts[label.ink.part as usize]);
+//!         println!("{} in the color of {}", label.text, parts[label.ink.part as usize].name);
 //!     }
 //! }
 //! ```
@@ -64,6 +64,45 @@ pub enum Kind {
     Pie,
 }
 
+/// A part of a type of diagram, with the colors it takes. A host has
+/// up to three colors for a part, one per use: a slice of a pie is a
+/// fill with a text on it, and a box of a flowchart has an outline too.
+/// A figure and a label name one part, and where the ink is says which
+/// of its colors is meant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KindPart {
+    pub name: &'static str,
+    /// Whether a figure of this part is filled.
+    pub fill: bool,
+    /// Whether a line is drawn for this part.
+    pub line: bool,
+    /// Whether a label is written for this part.
+    pub text: bool,
+}
+
+impl KindPart {
+    pub(crate) const fn of(name: &'static str) -> KindPart {
+        KindPart {
+            name,
+            fill: false,
+            line: false,
+            text: false,
+        }
+    }
+
+    pub(crate) const fn fill(self) -> KindPart {
+        KindPart { fill: true, ..self }
+    }
+
+    pub(crate) const fn line(self) -> KindPart {
+        KindPart { line: true, ..self }
+    }
+
+    pub(crate) const fn text(self) -> KindPart {
+        KindPart { text: true, ..self }
+    }
+}
+
 impl Kind {
     /// Each type the crate draws.
     pub const ALL: &'static [Kind] = &[Kind::Pie];
@@ -75,10 +114,10 @@ impl Kind {
         }
     }
 
-    /// The parts of a diagram of this type that a host colors, by
-    /// name. A fill, a line and a label name their part by its index
-    /// here ([`Ink::part`]).
-    pub fn parts(self) -> &'static [&'static str] {
+    /// The parts of a diagram of this type that a host colors. A fill,
+    /// a line and a label name their part by its index here
+    /// ([`Ink::part`]).
+    pub fn parts(self) -> &'static [KindPart] {
         match self {
             Kind::Pie => pie::PARTS,
         }
@@ -136,9 +175,10 @@ mod tests {
             let parts = kind.parts();
             assert!(!parts.is_empty() && parts.len() <= usize::from(u16::MAX));
             for (index, part) in parts.iter().enumerate() {
-                assert!(!parts[..index].contains(part), "{part} is named twice");
+                let twice = parts[..index].iter().any(|other| other.name == part.name);
+                assert!(!twice, "{} is named twice", part.name);
                 assert!(
-                    !part.is_empty() && !part.contains(char::is_whitespace),
+                    !part.name.is_empty() && !part.name.contains(char::is_whitespace),
                     "{part:?}"
                 );
             }
@@ -146,26 +186,29 @@ mod tests {
     }
 
     #[test]
-    fn each_ink_of_a_drawing_names_a_part() {
+    fn a_part_has_the_colors_its_drawing_asks_and_no_other() {
         let entries: String = (0..30).map(|i| format!("\"s{i}\" : {}\n", i + 1)).collect();
+        let mut asked = vec![[false; 3]; Kind::Pie.parts().len()];
         for source in [
             format!("pie showData title T\n{entries}"),
             "pie\n".to_string(),
             "%%{init: {'pie': {'donutHole': 0.4}}}%%\npie\n\"a\" : 1\n".to_string(),
         ] {
             let drawing = draw(&source, &ByCount, &Limits::default()).unwrap();
-            let parts = drawing.kind.parts().len();
             for shape in &drawing.shapes {
                 let inks = match shape {
-                    Shape::Label(label) => vec![label.ink],
-                    Shape::Figure(figure) => figure
-                        .fill
-                        .into_iter()
-                        .chain(figure.line.map(|line| line.ink))
-                        .collect(),
+                    Shape::Label(label) => [None, None, Some(label.ink)],
+                    Shape::Figure(figure) => [figure.fill, figure.line.map(|line| line.ink), None],
                 };
-                assert!(inks.iter().all(|ink| usize::from(ink.part) < parts));
+                for (color, ink) in inks.iter().enumerate() {
+                    if let Some(ink) = ink {
+                        asked[usize::from(ink.part)][color] = true;
+                    }
+                }
             }
+        }
+        for (part, asked) in Kind::Pie.parts().iter().zip(asked) {
+            assert_eq!([part.fill, part.line, part.text], asked, "{}", part.name);
         }
     }
 }

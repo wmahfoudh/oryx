@@ -40,7 +40,7 @@ for shape in &drawing.shapes {
     match shape {
         Shape::Figure(figure) => println!("a figure: {:?}", figure.outline),
         Shape::Label(label) => {
-            println!("{} in the color of {}", label.text, parts[label.ink.part as usize]);
+            println!("{} in the color of {}", label.text, parts[label.ink.part as usize].name);
         }
     }
 }
@@ -121,7 +121,17 @@ A host joins the sides of a path with a miter, cut flat past `MITER` widths of t
 
 ### The colors
 
-A shape has no color. An `Ink` names the part of the diagram that a fill, a line or a label belongs to, as its index in `Kind::parts()`. The parts of a pie are `title`, `slice-1` to `slice-12`, `slice-line`, `slice-text`, `legend-text` and `outline`. The host has a color for each part.
+A shape has no color. An `Ink` names the part of the diagram that a fill, a line or a label belongs to, as its index in `Kind::parts()`.
+
+A `KindPart` is the name of a part with the colors it takes: `fill`, `line` and `text` say which of the three the host needs. A part can take several. A slice of a pie has a fill and a text, its percentage. The parts of a pie are:
+
+| Part | Fill | Line | Text |
+|---|---|---|---|
+| `title` | | | yes |
+| `slice-1` to `slice-12` | yes | | yes |
+| `slice-line` | | yes | |
+| `legend` | | | yes |
+| `outline` | | yes | |
 
 Two things come from the author of the diagram:
 

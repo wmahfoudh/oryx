@@ -43,10 +43,7 @@ pub(super) fn figures<'a>(
     // the painter past 4.
     content.set_miter_limit(MITER);
     for figure in figures {
-        let fill = figure
-            .fill
-            .map(|ink| palette.ink(ink))
-            .filter(|color| color.a > 0);
+        let fill = figure.fill.and_then(|ink| palette.fill(ink));
         let stroke = figure.line.and_then(|line| diagram.stroke(&line, palette));
         if (fill.is_none() && stroke.is_none()) || !paintable(&figure.outline) {
             continue;
@@ -187,7 +184,7 @@ pub fn sample(
         let diagram =
             layout(fonts, &cfg, source, column).map_err(|refused| format!("{name}: {refused}"))?;
         for (theme_name, theme) in themes {
-            let palette = table.palette(diagram.kind, theme);
+            let palette = table.palette(diagram.kind, theme, theme.surface.background);
             let caption = format!("{name}, {theme_name}");
             let page = Page {
                 diagram: &diagram,
@@ -273,7 +270,7 @@ impl Page<'_> {
         let mut alphas = Vec::new();
         let mut used = Vec::new();
         let mut images = Vec::new();
-        let shapes = &self.diagram.shapes;
+        let shapes: Vec<&Piece> = self.diagram.shown(self.palette).collect();
         let mut runs = out.runs[..labels].iter();
         let mut at = 0;
         while at < shapes.len() {
@@ -300,7 +297,7 @@ impl Page<'_> {
                 at = end;
                 continue;
             }
-            if let (Piece::Label(label), Some(run)) = (&shapes[at], runs.next()) {
+            if let (Piece::Label(label), Some(run)) = (shapes[at], runs.next()) {
                 // A turned label is written under a transform about the
                 // start of its baseline: clockwise on the page, whose
                 // heights grow downward where the sheet's grow upward.
@@ -415,7 +412,11 @@ mod tests {
     }
 
     fn part(name: &str) -> Ink {
-        let part = Kind::Pie.parts().iter().position(|p| *p == name).unwrap();
+        let part = Kind::Pie
+            .parts()
+            .iter()
+            .position(|p| p.name == name)
+            .unwrap();
         Ink {
             part: part as u16,
             author: None,
@@ -486,7 +487,7 @@ mod tests {
         let geometry = PageGeometry::new(settings.page, settings.orientation, settings.body_size);
         let cfg = page_view(&settings);
         let theme = Theme::default_dark();
-        let palette = Table::shipped().palette(diagram.kind, &theme);
+        let palette = Table::shipped().palette(diagram.kind, &theme, theme.surface.background);
         let doc = Document::default();
         let mut builder = Builder::new();
         let page = Page {
@@ -533,7 +534,8 @@ mod tests {
     /// What `figures` writes for a diagram, and the opacities it asks
     /// of the page.
     fn written(diagram: &Diagram) -> (Vec<(String, Vec<f32>)>, Vec<u8>) {
-        let palette = Table::shipped().palette(Kind::Pie, &Theme::default_dark());
+        let theme = Theme::default_dark();
+        let palette = Table::shipped().palette(Kind::Pie, &theme, theme.surface.background);
         let mut content = Content::new();
         let mut alphas = Vec::new();
         figures(
@@ -569,7 +571,7 @@ mod tests {
         let geometry = PageGeometry::new(settings.page, settings.orientation, settings.body_size);
         let column = geometry.width - 2.0 * geometry.margin_x;
         let diagram = layout(&mut fonts, &page_view(&settings), PIE, column).unwrap();
-        let palette = Table::shipped().palette(diagram.kind, &theme);
+        let palette = Table::shipped().palette(diagram.kind, &theme, theme.surface.background);
         (bytes, diagram, palette, geometry)
     }
 
@@ -693,7 +695,7 @@ mod tests {
             .zip(["slice-1", "slice-2", "slice-1", "slice-2"])
         {
             assert!(
-                close(fill, &rgb(palette.ink(part(name)))),
+                close(fill, &rgb(palette.fill(part(name)).unwrap())),
                 "{name}: {fill:?}"
             );
         }
@@ -704,7 +706,7 @@ mod tests {
             .collect();
         assert_eq!(lines.len(), 2);
         for line in lines {
-            assert!(close(line, &rgb(palette.line(part("slice-line")))));
+            assert!(close(line, &rgb(palette.line(part("slice-line")).unwrap())));
         }
         // A line of one unit of the drawing, a point at least.
         let widths: Vec<f32> = ops
@@ -755,10 +757,11 @@ mod tests {
         let fill = &ops.iter().find(|(op, _)| op == "rg").unwrap().1;
         assert!(close(fill, &[1.0, 0.0, 0.0]));
         // The line is the red mixed with the page, as the painter's.
-        let palette = Table::shipped().palette(Kind::Pie, &Theme::default_dark());
+        let theme = Theme::default_dark();
+        let palette = Table::shipped().palette(Kind::Pie, &theme, theme.surface.background);
         let line = &ops.iter().find(|(op, _)| op == "RG").unwrap().1;
-        assert!(close(line, &rgb(palette.line(faint))), "{line:?}");
-        assert_ne!(palette.line(faint), palette.ink(faint));
+        assert!(close(line, &rgb(palette.line(faint).unwrap())), "{line:?}");
+        assert_ne!(palette.line(faint).unwrap(), palette.fill(faint).unwrap());
     }
 
     #[test]
@@ -987,6 +990,34 @@ mod tests {
         );
         // The label, then the box, which covers it.
         assert_eq!(order(vec![Piece::Label(label), cover]), (false, 0));
+    }
+
+    #[test]
+    fn a_label_of_no_opacity_is_not_written() {
+        let texts = |shapes: Vec<Piece>| {
+            let diagram = Diagram {
+                shapes,
+                ..of(Vec::new(), 1.0)
+            };
+            count(&page_of(&diagram).0, "BT")
+        };
+        let label = |ink: Ink| {
+            Piece::Label(Text {
+                x: 20.0,
+                baseline: 60.0,
+                ink,
+                ..title("Under")
+            })
+        };
+        // The caption of the page alone, then with a label.
+        let caption = texts(Vec::new());
+        let red = author([255, 0, 0, 255]);
+        assert_eq!(texts(vec![label(red)]), caption + 1);
+        let hidden = vec![
+            label(Ink { opacity: 0, ..red }),
+            label(author([255, 0, 0, 0])),
+        ];
+        assert_eq!(texts(hidden), caption);
     }
 
     #[test]

@@ -1,5 +1,5 @@
 //! The colors of a diagram: a table that gives each part of each type
-//! of diagram a mix of two roles of the theme.
+//! of diagram its colors, each a role of the theme or a mix of two.
 //!
 //! A diagram has no color of its own. `oryx-mermaid` names the part a
 //! fill, a line or a label belongs to, and the table says what that
@@ -9,20 +9,32 @@
 
 use std::sync::OnceLock;
 
-use oryx_mermaid::{Ink, Kind};
+use oryx_mermaid::{Color, Ink, Kind, KindPart};
 
-use super::theme::{self, Rgba, Theme};
+use super::theme::{self, contrast, Rgba, Theme};
 
 const SHIPPED: &str = include_str!("diagrams.txt");
 
-/// The values of a row: the diagram, the part, then three values for
-/// light themes and three for dark themes.
-const VALUES: usize = 8;
+/// The contrast a text needs on a fill, by WCAG.
+const READS: f32 = 4.5;
+
+const BLACK: Rgba = Rgba {
+    r: 0,
+    g: 0,
+    b: 0,
+    a: 255,
+};
+const WHITE: Rgba = Rgba {
+    r: 255,
+    g: 255,
+    b: 255,
+    a: 255,
+};
+const CLEAR: Rgba = Rgba { a: 0, ..BLACK };
 
 /// One color of a row: a first role of the theme with its share in
 /// percent, a second role with the rest, and the opacity in percent.
-/// The roles are indexes in `theme::ROLES`. The opacity of a role is
-/// not read: the row's opacity is the one that counts.
+/// The roles are indexes in `theme::ROLES`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Mix {
     first: u8,
@@ -32,9 +44,9 @@ struct Mix {
 }
 
 impl Mix {
-    fn color(self, theme: &Theme) -> Rgba {
-        let first = theme::role(theme, usize::from(self.first));
-        let second = theme::role(theme, usize::from(self.second));
+    fn color(self, theme: &Theme, ground: Rgba) -> Rgba {
+        let first = role(theme, self.first, ground);
+        let second = role(theme, self.second, ground);
         let share = u32::from(self.share);
         let mix =
             |a: u8, b: u8| ((u32::from(a) * share + u32::from(b) * (100 - share) + 50) / 100) as u8;
@@ -47,18 +59,53 @@ impl Mix {
     }
 }
 
-/// A part of a diagram in a light theme and in a dark one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Row {
-    light: Mix,
-    dark: Mix,
+/// The color of a role in a diagram on `ground`, opaque. The page's
+/// background is the ground: in a quote, what must look empty has the
+/// color of the quote. A role with an opacity, as the theme gives the
+/// matches of a search, is seen over the ground.
+fn role(theme: &Theme, index: u8, ground: Rgba) -> Rgba {
+    let index = usize::from(index);
+    if theme::ROLES[index] == ("surface", "background") {
+        return ground;
+    }
+    on(theme::role(theme, index), ground)
 }
 
-/// The table: for each type of diagram, a row for each of its parts,
-/// in the order of `Kind::parts`.
+/// A color painted over an opaque one.
+fn on(color: Rgba, under: Rgba) -> Rgba {
+    let share = u32::from(color.a);
+    let mix = |c: u8, under: u8| {
+        ((u32::from(c) * share + u32::from(under) * (255 - share) + 127) / 255) as u8
+    };
+    Rgba {
+        r: mix(color.r, under.r),
+        g: mix(color.g, under.g),
+        b: mix(color.b, under.b),
+        a: 255,
+    }
+}
+
+/// The colors of a part: of its fill, its line and its text. None is a
+/// color the table leaves out, and nothing is drawn with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Row {
+    fill: Option<Mix>,
+    line: Option<Mix>,
+    text: Option<Mix>,
+}
+
+/// A part in a light theme and in a dark one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Sides {
+    light: Row,
+    dark: Row,
+}
+
+/// The table: for each type of diagram, the colors of each of its
+/// parts, in the order of `Kind::parts`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Table {
-    kinds: Vec<(Kind, Vec<Row>)>,
+    kinds: Vec<(Kind, Vec<Sides>)>,
 }
 
 impl Table {
@@ -69,56 +116,60 @@ impl Table {
     }
 
     /// Reads a table. A table is whole or it is refused, with the line
-    /// of the fault: each part of each type has one row, and each row
-    /// names a part.
+    /// of the fault: each part of each type has its colors, and each
+    /// row names a part and gives it the colors it takes.
     pub fn parse(text: &str) -> Result<Table, String> {
-        let mut kinds: Vec<(Kind, Vec<Option<Row>>)> = Kind::ALL
+        // The light row and the dark row of each part, as they are met.
+        let mut kinds: Vec<(Kind, Vec<[Option<Row>; 2]>)> = Kind::ALL
             .iter()
-            .map(|kind| (*kind, vec![None; kind.parts().len()]))
+            .map(|kind| (*kind, vec![[None; 2]; kind.parts().len()]))
             .collect();
         for (index, line) in text.lines().enumerate() {
             let fault = |what: String| format!("line {}: {what}", index + 1);
             let line = line.split('#').next().unwrap_or_default();
             let values: Vec<&str> = line.split_whitespace().collect();
-            if values.is_empty() {
-                continue;
-            }
-            if values.len() != VALUES {
-                return Err(fault(format!(
-                    "a row has {VALUES} values, this one has {}",
-                    values.len()
-                )));
-            }
-            let Some((kind, rows)) = kinds.iter_mut().find(|(kind, _)| kind.name() == values[0])
-            else {
-                return Err(fault(format!("{} is not a diagram", values[0])));
+            let (name, part, sides, cells) = match values[..] {
+                [] => continue,
+                [name, part, "light", ref cells @ ..] => (name, part, 0..1, cells),
+                [name, part, "dark", ref cells @ ..] => (name, part, 1..2, cells),
+                [name, part, ref cells @ ..] => (name, part, 0..2, cells),
+                [name] => return Err(fault(format!("{name} is not a row"))),
             };
-            let Some(part) = kind.parts().iter().position(|part| *part == values[1]) else {
+            let &[fill, line, text] = cells else {
                 return Err(fault(format!(
-                    "{} is not a part of a {} diagram",
-                    values[1],
-                    kind.name()
+                    "a row has a fill, a line and a text, this one has {} colors",
+                    cells.len()
                 )));
             };
-            if rows[part].is_some() {
-                return Err(fault(format!(
-                    "{} {} has a row already",
-                    values[0], values[1]
-                )));
+            let Some((kind, rows)) = kinds.iter_mut().find(|(kind, _)| kind.name() == name) else {
+                return Err(fault(format!("{name} is not a diagram")));
+            };
+            let Some(at) = kind.parts().iter().position(|known| known.name == part) else {
+                return Err(fault(format!("{part} is not a part of a {name} diagram")));
+            };
+            let row = row(&kind.parts()[at], [fill, line, text])
+                .map_err(|what| fault(format!("{name} {part}: {what}")))?;
+            for side in &mut rows[at][sides] {
+                if side.is_some() {
+                    return Err(fault(format!("{name} {part} has a row already")));
+                }
+                *side = Some(row);
             }
-            rows[part] = Some(Row {
-                light: mix(&values[2..5]).map_err(fault)?,
-                dark: mix(&values[5..8]).map_err(fault)?,
-            });
         }
         let mut table = Vec::with_capacity(kinds.len());
         for (kind, rows) in kinds {
             let mut whole = Vec::with_capacity(rows.len());
-            for (part, row) in rows.into_iter().enumerate() {
-                let Some(row) = row else {
-                    return Err(format!("{} {} has no row", kind.name(), kind.parts()[part]));
+            for (part, sides) in kind.parts().iter().zip(rows) {
+                let lacks = match sides {
+                    [Some(light), Some(dark)] => {
+                        whole.push(Sides { light, dark });
+                        continue;
+                    }
+                    [None, None] => "row",
+                    [None, _] => "light row",
+                    [_, None] => "dark row",
                 };
-                whole.push(row);
+                return Err(format!("{} {} has no {lacks}", kind.name(), part.name));
             }
             table.push((kind, whole));
         }
@@ -126,56 +177,109 @@ impl Table {
     }
 
     /// The colors of the parts of one type of diagram in a theme.
-    pub fn palette(&self, kind: Kind, theme: &Theme) -> Palette {
+    /// `ground` is the color behind the diagram: the page's, or a
+    /// quote's for a diagram in a quote.
+    pub fn palette(&self, kind: Kind, theme: &Theme, ground: Rgba) -> Palette {
         let dark = is_dark(theme);
+        let ground = Rgba { a: 255, ..ground };
+        let color = |mix: Option<Mix>| mix.map_or(CLEAR, |mix| mix.color(theme, ground));
         let parts = self
             .kinds
             .iter()
             .find(|(of, _)| *of == kind)
             .map(|(_, rows)| {
                 rows.iter()
-                    .map(|row| if dark { row.dark } else { row.light }.color(theme))
+                    .map(|sides| if dark { sides.dark } else { sides.light })
+                    .map(|row| Colors {
+                        fill: color(row.fill),
+                        line: color(row.line),
+                        text: color(row.text),
+                    })
                     .collect()
             })
             .unwrap_or_default();
         Palette {
             parts,
-            ground: theme.surface.background,
-            plain: theme.surface.foreground,
+            ground,
+            plain: on(theme.text.body, ground),
         }
     }
 }
 
-/// The three values of a color: `role:share role:share opacity`.
-fn mix(values: &[&str]) -> Result<Mix, String> {
-    let (first, share) = entry(values[0])?;
-    let (second, rest) = entry(values[1])?;
+/// The colors of a row: a color for what the part has, and `-` for a
+/// fill or a line it has not, or that is not drawn.
+fn row(part: &KindPart, [fill, line, text]: [&str; 3]) -> Result<Row, String> {
+    let of = |value: &str, name: &str, has: bool| {
+        let color = cell(value)?;
+        if color.is_some() && !has {
+            return Err(format!("this part has no {name}"));
+        }
+        Ok(color)
+    };
+    let row = Row {
+        fill: of(fill, "fill", part.fill)?,
+        line: of(line, "line", part.line)?,
+        text: of(text, "text", part.text)?,
+    };
+    if part.text && row.text.is_none() {
+        return Err("the text of this part needs a color".to_string());
+    }
+    Ok(row)
+}
+
+/// One color: `-` for none, a role (`headings.h2`) or a mix of two with
+/// their shares (`headings.h2:20+blocks.code_bg:80`), then its opacity
+/// when it is not whole (`@30`).
+fn cell(value: &str) -> Result<Option<Mix>, String> {
+    if value == "-" {
+        return Ok(None);
+    }
+    let (mix, opacity) = match value.split_once('@') {
+        Some((mix, opacity)) => (mix, percent(opacity)?),
+        None => (value, 100),
+    };
+    let Some((first, second)) = mix.split_once('+') else {
+        let role = named(mix)?;
+        return Ok(Some(Mix {
+            first: role,
+            share: 100,
+            second: role,
+            opacity,
+        }));
+    };
+    let (first, share) = shared(first)?;
+    let (second, rest) = shared(second)?;
     if u32::from(share) + u32::from(rest) != 100 {
         return Err(format!("the shares {share} and {rest} do not add to 100"));
     }
-    Ok(Mix {
+    Ok(Some(Mix {
         first,
         share,
         second,
-        opacity: percent(values[2])?,
-    })
+        opacity,
+    }))
 }
 
-/// A role of the theme with its share: `headings.h1:60`.
-fn entry(value: &str) -> Result<(u8, u8), String> {
+/// A role of a mix with its share: `headings.h1:60`.
+fn shared(value: &str) -> Result<(u8, u8), String> {
     let Some((name, share)) = value.split_once(':') else {
         return Err(format!(
             "{value} is not a role with its share, as text.link:60"
         ));
     };
-    let role = theme::ROLES
+    Ok((named(name)?, percent(share)?))
+}
+
+/// The index of a role in `theme::ROLES`, by its name in a theme file.
+fn named(name: &str) -> Result<u8, String> {
+    theme::ROLES
         .iter()
         .position(|(group, key)| {
             name.split_once('.')
                 .is_some_and(|(g, k)| g == *group && k == *key)
         })
-        .ok_or_else(|| format!("{name} is not a role of a theme"))?;
-    Ok((role as u8, percent(share)?))
+        .map(|role| role as u8)
+        .ok_or_else(|| format!("{name} is not a role of a theme"))
 }
 
 fn percent(value: &str) -> Result<u8, String> {
@@ -188,67 +292,102 @@ fn percent(value: &str) -> Result<u8, String> {
 
 /// A theme is dark when its background is darker than its text.
 fn is_dark(theme: &Theme) -> bool {
-    luma(theme.surface.background) < luma(theme.surface.foreground)
+    luma(theme.surface.background) < luma(theme.text.body)
 }
 
 fn luma(color: Rgba) -> f32 {
     0.2126 * f32::from(color.r) + 0.7152 * f32::from(color.g) + 0.0722 * f32::from(color.b)
 }
 
-/// The colors of one type of diagram in one theme, by part.
+/// The colors of a part in one theme. One that the table leaves out is
+/// clear.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Colors {
+    fill: Rgba,
+    line: Rgba,
+    text: Rgba,
+}
+
+/// The colors of one type of diagram in one theme, by part. Each answer
+/// is None when there is nothing to draw: a color the table leaves out,
+/// or an opacity of zero.
+///
+/// A color the author wrote wins over the part's, and the opacity the
+/// author wrote multiplies the color's. A part the table does not know
+/// has the color of the page's text: a painter does not stop on it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Palette {
-    parts: Vec<Rgba>,
-    /// The page's background and the color of its text.
+    parts: Vec<Colors>,
+    /// The color behind the diagram, and the color of the page's text.
     ground: Rgba,
     plain: Rgba,
 }
 
 impl Palette {
-    /// The color of a fill, with its opacity. A color the author wrote
-    /// wins over the part's, and the opacity the author wrote
-    /// multiplies the color's. A part the table does not know has the
-    /// color of the page's text: a painter does not stop on it.
-    pub fn ink(&self, ink: Ink) -> Rgba {
+    /// The color of a fill, with its opacity.
+    pub fn fill(&self, ink: Ink) -> Option<Rgba> {
+        self.color(ink, |part| part.fill)
+    }
+
+    /// The color of a line, opaque. A PDF page has a state for the
+    /// opacity of a fill and none for a line's, so the opacity of a
+    /// line is a mix with the ground, on the page and in the PDF.
+    pub fn line(&self, ink: Ink) -> Option<Rgba> {
+        self.color(ink, |part| part.line)
+            .map(|color| on(color, self.ground))
+    }
+
+    /// The color of a label, opaque: a text has no opacity on a page,
+    /// so its opacity is a mix with what is under it. That is `over`,
+    /// the fill the author wrote there, or the fill of the label's
+    /// part, or the ground. On a fill the author wrote, a label whose
+    /// color does not read takes one that does.
+    pub fn text(&self, ink: Ink, over: Option<Color>) -> Option<Rgba> {
+        let color = self.color(ink, |part| part.text)?;
+        let over = over
+            .map(|[r, g, b, a]| Rgba { r, g, b, a })
+            .filter(|fill| fill.a > 0);
+        let Some(fill) = over else {
+            let own = self.parts.get(usize::from(ink.part));
+            let under = own.map_or(self.ground, |part| on(part.fill, self.ground));
+            return Some(on(color, under));
+        };
+        let under = on(fill, self.ground);
+        let color = if ink.author.is_some() {
+            color
+        } else {
+            Rgba {
+                a: color.a,
+                ..self.readable(color, under)
+            }
+        };
+        Some(on(color, under))
+    }
+
+    /// The color a text has on a fill: its own when it reads there, or
+    /// the page's text or the ground, or else black or white. A text
+    /// reads on a fill as well as the page's text on the ground, or
+    /// with the contrast of WCAG.
+    fn readable(&self, own: Rgba, fill: Rgba) -> Rgba {
+        let enough = READS.min(contrast(self.plain, self.ground));
+        let own = Rgba { a: 255, ..own };
+        [own, self.plain, self.ground]
+            .into_iter()
+            .find(|color| contrast(*color, fill) >= enough)
+            .unwrap_or(if contrast(BLACK, fill) >= contrast(WHITE, fill) {
+                BLACK
+            } else {
+                WHITE
+            })
+    }
+
+    fn color(&self, ink: Ink, of: fn(&Colors) -> Rgba) -> Option<Rgba> {
         let color = match ink.author {
             Some([r, g, b, a]) => Rgba { r, g, b, a },
-            None => self
-                .parts
-                .get(usize::from(ink.part))
-                .copied()
-                .unwrap_or(self.plain),
+            None => self.parts.get(usize::from(ink.part)).map_or(self.plain, of),
         };
-        Rgba {
-            a: ((u32::from(color.a) * u32::from(ink.opacity) + 127) / 255) as u8,
-            ..color
-        }
-    }
-
-    /// The color of a label. A text has no opacity on a page, so the
-    /// opacity of its color is a mix with the page's background.
-    pub fn text(&self, ink: Ink) -> Rgba {
-        self.opaque(ink)
-    }
-
-    /// The color of a line. A PDF page has a state for the opacity of
-    /// a fill and none for a line's, so a line is as a text on the page
-    /// and in the PDF: its opacity is a mix with the page's background.
-    pub fn line(&self, ink: Ink) -> Rgba {
-        self.opaque(ink)
-    }
-
-    fn opaque(&self, ink: Ink) -> Rgba {
-        let color = self.ink(ink);
-        let share = u32::from(color.a);
-        let mix = |c: u8, ground: u8| {
-            ((u32::from(c) * share + u32::from(ground) * (255 - share) + 127) / 255) as u8
-        };
-        Rgba {
-            r: mix(color.r, self.ground.r),
-            g: mix(color.g, self.ground.g),
-            b: mix(color.b, self.ground.b),
-            a: 255,
-        }
+        let a = ((u32::from(color.a) * u32::from(ink.opacity) + 127) / 255) as u8;
+        (a > 0).then_some(Rgba { a, ..color })
     }
 }
 
@@ -265,7 +404,7 @@ mod tests {
     fn light() -> Theme {
         let mut theme = Theme::default_dark();
         theme.surface.background = rgb(255, 255, 255);
-        theme.surface.foreground = rgb(0, 0, 0);
+        theme.text.body = rgb(0, 0, 0);
         theme.headings.h1 = rgb(200, 0, 0);
         theme.text.link = rgb(0, 0, 200);
         theme
@@ -274,27 +413,39 @@ mod tests {
     fn dark() -> Theme {
         let mut theme = light();
         theme.surface.background = rgb(0, 0, 0);
-        theme.surface.foreground = rgb(255, 255, 255);
+        theme.text.body = rgb(255, 255, 255);
         theme
     }
 
-    /// A whole table whose rows are all `row`, but the title's.
-    fn table_with(title: &str, row: &str) -> String {
-        let mut text = String::new();
+    /// The rows of a whole table: those of `given`, and a plain one for
+    /// each other part.
+    fn table_with(given: &[&str]) -> String {
+        let mut text: String = given.iter().map(|row| format!("{row}\n")).collect();
         for kind in Kind::ALL {
             for part in kind.parts() {
-                let values = if *part == "title" { title } else { row };
-                text.push_str(&format!("{} {part} {values}\n", kind.name()));
+                let named = format!("{} {} ", kind.name(), part.name);
+                if given.iter().any(|row| row.starts_with(&named)) {
+                    continue;
+                }
+                let of = |has: bool| if has { "text.body" } else { "-" };
+                let (fill, line, text_color) = (of(part.fill), of(part.line), of(part.text));
+                text.push_str(&format!("{named}{fill} {line} {text_color}\n"));
             }
         }
         text
     }
 
-    const PLAIN: &str =
-        "surface.foreground:100 surface.background:0 100 surface.foreground:100 surface.background:0 100";
+    /// The palette of a pie on the page of a theme, by a table of some
+    /// rows.
+    fn pie(rows: &[&str], theme: &Theme) -> Palette {
+        Table::parse(&table_with(rows))
+            .unwrap()
+            .palette(Kind::Pie, theme, theme.surface.background)
+    }
 
-    fn part(kind: Kind, name: &str) -> Ink {
-        let part = kind.parts().iter().position(|part| *part == name).unwrap();
+    fn part(name: &str) -> Ink {
+        let parts = Kind::Pie.parts();
+        let part = parts.iter().position(|part| part.name == name).unwrap();
         Ink {
             part: part as u16,
             author: None,
@@ -309,25 +460,6 @@ mod tests {
         for (kind, rows) in &table.kinds {
             assert_eq!(rows.len(), kind.parts().len(), "{}", kind.name());
         }
-    }
-
-    #[test]
-    fn each_row_of_the_shipped_table_names_a_part_once() {
-        let mut rows = 0;
-        for line in SHIPPED.lines() {
-            let values: Vec<&str> = line.split('#').next().unwrap().split_whitespace().collect();
-            if values.is_empty() {
-                continue;
-            }
-            rows += 1;
-            let kind = Kind::ALL
-                .iter()
-                .find(|kind| kind.name() == values[0])
-                .unwrap_or_else(|| panic!("{} is not a diagram", values[0]));
-            assert!(kind.parts().contains(&values[1]), "{line}");
-        }
-        let parts: usize = Kind::ALL.iter().map(|kind| kind.parts().len()).sum();
-        assert_eq!(rows, parts);
     }
 
     fn bundled() -> Vec<(String, Theme)> {
@@ -345,9 +477,9 @@ mod tests {
 
     /// The colors of the twelve slices of a pie, by the shipped table.
     fn slices(theme: &Theme) -> Vec<Rgba> {
-        let palette = Table::shipped().palette(Kind::Pie, theme);
+        let palette = Table::shipped().palette(Kind::Pie, theme, theme.surface.background);
         (1..=12)
-            .map(|slice| palette.ink(part(Kind::Pie, &format!("slice-{slice}"))))
+            .map(|slice| palette.fill(part(&format!("slice-{slice}"))).unwrap())
             .collect()
     }
 
@@ -407,90 +539,181 @@ mod tests {
     }
 
     #[test]
-    fn a_color_is_the_mix_of_two_roles_by_their_shares() {
-        let text = table_with(
-            "headings.h1:60 surface.background:40 100 text.link:25 surface.foreground:75 50",
-            PLAIN,
-        );
-        let table = Table::parse(&text).unwrap();
-        let title = part(Kind::Pie, "title");
+    fn a_color_is_a_role_or_the_mix_of_two_by_their_shares() {
+        let rows = [
+            "pie slice-1 light headings.h1:60+surface.background:40 - text.link",
+            "pie slice-1 dark text.link:25+text.body:75@50 - headings.h1",
+        ];
         // 200 at 60% with 255 at 40%, and 0 with 255.
+        let palette = pie(&rows, &light());
+        assert_eq!(palette.fill(part("slice-1")), Some(rgb(222, 102, 102)));
+        assert_eq!(palette.text(part("slice-1"), None), Some(rgb(0, 0, 200)));
+        // The dark row in a dark theme: the link at 25% with the white
+        // text, at half opacity.
+        let palette = pie(&rows, &dark());
         assert_eq!(
-            table.palette(Kind::Pie, &light()).ink(title),
-            rgb(222, 102, 102)
-        );
-        // The dark values in a dark theme: the link at 25% with the
-        // white text, at half opacity.
-        assert_eq!(
-            table.palette(Kind::Pie, &dark()).ink(title),
-            Rgba {
+            palette.fill(part("slice-1")),
+            Some(Rgba {
                 r: 191,
                 g: 191,
                 b: 241,
                 a: 128
-            }
+            })
         );
+        assert_eq!(palette.text(part("slice-1"), None), Some(rgb(200, 0, 0)));
+        // A part with one row has it in both.
+        for theme in [light(), dark()] {
+            let palette = pie(&["pie outline - text.link -"], &theme);
+            assert_eq!(palette.line(part("outline")), Some(rgb(0, 0, 200)));
+        }
     }
 
     #[test]
-    fn the_opacity_of_a_label_is_a_mix_with_the_page() {
-        let text = table_with(
-            "headings.h1:100 surface.background:0 50 headings.h1:100 surface.background:0 50",
-            PLAIN,
-        );
-        let table = Table::parse(&text).unwrap();
-        let title = part(Kind::Pie, "title");
-        let palette = table.palette(Kind::Pie, &light());
-        assert_eq!(palette.ink(title).a, 128);
-        assert_eq!(palette.text(title), rgb(227, 127, 127));
-        assert_eq!(
-            table.palette(Kind::Pie, &dark()).text(title),
-            rgb(100, 0, 0)
-        );
+    fn the_page_s_background_in_the_table_is_what_is_behind_the_diagram() {
+        let text = table_with(&[
+            "pie slice-1 surface.background - surface.background",
+            "pie slice-2 headings.h1:50+surface.background:50 - text.body",
+            "pie outline - headings.h1@50 -",
+        ]);
+        let quote = rgb(100, 100, 100);
+        let palette = Table::parse(&text)
+            .unwrap()
+            .palette(Kind::Pie, &light(), quote);
+        assert_eq!(palette.fill(part("slice-1")), Some(quote));
+        assert_eq!(palette.text(part("slice-1"), None), Some(quote));
+        assert_eq!(palette.fill(part("slice-2")), Some(rgb(150, 50, 50)));
+        assert_eq!(palette.line(part("outline")), Some(rgb(150, 50, 50)));
+    }
+
+    #[test]
+    fn a_role_with_an_opacity_is_seen_over_the_page() {
+        // A theme gives the matches of a search an opacity, and a theme
+        // a user writes can give one to any role.
+        let mut theme = light();
+        theme.headings.h1 = Rgba {
+            a: 128,
+            ..rgb(200, 0, 0)
+        };
+        let palette = pie(&["pie slice-1 headings.h1 - text.body"], &theme);
+        assert_eq!(palette.fill(part("slice-1")), Some(rgb(227, 127, 127)));
+    }
+
+    #[test]
+    fn the_opacity_of_a_label_is_a_mix_with_what_is_under_it() {
+        let rows = [
+            "pie title - - headings.h1@50",
+            "pie slice-1 text.link - headings.h1@50",
+        ];
+        let palette = pie(&rows, &light());
+        // On the page.
+        assert_eq!(palette.text(part("title"), None), Some(rgb(227, 127, 127)));
+        // On the fill of its part, and on one the author wrote.
+        let slice = part("slice-1");
+        assert_eq!(palette.text(slice, None), Some(rgb(100, 0, 100)));
+        let white = Some([255, 255, 255, 255]);
+        assert_eq!(palette.text(slice, white), Some(rgb(227, 127, 127)));
+        let palette = pie(&rows, &dark());
+        assert_eq!(palette.text(part("title"), None), Some(rgb(100, 0, 0)));
     }
 
     #[test]
     fn a_color_the_author_wrote_wins_over_the_part_s() {
-        let palette = Table::shipped().palette(Kind::Pie, &light());
+        let palette = pie(&[], &light());
         let ink = Ink {
             author: Some([1, 2, 3, 255]),
-            ..part(Kind::Pie, "slice-1")
+            ..part("slice-1")
         };
-        assert_eq!(palette.ink(ink), rgb(1, 2, 3));
-        // The opacity the author wrote multiplies the color's, the
-        // author's color or the part's.
-        let half = Ink {
-            opacity: 128,
-            ..ink
-        };
-        assert_eq!(
-            palette.ink(half),
-            Rgba {
-                a: 128,
-                ..rgb(1, 2, 3)
-            }
-        );
-        let part = part(Kind::Pie, "slice-1");
-        let whole = palette.ink(part);
-        let faint = palette.ink(Ink {
-            opacity: 51,
-            ..part
-        });
-        assert_eq!(u32::from(faint.a), (u32::from(whole.a) * 51 + 127) / 255);
-        assert_eq!(palette.ink(Ink { opacity: 0, ..part }).a, 0);
-        assert_eq!(palette.text(ink), rgb(1, 2, 3));
+        let wrote = Some(rgb(1, 2, 3));
+        assert_eq!(palette.fill(ink), wrote);
+        assert_eq!(palette.line(ink), wrote);
+        // A text too, on a fill where it does not read.
+        assert_eq!(palette.text(ink, Some([0, 0, 0, 255])), wrote);
     }
 
     #[test]
-    fn the_opacity_of_a_line_is_a_mix_with_the_page() {
-        let palette = Table::shipped().palette(Kind::Pie, &light());
-        let ink = Ink {
-            author: Some([200, 0, 0, 128]),
-            ..part(Kind::Pie, "slice-line")
+    fn the_opacity_the_author_wrote_multiplies_the_color_s() {
+        let palette = pie(&["pie slice-1 headings.h1@50 - text.body"], &light());
+        let faint = |author, opacity| {
+            let ink = Ink {
+                author,
+                opacity,
+                ..part("slice-1")
+            };
+            palette.fill(ink).map(|color| color.a)
         };
-        assert_eq!(palette.ink(ink).a, 128);
-        assert_eq!(palette.line(ink), rgb(227, 127, 127));
-        assert_eq!(palette.line(ink), palette.text(ink));
+        assert_eq!(faint(None, 255), Some(128));
+        assert_eq!(faint(None, 51), Some(26));
+        assert_eq!(faint(Some([1, 2, 3, 255]), 51), Some(51));
+    }
+
+    #[test]
+    fn nothing_is_drawn_with_no_color_or_with_no_opacity() {
+        let palette = pie(
+            &[
+                "pie slice-1 - - text.body",
+                "pie slice-2 headings.h1@0 - text.body@0",
+                "pie outline - - -",
+            ],
+            &light(),
+        );
+        assert_eq!(palette.fill(part("slice-1")), None);
+        assert_eq!(palette.fill(part("slice-2")), None);
+        assert_eq!(palette.text(part("slice-2"), None), None);
+        assert_eq!(palette.line(part("outline")), None);
+        for ink in [
+            Ink {
+                opacity: 0,
+                ..part("slice-3")
+            },
+            Ink {
+                author: Some([255, 0, 0, 0]),
+                ..part("slice-3")
+            },
+        ] {
+            assert_eq!(palette.fill(ink), None);
+            assert_eq!(palette.line(ink), None);
+            assert_eq!(palette.text(ink, None), None);
+            assert_eq!(palette.text(ink, Some([0, 0, 255, 255])), None);
+        }
+    }
+
+    #[test]
+    fn a_text_on_a_fill_the_author_wrote_has_a_color_that_reads() {
+        let palette = pie(&["pie slice-1 text.body - headings.h1"], &light());
+        let on = |fill: [u8; 4]| palette.text(part("slice-1"), Some(fill)).unwrap();
+        // Its own color where it reads, then the text of the page, then
+        // the color of the page.
+        assert_eq!(on([255, 255, 255, 255]), rgb(200, 0, 0));
+        assert_eq!(on([240, 120, 120, 255]), rgb(0, 0, 0));
+        assert_eq!(on([0, 0, 120, 255]), rgb(255, 255, 255));
+        // A fill with no opacity leaves the page under the text.
+        assert_eq!(on([0, 0, 0, 0]), rgb(200, 0, 0));
+        // A soft theme whose text and page both fail on a middle gray:
+        // black or white.
+        let mut soft = light();
+        soft.text.body = rgb(90, 90, 90);
+        soft.surface.background = rgb(200, 200, 200);
+        let palette = pie(&["pie slice-1 text.body - text.body"], &soft);
+        let found = palette.text(part("slice-1"), Some([128, 128, 128, 255]));
+        assert_eq!(found, Some(BLACK));
+    }
+
+    #[test]
+    fn a_text_reads_on_each_fill_an_author_can_write() {
+        // By WCAG or as well as the page's text on the page, whatever
+        // the theme.
+        for (name, theme) in bundled() {
+            let ground = theme.surface.background;
+            let palette = Table::shipped().palette(Kind::Pie, &theme, ground);
+            let least = READS.min(contrast(theme.text.body, ground));
+            for step in 0..6 * 6 * 6u32 {
+                let level = |nth: u32| (step / 6u32.pow(nth) % 6 * 51) as u8;
+                let fill = [level(0), level(1), level(2), 255];
+                let text = palette.text(part("title"), Some(fill)).unwrap();
+                let found = contrast(text, rgb(fill[0], fill[1], fill[2]));
+                assert!(found >= least, "{name}: {found} on {fill:?}");
+            }
+        }
     }
 
     #[test]
@@ -498,62 +721,98 @@ mod tests {
         assert!(!is_dark(&light()));
         assert!(is_dark(&dark()));
         assert!(is_dark(&Theme::default_dark()));
+        // The text is the page's. A theme file that leaves the color of
+        // plain code out has the default one, a light gray.
+        let mut theme = light();
+        theme.surface.background = rgb(245, 241, 232);
+        theme.surface.foreground = rgb(248, 248, 242);
+        assert!(!is_dark(&theme));
+        let palette = Table::shipped().palette(Kind::Pie, &theme, theme.surface.background);
+        assert_eq!(palette.text(part("title"), None), Some(theme.text.body));
+        assert_eq!(palette.text(part("legend"), None), Some(theme.text.body));
     }
 
     #[test]
     fn a_fault_of_a_table_names_its_line() {
-        let whole = table_with(PLAIN, PLAIN);
-        let with = |row: &str| Table::parse(&format!("# a comment\n{row}\n{whole}")).unwrap_err();
-        assert_eq!(
-            with("pie title surface.foreground:100"),
-            "line 2: a row has 8 values, this one has 3"
-        );
-        assert_eq!(
-            with(&format!("cake title {PLAIN}")),
-            "line 2: cake is not a diagram"
-        );
-        assert_eq!(
-            with(&format!("pie crust {PLAIN}")),
-            "line 2: crust is not a part of a pie diagram"
-        );
-        assert_eq!(
-            with(&format!(
-                "pie title {}",
-                PLAIN.replace("surface.foreground", "surface.ink")
-            )),
-            "line 2: surface.ink is not a role of a theme"
-        );
-        assert_eq!(
-            with(&format!("pie title {}", PLAIN.replacen(":100", ":90", 1))),
-            "line 2: the shares 90 and 0 do not add to 100"
-        );
-        assert_eq!(
-            with(&format!(
-                "pie title {}",
-                PLAIN.replacen(" 100 ", " 101 ", 1)
-            )),
-            "line 2: 101 is not a number from 0 to 100"
-        );
-        assert_eq!(
-            with(&format!("pie title {}", PLAIN.replacen(":100", "", 1))),
-            "line 2: surface.foreground is not a role with its share, as text.link:60"
-        );
+        let fault = |row: &str| {
+            let whole = table_with(&[]);
+            Table::parse(&format!("# a comment\n{row}\n{whole}")).unwrap_err()
+        };
+        for (row, what) in [
+            ("pie", "pie is not a row"),
+            (
+                "pie title text.body",
+                "a row has a fill, a line and a text, this one has 1 colors",
+            ),
+            (
+                "pie title light - - - text.body",
+                "a row has a fill, a line and a text, this one has 4 colors",
+            ),
+            ("cake title - - text.body", "cake is not a diagram"),
+            (
+                "pie crust - - text.body",
+                "crust is not a part of a pie diagram",
+            ),
+            (
+                "pie title text.body - text.body",
+                "pie title: this part has no fill",
+            ),
+            (
+                "pie outline - text.body text.body",
+                "pie outline: this part has no text",
+            ),
+            (
+                "pie slice-1 text.body text.body text.body",
+                "pie slice-1: this part has no line",
+            ),
+            (
+                "pie title - - -",
+                "pie title: the text of this part needs a color",
+            ),
+            (
+                "pie title - - surface.ink",
+                "pie title: surface.ink is not a role of a theme",
+            ),
+            (
+                "pie title - - text.body:60",
+                "pie title: text.body:60 is not a role of a theme",
+            ),
+            (
+                "pie title - - text.body:60+text.link:30",
+                "pie title: the shares 60 and 30 do not add to 100",
+            ),
+            (
+                "pie title - - text.body:60+text.link",
+                "pie title: text.link is not a role with its share, as text.link:60",
+            ),
+            (
+                "pie title - - text.body@101",
+                "pie title: 101 is not a number from 0 to 100",
+            ),
+        ] {
+            assert_eq!(fault(row), format!("line 2: {what}"));
+        }
         // The title's row of the whole table is then a second one.
-        assert_eq!(
-            with(&format!("pie title {PLAIN}")),
-            "line 3: pie title has a row already"
-        );
+        for row in ["pie title - - text.body", "pie title dark - - text.body"] {
+            assert_eq!(fault(row), "line 3: pie title has a row already");
+        }
     }
 
     #[test]
-    fn a_table_that_lacks_a_part_is_refused() {
-        let whole = table_with(PLAIN, PLAIN);
-        let short: String = whole
-            .lines()
-            .filter(|line| !line.starts_with("pie outline "))
-            .map(|line| format!("{line}\n"))
-            .collect();
-        assert_eq!(Table::parse(&short).unwrap_err(), "pie outline has no row");
+    fn a_table_that_lacks_a_part_or_one_of_its_sides_is_refused() {
+        let whole = table_with(&[]);
         assert!(Table::parse(&whole).is_ok());
+        let row = "pie outline - text.body -";
+        let with = |rows: &str| Table::parse(&whole.replace(row, rows));
+        assert_eq!(with("").unwrap_err(), "pie outline has no row");
+        assert_eq!(
+            with("pie outline light - text.body -").unwrap_err(),
+            "pie outline has no dark row"
+        );
+        assert_eq!(
+            with("pie outline dark - text.body -").unwrap_err(),
+            "pie outline has no light row"
+        );
+        assert!(with("pie outline dark - text.body -\npie outline light - - -").is_ok());
     }
 }

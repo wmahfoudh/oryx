@@ -259,18 +259,29 @@ impl Diagram {
     /// a PDF a point: a thinner one fades on a diagram that is scaled
     /// down.
     pub fn stroke(&self, line: &Line, palette: &Palette) -> Option<Stroke> {
-        if line.width.is_nan() || line.width <= 0.0 || palette.ink(line.ink).a == 0 {
+        if line.width.is_nan() || line.width <= 0.0 {
             return None;
         }
         Some(Stroke {
-            color: palette.line(line.ink),
+            color: palette.line(line.ink)?,
             width: line.width.max(1.0 / self.scale),
             dash: dash(line),
         })
     }
 
+    /// The shapes a painter draws with a palette, in painting order:
+    /// each figure, and each label that has a color. A painter takes a
+    /// run of `emit_labels` for each label it meets here.
+    pub fn shown<'a>(&'a self, palette: &'a Palette) -> impl Iterator<Item = &'a Piece> {
+        self.shapes.iter().filter(|piece| match piece {
+            Piece::Figure(_) => true,
+            Piece::Label(label) => palette.text(label.ink, label.over).is_some(),
+        })
+    }
+
     /// Adds the labels to a layout as runs of side text, a run per
-    /// label in their painting order, the diagram's top left corner at
+    /// label that has a color, in their painting order, the diagram's
+    /// top left corner at
     /// (`x`, `y`). As a list marker, a label is no part of a selection.
     /// The run of a turned label starts where the label starts, and a
     /// painter turns it about that point.
@@ -284,7 +295,9 @@ impl Diagram {
         out: &mut LayoutDoc,
     ) {
         for label in self.labels() {
-            let color = palette.text(label.ink);
+            let Some(color) = palette.text(label.ink, label.over) else {
+                continue;
+            };
             let line_height = cfg.measures.row(label.size);
             let baseline = y + DocY::from(label.baseline);
             // The line box the painter gives a run: the shaper centers
@@ -626,11 +639,12 @@ mod tests {
 
     #[test]
     fn a_line_of_no_width_or_of_no_opacity_is_not_drawn() {
-        let palette = Table::shipped().palette(Kind::Pie, &Theme::default_dark());
+        let theme = Theme::default_dark();
+        let palette = Table::shipped().palette(Kind::Pie, &theme, theme.surface.background);
         let outline = Kind::Pie
             .parts()
             .iter()
-            .position(|p| *p == "outline")
+            .position(|p| p.name == "outline")
             .unwrap();
         let ink = Ink {
             part: outline as u16,
@@ -676,7 +690,7 @@ mod tests {
             assert_eq!(diagram(1.0).stroke(&hidden, &palette), None);
         }
         let drawn = diagram(1.0).stroke(&line(2.0, None), &palette).unwrap();
-        assert_eq!(drawn.color, palette.line(ink));
+        assert_eq!(Some(drawn.color), palette.line(ink));
         // A dash is one a painter draws, or the line is solid.
         let dash = |dash: [f32; 2]| {
             diagram(1.0)
@@ -1289,7 +1303,7 @@ mod tests {
         let source = "pie title <u>Under</u>\n\"A\" : 1\n";
         let diagram = layout(&mut fonts, &cfg, source, 4_000.0).unwrap();
         let theme = Theme::default_dark();
-        let palette = Table::shipped().palette(diagram.kind, &theme);
+        let palette = Table::shipped().palette(diagram.kind, &theme, theme.surface.background);
         let mut out = LayoutDoc::default();
         diagram.emit_labels(&palette, &cfg, 30.0, 1_000.0, 7, &mut out);
         assert_eq!(out.runs.len(), diagram.labels().count());
@@ -1299,7 +1313,7 @@ mod tests {
             assert_eq!(out.run_family(run), cfg.body_family);
             assert_eq!(run.x, 30.0 + label.x);
             assert_eq!(run.baseline, 1_000.0 + DocY::from(label.baseline));
-            assert_eq!(run.color, palette.text(label.ink));
+            assert_eq!(run.color, palette.text(label.ink, label.over).unwrap());
             assert_eq!((run.block, run.span), (7, usize::MAX));
             // The run's box holds the face, above and below.
             assert!(run.y <= run.baseline - DocY::from(label.ascent));

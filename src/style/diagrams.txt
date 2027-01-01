@@ -1,13 +1,24 @@
 # The colors of the diagrams.
 #
-# A row is a part of a diagram: the diagram, the part, then three values
-# for light themes and three values for dark themes. The three values
-# are a first role of the theme with its share, a second role with its
-# share, and the opacity. A role is written as in a theme file
-# (headings.h1). The two shares add to 100, and the opacity goes from 0
-# to 100.
+# A row is a part of a diagram: the diagram, the part, then the color of
+# its fill, of its line and of its text. A part has one row, or a row
+# for light themes and a row for dark themes, with "light" or "dark"
+# after its name.
 #
-# diagram part      light themes                                      dark themes
+# A color is a role of the theme, written as in a theme file, or a mix
+# of two with their shares, which add to 100. An opacity from 0 to 100
+# can follow.
+#
+#   headings.h2
+#   headings.h2:20+blocks.code_bg:80
+#   syntax.comment@30
+#
+# "-" is no color. It stands where a part has no fill, no line or no
+# text, and a fill or a line whose color is "-" is not drawn.
+# surface.background is the color behind the diagram: the page's, or a
+# quote's for a diagram in a quote.
+#
+# diagram part             fill                                         line                text
 
 # A pie has six colors, the five alerts and a gray, at full strength or
 # close to it. The first five slices are the alerts: note, warning,
@@ -18,20 +29,30 @@
 # caution: a yellow is too light for a percentage in the color of the
 # page.
 
-pie title           surface.foreground:100 surface.background:0  100  surface.foreground:100 surface.background:0  100
-pie slice-1         alerts.note:100        surface.background:0  100  alerts.note:100        surface.background:0  100
-pie slice-2         alerts.warning:50      alerts.caution:50     100  alerts.warning:85      alerts.caution:15     100
-pie slice-3         alerts.important:90    surface.background:10 100  alerts.important:80    alerts.caution:20     100
-pie slice-4         alerts.tip:95          surface.background:5  100  alerts.tip:100         surface.background:0  100
-pie slice-5         alerts.caution:70      surface.foreground:30 100  alerts.caution:100     surface.background:0  100
-pie slice-6         surface.foreground:65  surface.background:35 100  surface.foreground:100 surface.background:0  100
-pie slice-7         alerts.caution:90      alerts.warning:10     100  alerts.caution:60      alerts.warning:40     100
-pie slice-8         alerts.note:50         surface.foreground:50 100  alerts.note:55         text.bold:45          100
-pie slice-9         alerts.warning:70      text.bold:30          100  surface.foreground:60  surface.background:40 100
-pie slice-10        surface.foreground:95  surface.background:5  100  alerts.tip:50          text.bold:50          100
-pie slice-11        alerts.important:90    text.bold:10          100  alerts.important:70    text.bold:30          100
-pie slice-12        alerts.tip:50          surface.foreground:50 100  alerts.warning:85      surface.background:15 100
-pie slice-line      surface.background:100 surface.foreground:0  100  surface.background:100 surface.foreground:0  100
-pie slice-text      surface.background:100 surface.foreground:0  100  surface.background:100 surface.foreground:0  100
-pie legend-text     surface.foreground:100 surface.background:0  100  surface.foreground:100 surface.background:0  100
-pie outline         surface.foreground:60  surface.background:40 100  surface.foreground:60  surface.background:40 100
+pie title                  -                                            -                   text.body
+pie slice-1                alerts.note                                  -                   surface.background
+pie slice-2         light  alerts.warning:50+alerts.caution:50          -                   surface.background
+pie slice-2         dark   alerts.warning:85+alerts.caution:15          -                   surface.background
+pie slice-3         light  alerts.important:90+surface.background:10    -                   surface.background
+pie slice-3         dark   alerts.important:80+alerts.caution:20        -                   surface.background
+pie slice-4         light  alerts.tip:95+surface.background:5           -                   surface.background
+pie slice-4         dark   alerts.tip                                   -                   surface.background
+pie slice-5         light  alerts.caution:70+text.body:30               -                   surface.background
+pie slice-5         dark   alerts.caution                               -                   surface.background
+pie slice-6         light  text.body:65+surface.background:35           -                   surface.background
+pie slice-6         dark   text.body                                    -                   surface.background
+pie slice-7         light  alerts.caution:90+alerts.warning:10          -                   surface.background
+pie slice-7         dark   alerts.caution:60+alerts.warning:40          -                   surface.background
+pie slice-8         light  alerts.note:50+text.body:50                  -                   surface.background
+pie slice-8         dark   alerts.note:55+text.bold:45                  -                   surface.background
+pie slice-9         light  alerts.warning:70+text.bold:30               -                   surface.background
+pie slice-9         dark   text.body:60+surface.background:40           -                   surface.background
+pie slice-10        light  text.body:95+surface.background:5            -                   surface.background
+pie slice-10        dark   alerts.tip:50+text.bold:50                   -                   surface.background
+pie slice-11        light  alerts.important:90+text.bold:10             -                   surface.background
+pie slice-11        dark   alerts.important:70+text.bold:30             -                   surface.background
+pie slice-12        light  alerts.tip:50+text.body:50                   -                   surface.background
+pie slice-12        dark   alerts.warning:85+surface.background:15      -                   surface.background
+pie slice-line             -                                            surface.background  -
+pie legend                 -                                            -                   text.body
+pie outline                -                                            text.body:60+surface.background:40  -

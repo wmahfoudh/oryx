@@ -2170,7 +2170,7 @@ fn check_mermaid(
             "a side of {side} for {source:?}"
         );
     }
-    let parts = drawing.kind.parts().len();
+    let parts = drawing.kind.parts();
     let real = |v: f32| v.is_finite() && v.abs() <= 1_000_000.0;
     // With a measurer that answers as a font does, each shape is inside
     // the drawing: a figure by the points of its outline, a label by
@@ -2184,7 +2184,7 @@ fn check_mermaid(
     for shape in &drawing.shapes {
         match shape {
             Shape::Label(label) => {
-                prop_assert!(usize::from(label.ink.part) < parts);
+                prop_assert!(parts[usize::from(label.ink.part)].text);
                 prop_assert!(
                     !label.text.is_empty() && !label.text.contains(['\n', '\r']),
                     "the label {:?} of {source:?}",
@@ -2218,14 +2218,11 @@ fn check_mermaid(
                 }
             }
             Shape::Figure(figure) => {
-                let inks = figure
-                    .fill
-                    .into_iter()
-                    .chain(figure.line.map(|line| line.ink));
-                for ink in inks {
-                    prop_assert!(usize::from(ink.part) < parts);
+                if let Some(ink) = figure.fill {
+                    prop_assert!(parts[usize::from(ink.part)].fill);
                 }
                 if let Some(line) = figure.line {
+                    prop_assert!(parts[usize::from(line.ink.part)].line);
                     prop_assert!(real(line.width) && line.width >= 0.0, "{line:?}");
                 }
                 let points: Vec<(f32, f32)> = match &figure.outline {
@@ -2546,7 +2543,7 @@ fn fuzz_diagram() {
                     "{label:?} of {:?}", source
                 );
             }
-            let palette = Table::shipped().palette(diagram.kind, &theme);
+            let palette = Table::shipped().palette(diagram.kind, &theme, theme.surface.background);
             let mut pixmap = tiny_skia::Pixmap::new(64, 64).expect("a small pixmap");
             paint(&mut pixmap, &mut fonts, &cfg, &diagram, &palette, 0.0, 0.0);
             paint(
