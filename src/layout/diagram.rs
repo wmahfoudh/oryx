@@ -141,6 +141,19 @@ pub fn layout(
     source: &str,
     avail: f32,
 ) -> Result<Diagram, Refused> {
+    layout_of(fonts, cfg, avail, |measure| {
+        oryx_mermaid::draw(source, measure, &Limits::default())
+    })
+}
+
+/// Lays out what `draw` gives for the fonts of a page. A fault of its
+/// own leaves the fonts as new.
+fn layout_of(
+    fonts: &mut FontStore,
+    cfg: &ViewConfig,
+    avail: f32,
+    draw: impl FnOnce(&dyn Measure) -> Result<Drawing, Error>,
+) -> Result<Diagram, Refused> {
     let unit = cfg.body_size * cfg.zoom * TEXT_SHARE / TEXT_SIZE;
     debug_assert!(unit > 0.0, "a page's text has a size");
     let measure = Fonts {
@@ -150,7 +163,15 @@ pub fn layout(
         shaped: RefCell::default(),
         tags: RefCell::default(),
     };
-    let drawing = drawn(source, &measure)?;
+    let drawing = match drawn(draw, &measure) {
+        Ok(drawing) => drawing,
+        Err(refused) => {
+            if refused == Refused::Fault {
+                measure.fonts.into_inner().renew();
+            }
+            return Err(refused);
+        }
+    };
     // A column narrower than a pixel is taken as one: a label then has
     // a size, which the shaper needs.
     let scale = if drawing.width * unit > avail.max(1.0) {
@@ -204,15 +225,16 @@ pub fn layout(
     })
 }
 
-/// The drawing of a source. A panic of `oryx-mermaid`, or of the shaper
-/// inside a measure, is caught: the measurer holds the fonts, whose
-/// state is caches alone, so nothing is left half done.
-fn drawn(source: &str, measure: &dyn Measure) -> Result<Drawing, Refused> {
-    catch_unwind(AssertUnwindSafe(|| {
-        oryx_mermaid::draw(source, measure, &Limits::default())
-    }))
-    .map_err(|_| Refused::Fault)?
-    .map_err(Refused::Source)
+/// What `draw` gives. A panic of `oryx-mermaid`, or of the shaper inside
+/// a measure, is caught. It can leave the fonts of the measurer half
+/// done, which the caller repairs.
+fn drawn(
+    draw: impl FnOnce(&dyn Measure) -> Result<Drawing, Error>,
+    measure: &dyn Measure,
+) -> Result<Drawing, Refused> {
+    catch_unwind(AssertUnwindSafe(|| draw(measure)))
+        .map_err(|_| Refused::Fault)?
+        .map_err(Refused::Source)
 }
 
 /// Whether an outline has something to paint: a rectangle or an ellipse
@@ -1349,8 +1371,32 @@ mod tests {
                 panic!("a measurer that stops")
             }
         }
-        assert_eq!(drawn(PIE, &Broken), Err(Refused::Fault));
+        let draw = |measure: &dyn Measure| oryx_mermaid::draw(PIE, measure, &Limits::default());
+        assert_eq!(drawn(draw, &Broken), Err(Refused::Fault));
         assert_eq!(Refused::Fault.to_string(), "the diagram could not be drawn");
+    }
+
+    #[test]
+    fn the_fonts_are_made_again_after_a_fault() {
+        let mut fonts = FontStore::new();
+        let cfg = ViewConfig::default();
+        let before = layout(&mut fonts, &cfg, PIE, 4_000.0).unwrap();
+        // A mark on the store: a store made again finds its math face.
+        let math = fonts.math_face;
+        let other = fonts.font_system.db().faces().next().unwrap().id;
+        assert_ne!(other, math);
+        fonts.math_face = other;
+        let fault = layout_of(&mut fonts, &cfg, 4_000.0, |measure| {
+            measure.text("a text", 14.0, REGULAR, false);
+            panic!("a layout that stops")
+        });
+        assert_eq!(fault, Err(Refused::Fault));
+        assert_eq!(fonts.math_face, math);
+        assert_eq!(layout(&mut fonts, &cfg, PIE, 4_000.0).unwrap(), before);
+        // A source that is refused leaves the store as it is.
+        fonts.math_face = other;
+        assert!(layout(&mut fonts, &cfg, "cake\n", 4_000.0).is_err());
+        assert_eq!(fonts.math_face, other);
     }
 
     #[test]

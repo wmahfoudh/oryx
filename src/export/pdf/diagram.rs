@@ -387,6 +387,7 @@ mod tests {
     use lopdf::content::Content as Read;
     use lopdf::{Document as Pdf, Object};
     use oryx_mermaid::{Ink, Kind, Line};
+    use proptest::prelude::*;
 
     const PIE: &str = "pie title Time of a key press\n\"Layout\" : 42\n\"Paint\" : 28\n";
 
@@ -486,7 +487,13 @@ mod tests {
     /// The page of a sample for a diagram made by hand: its operators,
     /// the left edge of the diagram and the sheet.
     fn page_of(diagram: &Diagram) -> (Vec<(String, Vec<f32>)>, f32, PageGeometry) {
-        let mut fonts = FontStore::new();
+        page_with(&mut FontStore::new(), diagram)
+    }
+
+    fn page_with(
+        fonts: &mut FontStore,
+        diagram: &Diagram,
+    ) -> (Vec<(String, Vec<f32>)>, f32, PageGeometry) {
         let settings = ExportSettings::default();
         let geometry = PageGeometry::new(settings.page, settings.orientation, settings.body_size);
         let cfg = page_view(&settings);
@@ -500,7 +507,7 @@ mod tests {
             theme: &theme,
             caption: "by hand",
         };
-        page.write(&mut builder, &doc, &geometry, &cfg, &mut fonts);
+        page.write(&mut builder, &doc, &geometry, &cfg, fonts);
         let job = Job {
             doc: &doc,
             layout: &LayoutDoc::default(),
@@ -510,7 +517,7 @@ mod tests {
             title: "By hand",
             toc: &[],
         };
-        let bytes = finish(builder, &job, &fonts)
+        let bytes = finish(builder, &job, fonts)
             .expect("the sample builds")
             .expect("a memory builder answers bytes");
         let ops = first_page(&Pdf::load_mem(&bytes).expect("the PDF reads"));
@@ -1146,5 +1153,217 @@ mod tests {
         );
         assert!(sample(&sources, Table::shipped(), &[], &settings, &mut fonts).is_err());
         assert!(sample(&[], Table::shipped(), &themes, &settings, &mut fonts).is_err());
+    }
+
+    fn ink() -> impl Strategy<Value = Ink> {
+        let color = proptest::option::of(any::<[u8; 4]>());
+        let opacity = prop_oneof![3 => Just(u8::MAX), 1 => any::<u8>()];
+        let parts = Kind::Pie.parts().len() as u16;
+        (0..parts, color, opacity).prop_map(|(part, author, opacity)| Ink {
+            part,
+            author,
+            opacity,
+        })
+    }
+
+    fn line() -> impl Strategy<Value = Line> {
+        let width = prop::sample::select(&[0.0f32, 0.3, 1.0, 1.5, 2.0, 3.0, 12.0][..]);
+        let dash = prop::sample::select(
+            &[
+                None,
+                Some([5.0f32, 6.0]),
+                Some([1.0, 7.0]),
+                Some([0.0, 4.0]),
+                Some([0.0, 0.0]),
+                Some([0.0001, 0.0001]),
+            ][..],
+        );
+        (ink(), width, dash, any::<bool>()).prop_map(|(ink, width, dash, round)| Line {
+            ink,
+            width,
+            dash,
+            round,
+        })
+    }
+
+    /// A place of a drawing of 200 by 200, or a little outside. Half of
+    /// them are on a grid, where sides are level and upright.
+    fn place() -> impl Strategy<Value = f32> {
+        prop_oneof![
+            (-1..12i32).prop_map(|step| step as f32 * 20.3),
+            -20.0..220.0f32
+        ]
+    }
+
+    fn any_outline() -> impl Strategy<Value = Outline> {
+        let size = || prop_oneof![1 => Just(0.0f32), 1 => 0.0..1.0f32, 6 => 1.0..150.0f32];
+        let seg = prop_oneof![
+            1 => (place(), place()).prop_map(|(x, y)| Seg::Move { x, y }),
+            5 => (place(), place()).prop_map(|(x, y)| Seg::Line { x, y }),
+            3 => [place(), place(), place(), place(), place(), place()]
+                .prop_map(|[x1, y1, x2, y2, x, y]| Seg::Cubic { x1, y1, x2, y2, x, y }),
+            1 => Just(Seg::Close),
+        ];
+        prop_oneof![
+            (place(), place(), size(), size(), 0.0..40.0f32).prop_map(
+                |(x, y, width, height, radius)| Outline::Rect {
+                    x,
+                    y,
+                    width,
+                    height,
+                    radius
+                }
+            ),
+            (place(), place(), size(), size()).prop_map(|(cx, cy, rx, ry)| Outline::Ellipse {
+                cx,
+                cy,
+                rx,
+                ry
+            }),
+            (place(), place(), prop::collection::vec(seg, 0..8)).prop_map(|(x, y, segs)| {
+                let start = std::iter::once(Seg::Move { x, y });
+                Outline::Path(start.chain(segs).collect())
+            }),
+        ]
+    }
+
+    /// Random drawings of each shape the interface has: a figure of
+    /// each outline, with a fill, a line, both or none, of each dash
+    /// and each end, and labels at an angle, underlined, over a fill.
+    /// The painter and the PDF writer take each one. What a drawing
+    /// draws last is not changed by what it drew before: a box with a
+    /// fill and a line is the same in the picture and in the PDF.
+    #[test]
+    #[ignore]
+    fn fuzz_drawing() {
+        let fonts = std::cell::RefCell::new(FontStore::new());
+        let texts = vec![title("Under"), title("<u>\u{5e9}\u{5dc} 12</u>")];
+        let label = (
+            prop::sample::select(texts),
+            (place(), place()),
+            prop::sample::select(&[0.0f32, -90.0, 90.0, 180.0, 45.0, 30.5][..]),
+            ink(),
+            proptest::option::of(any::<[u8; 4]>()),
+        )
+            .prop_map(|(text, (x, baseline), turn, ink, over)| {
+                Piece::Label(Text {
+                    x,
+                    baseline,
+                    turn,
+                    ink,
+                    over,
+                    ..text
+                })
+            });
+        let figure = (
+            any_outline(),
+            proptest::option::of(ink()),
+            proptest::option::of(line()),
+        )
+            .prop_map(|(outline, fill, line)| {
+                Piece::Figure(Figure {
+                    outline,
+                    fill,
+                    line,
+                })
+            });
+        let shapes = prop::collection::vec(prop_oneof![4 => figure, 1 => label], 0..8);
+        let scale = prop::sample::select(&[0.05f32, 0.5, 1.0, 1.375, 2.2][..]);
+        let config = ProptestConfig {
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        };
+        let theme = Theme::default_dark();
+        let palette = Table::shipped().palette(Kind::Pie, &theme, theme.surface.background);
+        let cfg = ViewConfig::default();
+        let (green, red) = ([0, 255, 0, 255], [255, 0, 0, 255]);
+        proptest!(config, |(
+            shapes in shapes,
+            scale in scale,
+            radius in prop::sample::select(&[0.0f32, 6.0][..]),
+        )| {
+            let mut fonts = fonts.borrow_mut();
+            // The box at the end: 80 by 60, and a line of 4 pixels.
+            let last = Figure {
+                outline: Outline::Rect {
+                    x: 60.0,
+                    y: 70.0,
+                    width: 80.0,
+                    height: 60.0,
+                    radius,
+                },
+                fill: Some(author(green)),
+                line: Some(Line {
+                    ink: author(red),
+                    width: 4.0 / scale,
+                    dash: None,
+                    round: false,
+                }),
+            };
+            let figures: Vec<&Figure> = shapes
+                .iter()
+                .filter_map(|piece| match piece {
+                    Piece::Figure(figure) => Some(figure),
+                    Piece::Label(_) => None,
+                })
+                .collect();
+            let mut diagram = of(Vec::new(), scale);
+            let painted: usize = figures
+                .iter()
+                .filter(|figure| paintable(&figure.outline))
+                .filter(|figure| {
+                    figure.fill.and_then(|ink| palette.fill(ink)).is_some()
+                        || figure
+                            .line
+                            .and_then(|line| diagram.stroke(&line, &palette))
+                            .is_some()
+                })
+                .count();
+            diagram.shapes = shapes.clone();
+            diagram.shapes.push(Piece::Figure(last));
+
+            let side = (200.0 * scale).ceil() as u32;
+            let mut pixmap = tiny_skia::Pixmap::new(side, side).expect("a pixmap");
+            pixmap.fill(tiny_skia::Color::BLACK);
+            crate::paint::diagram::paint(
+                &mut pixmap, &mut fonts, &cfg, &diagram, &palette, 0.0, 0.0,
+            );
+            let at = |x: f32, y: f32| {
+                let found = pixmap.pixel((x * scale) as u32, (y * scale) as u32).unwrap();
+                [found.red(), found.green(), found.blue(), found.alpha()]
+            };
+            // At the smallest scale the line covers the box.
+            if scale >= 0.5 {
+                prop_assert_eq!(at(100.0, 100.0), green);
+            }
+            for (x, y) in [(100.0, 70.0), (100.0, 130.0), (60.0, 100.0), (140.0, 100.0)] {
+                prop_assert_eq!(at(x, y), red, "the side at {}, {}", x, y);
+            }
+
+            let (ops, _, _) = page_with(&mut fonts, &diagram);
+            let mut depth = 0i32;
+            for (op, values) in &ops {
+                depth += i32::from(op == "q") - i32::from(op == "Q");
+                prop_assert!(depth >= 0, "a state is closed twice");
+                prop_assert!(values.iter().all(|v| v.is_finite()), "{} {:?}", op, values);
+            }
+            prop_assert_eq!(depth, 0, "a state stays open");
+            let inside = figure_ops(&ops);
+            let drawn = |op: &str| matches!(op, "f" | "S" | "B");
+            let count = inside.iter().filter(|(op, _)| drawn(op)).count();
+            prop_assert_eq!(count, painted + 1);
+            // The last box, from the state it opens to its painting.
+            let end = inside.iter().rposition(|(op, _)| drawn(op)).unwrap();
+            let start = inside[..end].iter().rposition(|(op, _)| op == "q").unwrap();
+            let own = &inside[start..=end];
+            let value = |name: &str| own.iter().find(|(op, _)| op == name).map(|(_, v)| v.clone());
+            prop_assert_eq!(&own[own.len() - 1].0, "B");
+            prop_assert!(close(&value("rg").unwrap(), &[0.0, 1.0, 0.0]));
+            prop_assert!(close(&value("RG").unwrap(), &[1.0, 0.0, 0.0]));
+            prop_assert!((value("w").unwrap()[0] * scale - 4.0).abs() < 0.01);
+            for other in ["d", "J", "gs", "cm"] {
+                prop_assert_eq!(value(other), None, "{} on a plain box", other);
+            }
+        });
     }
 }

@@ -2486,16 +2486,18 @@ fn fuzz_mermaid_long() {
 
 /// The fuzzer of a diagram in Oryx (Task 593): the sources of
 /// `fuzz_mermaid`, without the characters drawn at random, through the
-/// layout with Oryx's fonts, the painter and, for one case in eight,
-/// the sample PDF. No source makes `oryx-mermaid` or the shaper stop
-/// under the layout, a diagram fits its column with labels a page can
-/// place, and the painter and the PDF writer take each drawing.
+/// layout with Oryx's fonts and, for one case in eight each, the
+/// painter and the sample PDF. No source makes `oryx-mermaid` or the
+/// shaper stop under the layout, a diagram fits its column with labels
+/// a page can place, and the painter and the PDF writer draw it. The
+/// shapes no source gives yet are those of `fuzz_drawing`, beside the
+/// PDF writer.
 #[test]
 #[ignore]
 fn fuzz_diagram() {
     use oryx::export::pdf::diagram::sample;
     use oryx::export::ExportSettings;
-    use oryx::layout::diagram::{layout, Refused};
+    use oryx::layout::diagram::{layout, Piece, Refused};
     use oryx::layout::ViewConfig;
     use oryx::paint::diagram::paint;
     use oryx::style::diagram::Table;
@@ -2517,7 +2519,7 @@ fn fuzz_diagram() {
         proptest!(config, |(
             source in mermaid_source(false),
             avail in prop::sample::select(&[4_000.0f32, 300.0, 0.0][..]),
-            pdf in 0..8u8,
+            look in 0..8u8,
         )| {
             let mut fonts = fonts.borrow_mut();
             let diagram = match layout(&mut fonts, &cfg, &source, avail) {
@@ -2530,8 +2532,11 @@ fn fuzz_diagram() {
             };
             prop_assert!(diagram.scale.is_finite() && diagram.scale > 0.0, "{:?}", source);
             prop_assert!(
-                diagram.width > 0.0 && diagram.height > 0.0 && diagram.width <= avail.max(1.0) + 0.01
-                    || avail >= 4_000.0,
+                diagram.width > 0.0 && diagram.height > 0.0,
+                "{} by {} for {:?}", diagram.width, diagram.height, source
+            );
+            prop_assert!(
+                diagram.width <= avail.max(1.0) + 0.01,
                 "{} wide in {avail} for {:?}", diagram.width, source
             );
             for label in diagram.labels() {
@@ -2544,21 +2549,40 @@ fn fuzz_diagram() {
                 );
             }
             let palette = Table::shipped().palette(diagram.kind, &theme, theme.surface.background);
-            let mut pixmap = tiny_skia::Pixmap::new(64, 64).expect("a small pixmap");
-            paint(&mut pixmap, &mut fonts, &cfg, &diagram, &palette, 0.0, 0.0);
-            paint(
-                &mut pixmap,
-                &mut fonts,
-                &cfg,
-                &diagram,
-                &palette,
-                32.0 - diagram.width,
-                32.0 - diagram.height,
-            );
-            if pdf == 0 {
+            // A diagram at its size, up to a page of 4,000 pixels.
+            let (width, height) = (diagram.width.ceil(), diagram.height.ceil());
+            if look == 0 && height <= 4_000.0 {
+                let mut pixmap = tiny_skia::Pixmap::new(width as u32, height as u32)
+                    .expect("a pixmap of the diagram's size");
+                paint(&mut pixmap, &mut fonts, &cfg, &diagram, &palette, 0.0, 0.0);
+                let inked = pixmap.pixels().iter().filter(|pixel| pixel.alpha() > 0).count();
+                prop_assert!(
+                    inked > 0 || diagram.scale < 0.05,
+                    "nothing is painted of {:?}", source
+                );
+            }
+            if look == 1 {
                 let sources = [("fuzz".to_string(), source.clone())];
                 match sample(&sources, Table::shipped(), &themes, &settings, &mut fonts) {
-                    Ok(bytes) => prop_assert!(bytes.starts_with(b"%PDF-"), "{:?}", source),
+                    Ok(bytes) => {
+                        let pdf = lopdf::Document::load_mem(&bytes).expect("the PDF reads");
+                        let page = *pdf.get_pages().values().next().expect("a page");
+                        let content = pdf.get_page_content(page);
+                        let ops = lopdf::content::Content::decode(&content).expect("its operators");
+                        let count = |name: &str| {
+                            ops.operations.iter().filter(|op| op.operator == name).count()
+                        };
+                        prop_assert_eq!(count("q"), count("Q"), "{:?}", source);
+                        // A pie has a path for each slice, and the
+                        // labels that are drawn and the caption are
+                        // text. A label of no opacity is not drawn.
+                        let labels = diagram
+                            .shown(&palette)
+                            .filter(|piece| matches!(piece, Piece::Label(_)))
+                            .count();
+                        prop_assert!(count("f") + count("S") + count("B") > 1, "{:?}", source);
+                        prop_assert!(count("BT") > labels, "{:?}", source);
+                    }
                     Err(refused) => prop_assert!(
                         !refused.contains("could not be drawn"),
                         "{refused} for {:?}", source

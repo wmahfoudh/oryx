@@ -697,6 +697,14 @@ impl FontStore {
         }
     }
 
+    /// Makes the shaper again from the faces already loaded, which keep
+    /// their ids. A panic that was caught inside the shaper can leave
+    /// it with no list of fallback fonts: it takes the list out while it
+    /// looks for a font.
+    pub fn renew(&mut self) {
+        *self = FontStore::pooled(&self.seed());
+    }
+
     /// The weight to ask `family` for when `requested` is wanted: the
     /// requested weight when the family has a face at it, else the
     /// family's nearest (heavier first for a bold request, lighter first

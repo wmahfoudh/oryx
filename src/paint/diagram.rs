@@ -745,6 +745,93 @@ mod tests {
         assert!(count(&pixmap, ink, palette.text(label.ink, label.over).unwrap()) > 5);
     }
 
+    /// The sources whose labels are read in each theme, one or more per
+    /// type: each part of the type that has a text is in them.
+    fn sources(kind: Kind) -> Vec<String> {
+        match kind {
+            Kind::Pie => vec![
+                (1..=12).fold("pie title Twelve\n".to_string(), |text, slice| {
+                    text + &format!("\"Slice {slice}\" : 1\n")
+                }),
+            ],
+        }
+    }
+
+    /// The least contrast of a label on what is under it: the floor of
+    /// WCAG for a large text and the marks of an interface. The
+    /// percentages of a pie are lower in some themes, a known line.
+    fn least(kind: Kind, part: &str) -> f32 {
+        match kind {
+            Kind::Pie if part.starts_with("slice-") => 2.2,
+            _ => 3.0,
+        }
+    }
+
+    #[test]
+    fn each_label_reads_on_what_is_under_it_in_each_bundled_theme() {
+        let mut fonts = FontStore::new();
+        let cfg = ViewConfig {
+            body_size: 9.0,
+            ..ViewConfig::default()
+        };
+        let themes = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("themes");
+        let themes: Vec<(String, Theme)> = crate::style::theme::scan(&themes)
+            .into_iter()
+            .map(|entry| {
+                let theme = crate::style::theme::load_file(&entry.path).unwrap();
+                (entry.name, theme)
+            })
+            .collect();
+        assert!(!themes.is_empty());
+        for &kind in Kind::ALL {
+            let parts = kind.parts();
+            let mut read = vec![false; parts.len()];
+            for source in sources(kind) {
+                let diagram = layout(&mut fonts, &cfg, &source, 4_000.0).unwrap();
+                assert_eq!(diagram.kind, kind);
+                for (name, theme) in &themes {
+                    let ground = theme.surface.background;
+                    let palette = Table::shipped().palette(kind, theme, ground);
+                    let (width, height) = (diagram.width as u32 + 1, diagram.height as u32 + 1);
+                    let mut pixmap = Pixmap::new(width, height).unwrap();
+                    pixmap.fill(tiny_skia::Color::from_rgba8(
+                        ground.r, ground.g, ground.b, 255,
+                    ));
+                    for piece in diagram.shown(&palette) {
+                        let label = match piece {
+                            Piece::Figure(shape) => {
+                                figure(&mut pixmap, &diagram, &palette, shape, (0.0, 0.0));
+                                continue;
+                            }
+                            Piece::Label(label) => label,
+                        };
+                        // The middle of the text, before it is painted.
+                        let (sin, cos) = label.turn.to_radians().sin_cos();
+                        let (along, up) = (label.width / 2.0, label.size / 3.0);
+                        let under = pixel(
+                            &pixmap,
+                            label.x + along * cos + up * sin,
+                            label.baseline + along * sin - up * cos,
+                        );
+                        let part = &parts[usize::from(label.ink.part)];
+                        read[usize::from(label.ink.part)] = true;
+                        let text = palette.text(label.ink, label.over).unwrap();
+                        let found = crate::style::theme::contrast(text, under);
+                        assert!(
+                            found >= least(kind, part.name),
+                            "{name}: {found} for {:?}, {}",
+                            label.text,
+                            part.name
+                        );
+                    }
+                }
+            }
+            for (part, read) in parts.iter().zip(read) {
+                assert_eq!(part.text, read, "{} of {}", part.name, kind.name());
+            }
+        }
+    }
+
     #[test]
     fn a_caption_makes_the_picture_a_row_taller() {
         let mut fonts = FontStore::new();
