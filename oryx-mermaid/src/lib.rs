@@ -187,14 +187,30 @@ mod tests {
 
     #[test]
     fn a_part_has_the_colors_its_drawing_asks_and_no_other() {
-        let entries: String = (0..30).map(|i| format!("\"s{i}\" : {}\n", i + 1)).collect();
-        let mut asked = vec![[false; 3]; Kind::Pie.parts().len()];
-        for source in [
-            format!("pie showData title T\n{entries}"),
-            "pie\n".to_string(),
-            "%%{init: {'pie': {'donutHole': 0.4}}}%%\npie\n\"a\" : 1\n".to_string(),
-        ] {
+        for kind in Kind::ALL {
+            check_parts(*kind);
+        }
+    }
+
+    /// Sources whose drawings have each part of a type.
+    fn sources(kind: Kind) -> Vec<String> {
+        match kind {
+            Kind::Pie => {
+                let entries = (0..30).map(|i| format!("\"s{i}\" : {}\n", i + 1));
+                vec![
+                    format!("pie showData title T\n{}", entries.collect::<String>()),
+                    "pie\n".to_string(),
+                    "%%{init: {'pie': {'donutHole': 0.4}}}%%\npie\n\"a\" : 1\n".to_string(),
+                ]
+            }
+        }
+    }
+
+    fn check_parts(kind: Kind) {
+        let mut asked = vec![[false; 3]; kind.parts().len()];
+        for source in sources(kind) {
             let drawing = draw(&source, &ByCount, &Limits::default()).unwrap();
+            assert_eq!(drawing.kind, kind);
             for shape in &drawing.shapes {
                 let inks = match shape {
                     Shape::Label(label) => [None, None, Some(label.ink)],
@@ -207,7 +223,7 @@ mod tests {
                 }
             }
         }
-        for (part, asked) in Kind::Pie.parts().iter().zip(asked) {
+        for (part, asked) in kind.parts().iter().zip(asked) {
             assert_eq!([part.fill, part.line, part.text], asked, "{}", part.name);
         }
     }

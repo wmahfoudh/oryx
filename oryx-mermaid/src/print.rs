@@ -5,7 +5,7 @@
 
 use std::fmt::Write as _;
 
-use crate::measure::{Extent, Measure, BOLD};
+use crate::measure::{Extent, Measure, BOLD, REGULAR};
 use crate::shape::{Drawing, Figure, Ink, Outline, Seg, Shape};
 
 /// A measurer that counts: a character is half its size wide, a tenth
@@ -149,6 +149,9 @@ pub(crate) fn print(drawing: &Drawing) -> String {
                     fnum(label.width),
                     fnum(label.size)
                 );
+                if ![REGULAR, BOLD].contains(&label.weight) {
+                    let _ = write!(out, " weight=\"{}\"", label.weight);
+                }
                 for (set, word) in [
                     (label.weight == BOLD, "bold"),
                     (label.italic, "italic"),

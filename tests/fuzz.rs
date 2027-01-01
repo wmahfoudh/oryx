@@ -2487,9 +2487,11 @@ fn fuzz_mermaid_long() {
 /// The fuzzer of a diagram in Oryx (Task 593): the sources of
 /// `fuzz_mermaid`, without the characters drawn at random, through the
 /// layout with Oryx's fonts and, for one case in eight each, the
-/// painter and the sample PDF. No source makes `oryx-mermaid` or the
-/// shaper stop under the layout, a diagram fits its column with labels
-/// a page can place, and the painter and the PDF writer draw it. The
+/// painter and the sample PDF. The text size, the zoom, the screen and
+/// the theme are any a user can have, a poor theme too. No source makes
+/// `oryx-mermaid` or the shaper stop under the layout, a diagram fits
+/// its column with labels a page can place, and the painter and the PDF
+/// writer draw it, the painter alike at two places of the page. The
 /// shapes no source gives yet are those of `fuzz_drawing`, beside the
 /// PDF writer.
 #[test]
@@ -2497,22 +2499,20 @@ fn fuzz_mermaid_long() {
 fn fuzz_diagram() {
     use oryx::export::pdf::diagram::sample;
     use oryx::export::ExportSettings;
-    use oryx::layout::diagram::{layout, Piece, Refused};
+    use oryx::layout::diagram::{layout, Refused};
     use oryx::layout::ViewConfig;
     use oryx::paint::diagram::paint;
     use oryx::style::diagram::Table;
     use oryx::style::fonts::FontStore;
-    use oryx::style::theme::Theme;
+    use oryx::style::theme::{self, Rgba, Theme};
 
     let fonts = std::cell::RefCell::new(FontStore::new());
-    let cfg = ViewConfig::default();
-    let theme = Theme::default_dark();
-    let themes = [("dark".to_string(), theme.clone())];
     let settings = ExportSettings::default();
     let config = ProptestConfig {
         failure_persistence: None,
         ..ProptestConfig::default()
     };
+    let roles = prop::collection::vec((0..theme::ROLES.len(), any::<[u8; 4]>()), 0..6);
     // Eight rounds of the run's count of cases, as in `fuzz_mermaid`:
     // a source takes a few milliseconds.
     for _ in 0..8 {
@@ -2520,8 +2520,23 @@ fn fuzz_diagram() {
             source in mermaid_source(false),
             avail in prop::sample::select(&[4_000.0f32, 300.0, 0.0][..]),
             look in 0..8u8,
+            body_size in prop::sample::select(&[8.0f32, 11.0, 16.0, 18.0, 22.0, 32.0][..]),
+            tenths in 5..=30u8,
+            screen in prop::sample::select(&[1.0f32, 1.25, 1.5, 2.0][..]),
+            roles in roles.clone(),
+            corner in (0..40u8, 0..40u8),
         )| {
             let mut fonts = fonts.borrow_mut();
+            let cfg = ViewConfig {
+                body_size,
+                zoom: f32::from(tenths) / 10.0 * screen,
+                ..ViewConfig::default()
+            };
+            let mut theme = Theme::default_dark();
+            for (role, [r, g, b, a]) in roles {
+                *theme::role_mut(&mut theme, role) = Rgba { r, g, b, a };
+            }
+            let themes = [("any".to_string(), theme.clone())];
             let diagram = match layout(&mut fonts, &cfg, &source, avail) {
                 Ok(diagram) => diagram,
                 Err(Refused::Fault) => {
@@ -2549,17 +2564,43 @@ fn fuzz_diagram() {
                 );
             }
             let palette = Table::shipped().palette(diagram.kind, &theme, theme.surface.background);
-            // A diagram at its size, up to a page of 4,000 pixels.
+            // A diagram at its size, up to a picture of 2,000 by 2,000.
             let (width, height) = (diagram.width.ceil(), diagram.height.ceil());
-            if look == 0 && height <= 4_000.0 {
-                let mut pixmap = tiny_skia::Pixmap::new(width as u32, height as u32)
-                    .expect("a pixmap of the diagram's size");
-                paint(&mut pixmap, &mut fonts, &cfg, &diagram, &palette, 0.0, 0.0);
-                let inked = pixmap.pixels().iter().filter(|pixel| pixel.alpha() > 0).count();
+            if look == 0 && width * height <= 4_000_000.0 {
+                let (dx, dy) = (usize::from(corner.0), usize::from(corner.1));
+                let mut picture = |dx: usize, dy: usize| {
+                    let (width, height) = (width as u32 + dx as u32, height as u32 + dy as u32);
+                    let mut pixmap = tiny_skia::Pixmap::new(width, height)
+                        .expect("a pixmap of the diagram's size");
+                    let (x, y) = (dx as f32, dy as f32);
+                    paint(&mut pixmap, &mut fonts, &cfg, &diagram, &palette, x, y);
+                    pixmap
+                };
+                let (one, other) = (picture(0, 0), picture(dx, dy));
+                let inked = one.pixels().iter().filter(|pixel| pixel.alpha() > 0).count();
                 prop_assert!(
                     inked > 0 || diagram.scale < 0.05,
                     "nothing is painted of {:?}", source
                 );
+                // The same pixels from another corner. A curve can
+                // differ in a few of them, by the last digit of its
+                // points.
+                let (wide, moved) = (one.width() as usize, other.width() as usize);
+                let mut differ = 0;
+                for (row, pixels) in one.pixels().chunks(wide).enumerate() {
+                    let from = (row + dy) * moved + dx;
+                    for (a, b) in pixels.iter().zip(&other.pixels()[from..from + wide]) {
+                        let far = [
+                            a.red().abs_diff(b.red()),
+                            a.green().abs_diff(b.green()),
+                            a.blue().abs_diff(b.blue()),
+                            a.alpha().abs_diff(b.alpha()),
+                        ];
+                        differ += usize::from(far.iter().any(|far| *far > 8));
+                    }
+                }
+                let most = 20.0 * diagram.scale.max(1.0);
+                prop_assert!(differ as f32 <= most, "{differ} pixels differ at {corner:?} for {source:?}");
             }
             if look == 1 {
                 let sources = [("fuzz".to_string(), source.clone())];
@@ -2577,8 +2618,8 @@ fn fuzz_diagram() {
                         // labels that are drawn and the caption are
                         // text. A label of no opacity is not drawn.
                         let labels = diagram
-                            .shown(&palette)
-                            .filter(|piece| matches!(piece, Piece::Label(_)))
+                            .labels()
+                            .filter(|label| palette.text(label.ink, label.over).is_some())
                             .count();
                         prop_assert!(count("f") + count("S") + count("B") > 1, "{:?}", source);
                         prop_assert!(count("BT") > labels, "{:?}", source);

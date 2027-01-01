@@ -178,10 +178,9 @@ impl Table {
 
     /// The colors of the parts of one type of diagram in a theme.
     /// `ground` is the color behind the diagram: the page's, or a
-    /// quote's for a diagram in a quote.
+    /// quote's for a diagram in a quote. It is taken as opaque.
     pub fn palette(&self, kind: Kind, theme: &Theme, ground: Rgba) -> Palette {
         let dark = is_dark(theme);
-        let ground = Rgba { a: 255, ..ground };
         let color = |mix: Option<Mix>| mix.map_or(CLEAR, |mix| mix.color(theme, ground));
         let parts = self
             .kinds
@@ -391,6 +390,9 @@ impl Palette {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
+    use std::cell::RefCell;
+    use std::collections::BTreeMap;
 
     fn rgb(r: u8, g: u8, b: u8) -> Rgba {
         Rgba { r, g, b, a: 255 }
@@ -676,13 +678,19 @@ mod tests {
 
     #[test]
     fn a_text_on_a_fill_the_author_wrote_has_a_color_that_reads() {
-        let palette = pie(&["pie slice-1 text.body - headings.h1"], &light());
+        // A page and a text that are not white and black, the colors of
+        // the last resort.
+        let (ink, page) = (rgb(30, 20, 60), rgb(255, 250, 235));
+        let mut theme = light();
+        theme.text.body = ink;
+        theme.surface.background = page;
+        let palette = pie(&["pie slice-1 text.body - headings.h1"], &theme);
         let on = |fill: [u8; 4]| palette.text(part("slice-1"), Some(fill)).unwrap();
         // Its own color where it reads, then the text of the page, then
         // the color of the page.
         assert_eq!(on([255, 255, 255, 255]), rgb(200, 0, 0));
-        assert_eq!(on([240, 120, 120, 255]), rgb(0, 0, 0));
-        assert_eq!(on([0, 0, 120, 255]), rgb(255, 255, 255));
+        assert_eq!(on([240, 120, 120, 255]), ink);
+        assert_eq!(on([0, 0, 120, 255]), page);
         // A fill with no opacity leaves the page under the text, and
         // not the fill of its part: a percentage in the color of the
         // page takes the one of its text.
@@ -690,6 +698,14 @@ mod tests {
         let percent = pie(&["pie slice-1 headings.h1 - surface.background"], &light());
         let found = percent.text(part("slice-1"), Some([0, 0, 0, 0]));
         assert_eq!(found, Some(rgb(0, 0, 0)));
+        // In a theme whose text has a contrast of 3.96 on its page, a
+        // text at 4.43 reads.
+        let mut pale = light();
+        pale.text.body = rgb(120, 120, 140);
+        pale.surface.background = rgb(245, 245, 245);
+        let palette = pie(&["pie slice-1 text.body - headings.h1"], &pale);
+        let found = palette.text(part("slice-1"), Some([220, 220, 220, 255]));
+        assert_eq!(found, Some(rgb(200, 0, 0)));
         // A soft theme whose text and page both fail on a middle gray:
         // black or white.
         let mut soft = light();
@@ -816,5 +832,198 @@ mod tests {
             "pie outline has no light row"
         );
         assert!(with("pie outline dark - text.body -\npie outline light - - -").is_ok());
+    }
+
+    /// Random themes, as a user can write one: a bundled theme with up
+    /// to five roles that have another color, a translucent one, or the
+    /// color of the page. Whatever the theme, a line and a text are
+    /// opaque, and a text on a fill the author wrote reads on it as
+    /// well as the page's text on the page. In a theme that Oryx ships,
+    /// each label reads, on the page and in a quote. What a poor theme
+    /// gives to the other labels is printed and is not a fault of Oryx:
+    /// `--nocapture` shows it.
+    #[test]
+    #[ignore]
+    fn fuzz_palette() {
+        let themes = bundled();
+        let changes =
+            prop::collection::vec((0..theme::ROLES.len(), any::<[u8; 4]>(), 0..3u8), 0..6);
+        let config = ProptestConfig {
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        };
+        // The labels under a contrast of 1.5: how many, and the worst.
+        let poor: RefCell<BTreeMap<&str, (usize, f32, String)>> = RefCell::default();
+        let themed = std::cell::Cell::new(0usize);
+        // A case takes microseconds.
+        for _ in 0..64 {
+            proptest!(config, |(
+                at in 0..themes.len(),
+                changes in changes.clone(),
+                fill in any::<[u8; 4]>(),
+                clear in prop::bool::weighted(0.1),
+                quoted in any::<bool>(),
+            )| {
+                let (name, shipped) = &themes[at];
+                let mut theme = shipped.clone();
+                let page = shipped.surface.background;
+                for &(index, [r, g, b, a], how) in &changes {
+                    *theme::role_mut(&mut theme, index) = match how {
+                        0 => rgb(r, g, b),
+                        1 => Rgba { r, g, b, a },
+                        _ => page,
+                    };
+                }
+                let page = theme.surface.background;
+                let ground = if quoted { on(theme.blocks.quote_bg, page) } else { page };
+                let palette = Table::shipped().palette(Kind::Pie, &theme, ground);
+                let enough = READS.min(contrast(on(theme.text.body, ground), ground));
+                themed.set(themed.get() + 1);
+                let [r, g, b, a] = fill;
+                let fill = [r, g, b, if clear { 0 } else { a }];
+                let author = on(Rgba { r, g, b, a: fill[3] }, ground);
+                for known in Kind::Pie.parts() {
+                    let ink = part(known.name);
+                    if known.line {
+                        prop_assert!(palette.line(ink).is_none_or(|line| line.a == 255));
+                    }
+                    if !known.text {
+                        continue;
+                    }
+                    let text = palette.text(ink, Some(fill)).expect("a text has a color");
+                    let found = contrast(text, author);
+                    prop_assert_eq!(text.a, 255);
+                    prop_assert!(
+                        found >= enough - 0.01,
+                        "{}: {found} of {enough} on {fill:?}, {name} with {changes:?}",
+                        known.name
+                    );
+                    let text = palette.text(ink, None).expect("a text has a color");
+                    let under = palette.fill(ink).map_or(ground, |fill| on(fill, ground));
+                    let found = contrast(text, under);
+                    prop_assert_eq!(text.a, 255);
+                    if changes.is_empty() {
+                        // The percentages are lower, a known line.
+                        let least = if known.fill { 2.1 } else { 3.0 };
+                        prop_assert!(
+                            found >= least,
+                            "{}: {found} in {name}, quoted {quoted}", known.name
+                        );
+                    } else if found < 1.5 {
+                        let mut poor = poor.borrow_mut();
+                        let worst = poor
+                            .entry(known.name)
+                            .or_insert((0, f32::MAX, String::new()));
+                        worst.0 += 1;
+                        if found < worst.1 {
+                            (worst.1, worst.2) = (found, format!("{name} with {changes:?}"));
+                        }
+                    }
+                }
+            });
+        }
+        println!("{} themes", themed.get());
+        for (name, (count, worst, theme)) in poor.borrow().iter() {
+            println!("{count:>6} under 1.5 for {name}, the worst {worst:.2} in {theme}");
+        }
+    }
+
+    /// The shipped table with a fault in one row, as a hand makes one:
+    /// a character or a word added, changed or taken out, a row twice
+    /// or missing. No table stops the program. One that is refused is
+    /// told by the number of the damaged line, or by the name of the
+    /// part of that row.
+    #[test]
+    #[ignore]
+    fn fuzz_table() {
+        const MARKS: &[char] = &[
+            '#', '@', ':', '+', '-', '.', ' ', '\t', '9', '0', '%', '\r', '\u{e9}', '\u{a0}',
+            '\u{feff}',
+        ];
+        const WORDS: &[&str] = &[
+            "light",
+            "dark",
+            "-",
+            "pie",
+            "title",
+            "slice-3",
+            "outline",
+            "a.b",
+            "text.body",
+            "text.body@50",
+            "text.body@101",
+            "text.body@-1",
+            "text.body@",
+            "text.body:50+text.body:50",
+            "text.body:50+text.body:60",
+            "text.body:50+text.body:50@1@2",
+            "surface.background",
+        ];
+        let whole: Vec<&str> = SHIPPED.lines().collect();
+        let rows: Vec<usize> = (0..whole.len())
+            .filter(|&at| !whole[at].trim().is_empty() && !whole[at].starts_with('#'))
+            .collect();
+        let config = ProptestConfig {
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        };
+        for _ in 0..16 {
+            proptest!(config, |(
+                row in prop::sample::select(rows.clone()),
+                how in 0..8u8,
+                place in any::<prop::sample::Index>(),
+                mark in prop::sample::select(MARKS),
+                word in prop::sample::select(WORDS),
+            )| {
+                let before = whole[row];
+                let mut chars: Vec<char> = before.chars().collect();
+                let mut words: Vec<&str> = before.split_whitespace().collect();
+                let after = match how {
+                    0 => {
+                        chars.remove(place.index(chars.len()));
+                        vec![chars.iter().collect()]
+                    }
+                    1 => {
+                        chars.insert(place.index(chars.len() + 1), mark);
+                        vec![chars.iter().collect()]
+                    }
+                    2 => {
+                        let at = place.index(chars.len());
+                        chars[at] = mark;
+                        vec![chars.iter().collect()]
+                    }
+                    3 => {
+                        words.remove(place.index(words.len()));
+                        vec![words.join(" ")]
+                    }
+                    4 => {
+                        words.insert(place.index(words.len() + 1), word);
+                        vec![words.join(" ")]
+                    }
+                    5 => {
+                        let at = place.index(words.len());
+                        words[at] = word;
+                        vec![words.join(" ")]
+                    }
+                    6 => vec![before.to_string(); 2],
+                    _ => Vec::new(),
+                };
+                let mut lines: Vec<String> = whole.iter().map(|line| line.to_string()).collect();
+                lines.splice(row..=row, after.iter().cloned());
+                let Err(fault) = Table::parse(&lines.join("\n")) else {
+                    return Ok(());
+                };
+                let numbered = [row + 1, row + after.len()]
+                    .iter()
+                    .any(|line| fault.starts_with(&format!("line {line}:")));
+                // The part of the row, before the fault and after it.
+                let of = |row: &str| row.split_whitespace().nth(1).map(str::to_string);
+                let named = std::iter::once(before)
+                    .chain(after.iter().map(String::as_str))
+                    .filter_map(of)
+                    .any(|part| fault.split([' ', ':']).any(|word| word == part));
+                prop_assert!(numbered || named, "{before:?} to {after:?}: {fault}");
+            });
+        }
     }
 }

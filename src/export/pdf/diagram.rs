@@ -17,7 +17,7 @@ use super::{
 };
 use crate::doc::model::Document;
 use crate::export::{ExportSettings, PageGeometry};
-use crate::layout::diagram::{layout, paintable, Diagram, Piece, KAPPA, MITER};
+use crate::layout::diagram::{layout, paintable, Diagram, Shown, KAPPA, MITER};
 use crate::layout::metrics::Measures;
 use crate::layout::{DecoRect, DocY, LayoutDoc, TextRun, ViewConfig};
 use crate::style::diagram::{Palette, Table};
@@ -235,14 +235,15 @@ impl Page<'_> {
     ) {
         let left = centered(self.diagram, geometry);
         let mut out = LayoutDoc::default();
-        self.diagram
-            .emit_labels(self.palette, cfg, left, 0.0, 0, &mut out);
-        let labels = out.runs.len();
+        let shown = self
+            .diagram
+            .shown(self.palette, cfg, (left, 0.0), 0, &mut out);
         let size = cfg.body_size * cfg.zoom;
         let row = cfg.measures.row(size);
         let under = DocY::from(self.diagram.height + row / 2.0);
         let text = out.side_ref(self.caption);
         let family = out.family_id(&cfg.body_family);
+        let caption = out.runs.len();
         out.runs.push(TextRun {
             text,
             x: geometry.margin_x,
@@ -274,34 +275,31 @@ impl Page<'_> {
         let mut alphas = Vec::new();
         let mut used = Vec::new();
         let mut images = Vec::new();
-        let shapes: Vec<&Piece> = self.diagram.shown(self.palette).collect();
-        let mut runs = out.runs[..labels].iter();
-        let mut at = 0;
-        while at < shapes.len() {
+        let mut rest = shown.as_slice();
+        while !rest.is_empty() {
             // The figures up to the next label, under one transform.
-            let end = at
-                + shapes[at..]
-                    .iter()
-                    .take_while(|piece| matches!(piece, Piece::Figure(_)))
-                    .count();
-            if end > at {
-                let run = shapes[at..end].iter().filter_map(|piece| match piece {
-                    Piece::Figure(figure) => Some(figure),
-                    Piece::Label(_) => None,
-                });
+            let group: Vec<&Figure> = rest
+                .iter()
+                .map_while(|shape| match shape {
+                    Shown::Figure(figure) => Some(*figure),
+                    Shown::Label(..) => None,
+                })
+                .collect();
+            rest = &rest[group.len()..];
+            if !group.is_empty() {
                 figures(
                     &mut content,
                     self.diagram,
-                    run,
+                    group,
                     self.palette,
                     left,
                     device_y(0.0, 0.0, geometry),
                     &mut alphas,
                 );
-                at = end;
-                continue;
             }
-            if let (Piece::Label(label), Some(run)) = (shapes[at], runs.next()) {
+            if let Some((&Shown::Label(label, run), after)) = rest.split_first() {
+                rest = after;
+                let run = &out.runs[run];
                 // A turned label is written under a transform about the
                 // start of its baseline: clockwise on the page, whose
                 // heights grow downward where the sheet's grow upward.
@@ -345,22 +343,19 @@ impl Page<'_> {
                     content.restore_state();
                 }
             }
-            at += 1;
         }
-        for caption in &out.runs[labels..] {
-            builder.draw_run(
-                &mut content,
-                doc,
-                &out,
-                caption,
-                None,
-                0.0,
-                geometry,
-                fonts,
-                &mut used,
-                &mut images,
-            );
-        }
+        builder.draw_run(
+            &mut content,
+            doc,
+            &out,
+            &out.runs[caption],
+            None,
+            0.0,
+            geometry,
+            fonts,
+            &mut used,
+            &mut images,
+        );
 
         let id = builder.alloc.next();
         let mut chunk = Chunk::new();
@@ -382,11 +377,11 @@ impl Page<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layout::diagram::Text;
+    use crate::layout::diagram::{Piece, Text};
     use crate::style::theme::Rgba;
     use lopdf::content::Content as Read;
     use lopdf::{Document as Pdf, Object};
-    use oryx_mermaid::{Ink, Kind, Line};
+    use oryx_mermaid::{Ink, Joint, Kind, Line};
     use proptest::prelude::*;
 
     const PIE: &str = "pie title Time of a key press\n\"Layout\" : 42\n\"Paint\" : 28\n";
@@ -1241,12 +1236,110 @@ mod tests {
         ]
     }
 
+    /// What the PDF has for a figure, from the drawing: its state, its
+    /// colors, its line, the points of its outline and its painting.
+    fn written_as(
+        diagram: &Diagram,
+        figure: &Figure,
+        palette: &Palette,
+    ) -> Vec<(&'static str, Vec<f32>)> {
+        let rgb = |color: Rgba| {
+            vec![color.r, color.g, color.b]
+                .into_iter()
+                .map(|c| f32::from(c) / 255.0)
+                .collect()
+        };
+        let mut wanted: Vec<(&str, Vec<f32>)> = Vec::new();
+        let fill = figure.fill.and_then(|ink| palette.fill(ink));
+        let stroke = figure.line.and_then(|line| diagram.stroke(&line, palette));
+        if let Some(color) = fill {
+            if color.a < 255 {
+                wanted.push(("gs", Vec::new()));
+            }
+            wanted.push(("rg", rgb(color)));
+        }
+        if let Some(stroke) = stroke {
+            wanted.push(("RG", rgb(stroke.color)));
+            wanted.push(("w", vec![stroke.width]));
+            if stroke.round {
+                wanted.push(("J", vec![1.0]));
+            }
+            if let Some([dash, gap]) = stroke.dash {
+                wanted.push(("d", vec![dash, gap, 0.0]));
+            }
+        }
+        match &figure.outline {
+            &Outline::Rect {
+                x,
+                y,
+                width,
+                height,
+                radius,
+            } => {
+                let r = radius.min(width / 2.0).min(height / 2.0);
+                let k = r * (1.0 - KAPPA);
+                let (right, bottom) = (x + width, y + height);
+                if r <= 0.0 {
+                    wanted.push(("re", vec![x, y, width, height]));
+                } else {
+                    wanted.extend([
+                        ("m", vec![x + r, y]),
+                        ("l", vec![right - r, y]),
+                        ("c", vec![right - k, y, right, y + k, right, y + r]),
+                        ("l", vec![right, bottom - r]),
+                        (
+                            "c",
+                            vec![right, bottom - k, right - k, bottom, right - r, bottom],
+                        ),
+                        ("l", vec![x + r, bottom]),
+                        ("c", vec![x + k, bottom, x, bottom - k, x, bottom - r]),
+                        ("l", vec![x, y + r]),
+                        ("c", vec![x, y + k, x + k, y, x + r, y]),
+                        ("h", Vec::new()),
+                    ]);
+                }
+            }
+            &Outline::Ellipse { cx, cy, rx, ry } => {
+                // A quarter of the circle, turned four times.
+                wanted.push(("m", vec![cx + rx, cy]));
+                for (cos, sin) in [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)] {
+                    let quarter = [(1.0, KAPPA), (KAPPA, 1.0), (0.0, 1.0)];
+                    let points = quarter.map(|(a, b): (f32, f32)| {
+                        [cx + rx * (a * cos - b * sin), cy + ry * (a * sin + b * cos)]
+                    });
+                    wanted.push(("c", points.concat()));
+                }
+                wanted.push(("h", Vec::new()));
+            }
+            Outline::Path(segs) => wanted.extend(segs.iter().map(|seg| match *seg {
+                Seg::Move { x, y } => ("m", vec![x, y]),
+                Seg::Line { x, y } => ("l", vec![x, y]),
+                Seg::Cubic {
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                    x,
+                    y,
+                } => ("c", vec![x1, y1, x2, y2, x, y]),
+                Seg::Close => ("h", Vec::new()),
+            })),
+        }
+        wanted.push(match (fill, stroke) {
+            (Some(_), Some(_)) => ("B", Vec::new()),
+            (Some(_), None) => ("f", Vec::new()),
+            _ => ("S", Vec::new()),
+        });
+        wanted
+    }
+
     /// Random drawings of each shape the interface has: a figure of
     /// each outline, with a fill, a line, both or none, of each dash
-    /// and each end, and labels at an angle, underlined, over a fill.
-    /// The painter and the PDF writer take each one. What a drawing
-    /// draws last is not changed by what it drew before: a box with a
-    /// fill and a line is the same in the picture and in the PDF.
+    /// and each end, on the end of a line or not, and labels at an
+    /// angle, underlined, over a fill. The painter and the PDF writer
+    /// take each one. The PDF has each figure where the drawing has it,
+    /// with its colors, its line and no state of another figure. In the
+    /// picture, what is drawn last is not changed by what was before.
     #[test]
     #[ignore]
     fn fuzz_drawing() {
@@ -1273,13 +1366,14 @@ mod tests {
             any_outline(),
             proptest::option::of(ink()),
             proptest::option::of(line()),
+            proptest::option::weighted(0.2, (place(), place(), 0.3..12.0f32)),
         )
-            .prop_map(|(outline, fill, line)| {
+            .prop_map(|(outline, fill, line, joint)| {
                 Piece::Figure(Figure {
                     outline,
                     fill,
                     line,
-                    joint: None,
+                    joint: joint.map(|(x, y, width)| Joint { x, y, width }),
                 })
             });
         let shapes = prop::collection::vec(prop_oneof![4 => figure, 1 => label], 0..8);
@@ -1315,16 +1409,11 @@ mod tests {
                     round: false,
                 }), joint: None,
             };
-            let figures: Vec<&Figure> = shapes
-                .iter()
-                .filter_map(|piece| match piece {
-                    Piece::Figure(figure) => Some(figure),
-                    Piece::Label(_) => None,
-                })
-                .collect();
             let mut diagram = of(Vec::new(), scale);
-            let painted: usize = figures
-                .iter()
+            diagram.shapes = shapes;
+            diagram.shapes.push(Piece::Figure(last));
+            let drawn: Vec<&Figure> = diagram
+                .figures()
                 .filter(|figure| paintable(&figure.outline))
                 .filter(|figure| {
                     figure.fill.and_then(|ink| palette.fill(ink)).is_some()
@@ -1333,9 +1422,7 @@ mod tests {
                             .and_then(|line| diagram.stroke(&line, &palette))
                             .is_some()
                 })
-                .count();
-            diagram.shapes = shapes.clone();
-            diagram.shapes.push(Piece::Figure(last));
+                .collect();
 
             let side = (200.0 * scale).ceil() as u32;
             let mut pixmap = tiny_skia::Pixmap::new(side, side).expect("a pixmap");
@@ -1364,20 +1451,25 @@ mod tests {
             }
             prop_assert_eq!(depth, 0, "a state stays open");
             let inside = figure_ops(&ops);
-            let drawn = |op: &str| matches!(op, "f" | "S" | "B");
-            let count = inside.iter().filter(|(op, _)| drawn(op)).count();
-            prop_assert_eq!(count, painted + 1);
-            // The last box, from the state it opens to its painting.
-            let end = inside.iter().rposition(|(op, _)| drawn(op)).unwrap();
-            let start = inside[..end].iter().rposition(|(op, _)| op == "q").unwrap();
-            let own = &inside[start..=end];
-            let value = |name: &str| own.iter().find(|(op, _)| op == name).map(|(_, v)| v.clone());
-            prop_assert_eq!(&own[own.len() - 1].0, "B");
-            prop_assert!(close(&value("rg").unwrap(), &[0.0, 1.0, 0.0]));
-            prop_assert!(close(&value("RG").unwrap(), &[1.0, 0.0, 0.0]));
-            prop_assert!((value("w").unwrap()[0] * scale - 4.0).abs() < 0.01);
-            for other in ["d", "J", "gs", "cm"] {
-                prop_assert_eq!(value(other), None, "{} on a plain box", other);
+            // Each figure, from the state it opens to its painting.
+            let painting = |op: &str| matches!(op, "f" | "S" | "B");
+            let ends = (0..inside.len()).filter(|&n| painting(&inside[n].0));
+            let written: Vec<&[(String, Vec<f32>)]> = ends
+                .map(|end| {
+                    let start = inside[..end].iter().rposition(|(op, _)| op == "q").unwrap();
+                    &inside[start + 1..=end]
+                })
+                .collect();
+            prop_assert_eq!(written.len(), drawn.len());
+            for (own, figure) in written.iter().zip(&drawn) {
+                let wanted = written_as(&diagram, figure, &palette);
+                prop_assert_eq!(own.len(), wanted.len(), "{:?} for {:?}", own, figure);
+                for ((op, values), (name, numbers)) in own.iter().zip(&wanted) {
+                    prop_assert!(
+                        op == name && close(values, numbers),
+                        "{op} {values:?} for {name} {numbers:?} of {figure:?}"
+                    );
+                }
             }
         });
     }

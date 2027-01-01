@@ -15,7 +15,7 @@ use tiny_skia::{
 use oryx_mermaid::{Figure, Outline, Seg};
 
 use crate::doc::model::Document;
-use crate::layout::diagram::{paintable, Diagram, Piece, Stroke as LineStroke, Text, KAPPA, MITER};
+use crate::layout::diagram::{paintable, Diagram, Shown, Stroke as LineStroke, Text, KAPPA, MITER};
 use crate::layout::{DecoRect, DocY, LayoutDoc, TextRun, ViewConfig};
 use crate::style::diagram::Palette;
 use crate::style::fonts::{shape, FontStore, Reading};
@@ -42,16 +42,13 @@ pub fn paint(
 ) {
     let (x, y) = (nearest(x), nearest(y));
     let mut out = LayoutDoc::default();
-    diagram.emit_labels(palette, cfg, x, f64::from(y), 0, &mut out);
+    let shown = diagram.shown(palette, cfg, (x, f64::from(y)), 0, &mut out);
     let doc = Document::default();
-    let mut runs = out.runs.iter();
-    for piece in diagram.shown(palette) {
-        match piece {
-            Piece::Figure(shape) => figure(pixmap, diagram, palette, shape, (x, y)),
-            Piece::Label(label) => {
-                let Some(run) = runs.next() else {
-                    continue;
-                };
+    for shape in shown {
+        match shape {
+            Shown::Figure(shape) => figure(pixmap, diagram, palette, shape, (x, y)),
+            Shown::Label(label, run) => {
+                let run = &out.runs[run];
                 let row = cfg.measures.row(run.size);
                 let (text, family) = (out.run_text(&doc, run), out.run_family(run));
                 if label.turn == 0.0 {
@@ -593,10 +590,11 @@ pub fn picture(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layout::diagram::layout;
+    use crate::layout::diagram::{layout, Piece};
     use crate::style::diagram::Table;
     use crate::style::theme::Rgba;
     use oryx_mermaid::{Ink, Joint, Kind, Line};
+    use proptest::prelude::*;
     use std::cell::RefCell;
 
     fn part(name: &str) -> Ink {
@@ -877,13 +875,14 @@ mod tests {
                     pixmap.fill(tiny_skia::Color::from_rgba8(
                         ground.r, ground.g, ground.b, 255,
                     ));
-                    for piece in diagram.shown(&palette) {
-                        let label = match piece {
-                            Piece::Figure(shape) => {
+                    let mut out = LayoutDoc::default();
+                    for shape in diagram.shown(&palette, &cfg, (0.0, 0.0), 0, &mut out) {
+                        let label = match shape {
+                            Shown::Figure(shape) => {
                                 figure(&mut pixmap, &diagram, &palette, shape, (0.0, 0.0));
                                 continue;
                             }
-                            Piece::Label(label) => label,
+                            Shown::Label(label, _) => label,
                         };
                         // The middle of the text, before it is painted.
                         let (sin, cos) = label.turn.to_radians().sin_cos();
@@ -1702,7 +1701,7 @@ mod tests {
                 }
             }
             let mut out = LayoutDoc::default();
-            diagram.emit_labels(&palette, &cfg, 0.0, 0.0, 0, &mut out);
+            diagram.shown(&palette, &cfg, (0.0, 0.0), 0, &mut out);
             let row = (out.runs[0].baseline + f64::from(under)).floor();
             let line = out.runs.iter().filter(|run| run.size == label.size);
             let (mut from, mut to, mut parts) = (f32::MAX, 0.0f32, 0);
@@ -1826,5 +1825,223 @@ mod tests {
             }
         }
         assert!(ink as f32 > width, "{ink} pixels of ink");
+    }
+
+    /// The scales a page gives a diagram: a text size, a zoom, and a
+    /// screen with two pixels for one.
+    fn scales() -> impl Strategy<Value = f32> {
+        (8..=32u8, 5..=30u8, 1..=2u8)
+            .prop_map(|(size, zoom, screen)| {
+                f32::from(size) * f32::from(zoom) / 10.0 * f32::from(screen) / 16.0
+            })
+            .prop_filter("a scale that can be measured", |scale| {
+                (0.5..=4.0).contains(scale)
+            })
+    }
+
+    /// A place of a drawing. Three of them in four are on a grid, where
+    /// sides are level and upright.
+    fn place() -> impl Strategy<Value = f32> + Clone {
+        prop_oneof![
+            3 => (0..10i32).prop_map(|step| step as f32 * 20.3),
+            1 => 0.0..200.0f32,
+        ]
+    }
+
+    /// Random paths with a line, of straight sides and curves, open and
+    /// closed, in one part or more. A level side is level on the page
+    /// and between two pixels by one side of its line, an upright one
+    /// too. No point moves more than half a pixel, a point moves only
+    /// for a side that ends on it, and a curve leaves and comes in the
+    /// direction the drawing gives it.
+    #[test]
+    #[ignore]
+    fn fuzz_sharp_path() {
+        let seg = prop_oneof![
+            4 => (place(), place()).prop_map(|(x, y)| Seg::Line { x, y }),
+            1 => [place(), place(), place(), place(), place(), place()]
+                .prop_map(|[x1, y1, x2, y2, x, y]| Seg::Cubic { x1, y1, x2, y2, x, y }),
+        ];
+        let part = (
+            place(),
+            place(),
+            prop::collection::vec(seg, 1..7),
+            any::<bool>(),
+        )
+            .prop_map(|(x, y, mut segs, closed)| {
+                segs.insert(0, Seg::Move { x, y });
+                if closed {
+                    segs.push(Seg::Close);
+                }
+                segs
+            });
+        let config = ProptestConfig {
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        };
+        let judged = std::cell::Cell::new(0usize);
+        // A case takes microseconds.
+        for _ in 0..64 {
+            proptest!(config, |(
+                parts in prop::collection::vec(part.clone(), 1..3),
+                scale in scales(),
+                width in prop::sample::select(&[1.0f32, 1.5, 2.0, 3.0][..]),
+            )| {
+                let segs: Vec<Seg> = parts.concat();
+                let at = ends(&segs);
+                // The straight sides, by the two pieces they join.
+                let mut sides = Vec::new();
+                let mut start = 0;
+                for (n, seg) in segs.iter().enumerate() {
+                    match seg {
+                        Seg::Move { .. } => start = n,
+                        Seg::Line { .. } => sides.push((n - 1, n)),
+                        Seg::Close if at[n - 1] != at[start] => sides.push((n - 1, start)),
+                        _ => {}
+                    }
+                }
+                // No layout draws a side of no length, or one that goes
+                // back over the side before it.
+                let way = |&(a, b): &(usize, usize)| {
+                    let (a, b): ((f32, f32), (f32, f32)) = (at[a], at[b]);
+                    ((b.0 - a.0), (b.1 - a.1))
+                };
+                let back = |a: (f32, f32), b: (f32, f32)| {
+                    a.0 * b.1 == a.1 * b.0 && a.0 * b.0 + a.1 * b.1 <= 0.0
+                };
+                let odd = sides.iter().any(|side| way(side) == (0.0, 0.0))
+                    || sides.iter().any(|one| {
+                        sides.iter().any(|two| {
+                            one != two && at[one.1] == at[two.0] && back(way(one), way(two))
+                        })
+                    });
+                if odd {
+                    return Ok(());
+                }
+                let half = (width * scale).max(1.0) / 2.0;
+                let pixels = Pixels { scale, half };
+                let square = |side: &(usize, usize)| {
+                    let (dx, dy) = way(side);
+                    dx == 0.0 || dy == 0.0
+                };
+                let found = pixels.outline(&Outline::Path(segs.clone()), true);
+                let Some(Outline::Path(set)) = found else {
+                    prop_assert!(!sides.iter().any(square), "a level side is left: {segs:?}");
+                    return Ok(());
+                };
+                judged.set(judged.get() + 1);
+                let to = ends(&set);
+                let near = |a: f32, b: f32| (a - b).abs() < 0.002;
+                let sharp = |at: f32| {
+                    let whole = |at: f32| near(at, at.round());
+                    whole(at - half) || whole(at + half)
+                };
+                for side in &sides {
+                    let (a, b) = (to[side.0], to[side.1]);
+                    let (dx, dy) = way(side);
+                    if dy == 0.0 {
+                        prop_assert!(a.1 == b.1 && sharp(a.1), "{a:?} to {b:?}: {segs:?}");
+                    }
+                    if dx == 0.0 {
+                        prop_assert!(a.0 == b.0 && sharp(a.0), "{a:?} to {b:?}: {segs:?}");
+                    }
+                }
+                let by = |n: usize| (to[n].0 - at[n].0 * scale, to[n].1 - at[n].1 * scale);
+                for (n, seg) in segs.iter().enumerate() {
+                    let (dx, dy) = by(n);
+                    prop_assert!(dx.abs() < 0.502 && dy.abs() < 0.502, "{dx} {dy}: {segs:?}");
+                    let met = sides.iter().filter(|side| at[side.0] == at[n] || at[side.1] == at[n]);
+                    prop_assert!(
+                        (near(dx, 0.0) && near(dy, 0.0)) || met.clone().any(square),
+                        "a point moved for no side: {segs:?}"
+                    );
+                    if let (
+                        Seg::Cubic { x1, y1, x2, y2, .. },
+                        Seg::Cubic { x1: to_x1, y1: to_y1, x2: to_x2, y2: to_y2, .. },
+                    ) = (seg, &set[n]) {
+                        let from = by(n - 1);
+                        prop_assert!(near(to_x1 - x1 * scale, from.0) && near(to_y1 - y1 * scale, from.1));
+                        prop_assert!(near(to_x2 - x2 * scale, dx) && near(to_y2 - y2 * scale, dy));
+                    }
+                }
+            });
+        }
+        println!("{} paths", judged.get());
+    }
+
+    /// A box, a line that ends on its side and an arrowhead on the end
+    /// of another line, at random places and at the scales of a page:
+    /// the head is centered on its line, and the page does not show
+    /// where two of them meet.
+    #[test]
+    #[ignore]
+    fn fuzz_touching() {
+        let red = author([255, 0, 0, 255]);
+        let config = ProptestConfig {
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        };
+        let widths = || prop::sample::select(&[1.0f32, 1.5, 2.0, 3.0][..]);
+        proptest!(config, |(
+            scale in scales().prop_filter("a picture of 200 pixels", |scale| *scale <= 2.5),
+            (x, y) in (2.0..8.0f32, 12.0..20.0f32),
+            (outline, width) in (widths(), widths()),
+            down in any::<bool>(),
+        )| {
+            let turn = |x: f32, y: f32| if down { (y, x) } else { (x, y) };
+            let (left, top) = turn(x + 50.0, y - 10.3);
+            let (wide, high) = turn(20.0, 20.6);
+            let own = Piece::Figure(Figure {
+                outline: boxed(left, top, wide, high, 0.0),
+                fill: Some(red),
+                line: Some(red_line(outline)),
+                joint: None,
+            });
+            // A line to the side of the box, and its head alone below.
+            let wire = along(&[turn(x + 20.0, y), turn(x + 50.0, y)], red_line(width));
+            let low = y + 24.0;
+            let (jx, jy) = turn(x + 30.0, low);
+            let shaft = along(&[turn(x, low), (jx, jy)], red_line(width));
+            let points = [(0.0, 0.0), (-2.0, -4.0), (8.0, 0.0), (-2.0, 4.0)]
+                .map(|(far, aside)| turn(x + 30.0 + far, low + aside));
+            let Piece::Figure(mut head) = closed(&points, Some(red), None) else {
+                unreachable!()
+            };
+            head.joint = Some(Joint { x: jx, y: jy, width });
+            let shapes = vec![own, wire, shaft, Piece::Figure(head)];
+            let pixmap = painted(&of(shapes, scale), None);
+            let middle = |at: f32, from: f32, to: f32| {
+                let pixels = across(&pixmap, at * scale, !down);
+                let (mut sum, mut all) = (0.0, 0.0);
+                for (step, color) in pixels.iter().enumerate() {
+                    let place = step as f32 + 0.5;
+                    if place > from * scale && place < to * scale {
+                        let ink = f32::from(color.a) / 255.0;
+                        sum += ink * place;
+                        all += ink;
+                    }
+                }
+                sum / all
+            };
+            let (above, under) = (y + 12.0, low + 10.0);
+            let line = middle(x + 10.0, above, under);
+            let point = middle(x + 32.0, above, under);
+            // tiny-skia smooths an edge by quarters of a pixel: each of
+            // the two is an eighth off at most.
+            prop_assert!((line - point).abs() < 0.25, "a head {} off", line - point);
+            let least = |row: f32, from: f32, to: f32| {
+                let pixels = across(&pixmap, row, down);
+                // The start of a line can move by half a pixel.
+                let (from, to) = ((from * scale) as usize + 2, (to * scale) as usize);
+                pixels[from..to].iter().map(|color| color.a).min().unwrap()
+            };
+            // An end and a head that meet inside a pixel leave a
+            // quarter of it at most.
+            prop_assert!(least(line, x, x + 33.0) > 185, "the page behind a head");
+            // The side of a box and the end of a line are set by one
+            // rule, up to what a width has past a whole pixel.
+            let wire = middle(x + 35.0, y - 8.0, y + 8.0);
+            prop_assert!(least(wire, x + 20.0, x + 60.0) > 110, "the page beside a box");
+        });
     }
 }

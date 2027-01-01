@@ -63,6 +63,14 @@ pub enum Piece {
     Label(Text),
 }
 
+/// A shape as a painter takes it: a figure, or a label with the place
+/// of its run in the runs of the layout.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Shown<'a> {
+    Figure(&'a Figure),
+    Label(&'a Text, usize),
+}
+
 /// A label of a diagram, in pixels from the diagram's top left corner.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Text {
@@ -303,31 +311,28 @@ impl Diagram {
     }
 
     /// The shapes a painter draws with a palette, in painting order:
-    /// each figure, and each label that has a color. A painter takes a
-    /// run of `emit_labels` for each label it meets here.
-    pub fn shown<'a>(&'a self, palette: &'a Palette) -> impl Iterator<Item = &'a Piece> {
-        self.shapes.iter().filter(|piece| match piece {
-            Piece::Figure(_) => true,
-            Piece::Label(label) => palette.text(label.ink, label.over).is_some(),
-        })
-    }
-
-    /// Adds the labels to a layout as runs of side text, a run per
-    /// label that has a color, in their painting order, the diagram's
-    /// top left corner at
-    /// (`x`, `y`). As a list marker, a label is no part of a selection.
-    /// The run of a turned label starts where the label starts, and a
-    /// painter turns it about that point.
-    pub fn emit_labels(
+    /// each figure, and each label that has a color. A label is added
+    /// to the layout as a run of side text, the diagram's top left
+    /// corner at (`x`, `y`): as a list marker, it is no part of a
+    /// selection. The run of a turned label starts where the label
+    /// starts, and a painter turns it about that point.
+    pub fn shown(
         &self,
         palette: &Palette,
         cfg: &ViewConfig,
-        x: f32,
-        y: DocY,
+        (x, y): (f32, DocY),
         block: usize,
         out: &mut LayoutDoc,
-    ) {
-        for label in self.labels() {
+    ) -> Vec<Shown<'_>> {
+        let mut shown = Vec::with_capacity(self.shapes.len());
+        for piece in &self.shapes {
+            let label = match piece {
+                Piece::Figure(figure) => {
+                    shown.push(Shown::Figure(figure));
+                    continue;
+                }
+                Piece::Label(label) => label,
+            };
             let Some(color) = palette.text(label.ink, label.over) else {
                 continue;
             };
@@ -338,6 +343,7 @@ impl Diagram {
             let top = baseline - DocY::from((line_height + label.ascent - label.descent) / 2.0);
             let text = out.side_ref(&label.text);
             let family = out.family_id(label.family.unwrap_or(&cfg.body_family));
+            shown.push(Shown::Label(label, out.runs.len()));
             out.runs.push(TextRun {
                 text,
                 x: x + label.x,
@@ -359,6 +365,7 @@ impl Diagram {
                 after: 0,
             });
         }
+        shown
     }
 }
 
@@ -1414,7 +1421,7 @@ mod tests {
         let theme = Theme::default_dark();
         let palette = Table::shipped().palette(diagram.kind, &theme, theme.surface.background);
         let mut out = LayoutDoc::default();
-        diagram.emit_labels(&palette, &cfg, 30.0, 1_000.0, 7, &mut out);
+        diagram.shown(&palette, &cfg, (30.0, 1_000.0), 7, &mut out);
         assert_eq!(out.runs.len(), diagram.labels().count());
         let doc = Document::default();
         for (run, label) in out.runs.iter().zip(diagram.labels()) {
@@ -1441,6 +1448,76 @@ mod tests {
             .labels()
             .skip(1)
             .all(|label| label.underline().is_none()));
+    }
+
+    #[test]
+    fn a_label_is_shown_with_its_own_run() {
+        let mut fonts = FontStore::new();
+        let cfg = ViewConfig::default();
+        let source = "pie title Top\n\"One\" : 1\n\"Two\" : 2\n\"Three\" : 3\n";
+        let mut diagram = layout(&mut fonts, &cfg, source, 4_000.0).unwrap();
+        // One label in two has no opacity: it has no run.
+        let mut hidden = true;
+        for piece in &mut diagram.shapes {
+            if let Piece::Label(label) = piece {
+                hidden = !hidden;
+                label.ink.opacity = if hidden { 0 } else { u8::MAX };
+            }
+        }
+        let theme = Theme::default_dark();
+        let palette = Table::shipped().palette(diagram.kind, &theme, theme.surface.background);
+        let mut out = LayoutDoc::default();
+        // A page has other runs before those of a diagram.
+        diagram.shown(&palette, &cfg, (0.0, 0.0), 0, &mut out);
+        let before = out.runs.len();
+        let shown = diagram.shown(&palette, &cfg, (0.0, 0.0), 1, &mut out);
+        let doc = Document::default();
+        let (mut figures, mut labels) = (0, 0);
+        for shape in shown {
+            match shape {
+                Shown::Figure(_) => figures += 1,
+                Shown::Label(label, run) => {
+                    assert_eq!(label.ink.opacity, u8::MAX);
+                    assert_eq!(run, before + labels);
+                    assert_eq!(out.run_text(&doc, &out.runs[run]), label.text);
+                    labels += 1;
+                }
+            }
+        }
+        assert_eq!(figures, diagram.figures().count());
+        assert!(labels > 2 && labels == diagram.labels().count().div_ceil(2));
+        assert_eq!(out.runs.len(), before + labels);
+    }
+
+    #[test]
+    fn a_label_has_the_weight_its_face_has_and_each_weight_its_width() {
+        // The body font of Oryx has a regular and a bold face: a label
+        // of a medium weight is a regular one, for the painter too.
+        let mut fonts = FontStore::new();
+        let cfg = ViewConfig::default();
+        let source = "pie title Dusk <b>Dusk</b>\n\"A\" : 1\n";
+        let weighed = |fonts: &mut FontStore, regular: u16| {
+            let diagram = layout_of(fonts, &cfg, 4_000.0, |measure| {
+                let mut drawing = oryx_mermaid::draw(source, measure, &Limits::default())?;
+                // The same word in one size, at three weights.
+                for shape in &mut drawing.shapes {
+                    if let Shape::Label(label) = shape {
+                        if label.weight == REGULAR {
+                            label.weight = regular;
+                        }
+                    }
+                }
+                let wide = |weight| measure.text("Dusk", 14.0, weight, false).width;
+                assert!(wide(BOLD) > wide(REGULAR));
+                assert_eq!(wide(REGULAR), wide(500));
+                Ok(drawing)
+            });
+            let weights = diagram.unwrap();
+            weights.labels().map(|l| l.weight).collect::<Vec<u16>>()
+        };
+        let regular = weighed(&mut fonts, REGULAR);
+        assert!(regular.contains(&REGULAR) && regular.contains(&BOLD));
+        assert_eq!(weighed(&mut fonts, 500), regular);
     }
 
     /// The lines of finding 1 of the second read of Task 597: a name,

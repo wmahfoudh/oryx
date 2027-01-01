@@ -174,7 +174,7 @@ A source goes through three steps.
 The canvas:
 
 - `block` reads a text and measures it: its line breaks, its `#quot;` codes, and its tags (`<b>`, `<i>`, `<u>`, `<span style="color:…">`) or its markdown. It asks the measurer for the parts of each line, and answers the lines, the width and the height, so a layout sizes a box before it places the text.
-- `place` draws a block by an anchor, across and down, at an angle.
+- `place` draws a block by an anchor, across and down. `place_turned` draws it at an angle.
 - `figure` draws an outline with its inks.
 - `finish` gives the drawing its size. The canvas keeps the box of what is drawn, and moves the shapes so that the box starts at the margin. A layout does not count its own width.
 
