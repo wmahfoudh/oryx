@@ -6,6 +6,7 @@
 
 - **Mermaid diagrams:** You can now read a `mermaid` block as its diagram, on the page and in the PDF, in the colors of the theme. Before, it was shown as code. Flowcharts and pie charts are drawn (for the moment).
 - A flowchart can have groups, words on its lines and your own colors. The lines turn at right angles. To have curves, write `curve: basis` in the config of the flowchart.
+- The examples folder now has `sample-mermaid-flowchart.md`, a page of flowcharts with the shapes, the lines, the groups and the colors. Open it in the editor to see how each one is written.
 - A `mermaid` block with a mistake is shown as code, and a line under it says what is wrong and on which line. A type that Oryx does not draw yet has such a line too.
 - A double click on a diagram selects it, and a copy gives its source. When you search for a word of the source, the diagram is highlighted.
 
