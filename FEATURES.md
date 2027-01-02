@@ -31,7 +31,11 @@ An image alone in its paragraph is centered, as in a book. `align="left"` or `al
 
 ### Diagrams
 
-A `mermaid` code block is shown as its diagram, on the page and in the PDF. Pie charts are drawn (for the moment), with the options of Mermaid: a title, the values in the legend, a hole in the middle, your own colors. The text of a diagram follows the size of the page's text. A diagram wider than the page is scaled down.
+A `mermaid` code block is shown as its diagram, on the page and in the PDF. Flowcharts and pie charts are drawn (for the moment), with the options of Mermaid. The text of a diagram follows the size of the page's text. A diagram wider than the page is scaled down.
+
+A flowchart can have groups, words on its lines and your own colors. The lines turn at right angles, and the config of the flowchart can ask for curves or straight lines. [A page of flowcharts](examples/sample-mermaid-flowchart.md) in the examples folder shows what you can write.
+
+A pie chart can have a title, the values in the legend, a hole in the middle and your own colors.
 
 If a diagram has a mistake, the block is shown as code, and a line under it says what is wrong. A double click selects a diagram, and a copy gives its source.
 
