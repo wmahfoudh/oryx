@@ -3,8 +3,9 @@
 
 use super::layer::Built;
 use super::{CNode, Compound, CompoundResult, Dir, Level, Side, Stop};
-use crate::graph::flat::{orient, LNode, LayeredResult, IN_LINE};
+use crate::graph::flat::{orient, LEdge, LNode, LayeredResult, IN_LINE};
 use crate::graph::math::{by, max};
+use crate::graph::titles;
 
 /// A level in its box: how the flat layout is turned and moved.
 struct Fit {
@@ -137,7 +138,7 @@ impl Compound<'_> {
         let around = id.map_or_else(CNode::default, |group| self.nodes[group].clone());
         let box_w = max(content_w + 2.0 * around.pad_x, around.min_w);
         let box_h = content_h + around.pad_top + around.pad_bottom;
-        let fit = Fit {
+        let mut fit = Fit {
             dir,
             size,
             off_x: (box_w - content_w) / 2.0,
@@ -145,7 +146,45 @@ impl Compound<'_> {
             box_w,
             box_h,
         };
-        self.place_items(q, &fit, &lnodes);
+        self.settle(q, &fit, &lnodes, &ledges, &built.dummies);
+        if let Some((title, _)) = around.title {
+            // The lines that enter by the top go through the band of the
+            // title.
+            let ports = self.order[q].ports.iter();
+            let lines = ports.filter(|port| port.side == Side::Top);
+            let lines: Vec<f64> = lines.map(|port| port.px).collect();
+            let content = (fit.off_x, fit.off_x + content_w);
+            if let Some((left, right)) = titles::widened(title, &lines, content, fit.box_w) {
+                fit.off_x -= left;
+                fit.box_w = right - left;
+                self.settle(q, &fit, &lnodes, &ledges, &built.dummies);
+            }
+        }
+        match id {
+            Some(group) => {
+                self.nodes[group].w = fit.box_w;
+                self.nodes[group].h = fit.box_h;
+            }
+            None => {
+                self.total = CompoundResult {
+                    width: fit.box_w,
+                    height: fit.box_h,
+                }
+            }
+        }
+    }
+
+    /// Puts what a level holds, its edges and its ports in the box of its
+    /// group.
+    fn settle(
+        &mut self,
+        q: usize,
+        fit: &Fit,
+        lnodes: &[LNode],
+        ledges: &[LEdge],
+        dummies: &[Option<usize>],
+    ) {
+        self.place_items(q, fit, lnodes);
         for i in 0..self.order[q].edges.len() {
             let ei = self.order[q].edges[i].e;
             let route = fit.route(&ledges[i].points);
@@ -158,7 +197,7 @@ impl Compound<'_> {
         }
         // The edges of the ports follow those of the level.
         let mut ledges = ledges[self.order[q].edges.len()..].iter();
-        for (i, dummy) in built.dummies.iter().enumerate() {
+        for (i, dummy) in dummies.iter().enumerate() {
             let laid = dummy.and_then(|_| ledges.next());
             let port = &self.order[q].ports[i];
             if let Some(edge) = laid.filter(|_| self.is_own(&self.order[q], port)) {
@@ -166,23 +205,11 @@ impl Compound<'_> {
                 (e.label_x, e.label_y) = fit.place(edge.label_x, edge.label_y);
             }
             let (px, py, route) = match laid {
-                Some(edge) => self.ranked_port(q, i, &fit, &edge.points),
-                None => self.straight_port(q, i, &fit),
+                Some(edge) => self.ranked_port(q, i, fit, &edge.points),
+                None => self.straight_port(q, i, fit),
             };
             let port = &mut self.order[q].ports[i];
             (port.px, port.py, port.route) = (px, py, route);
-        }
-        match id {
-            Some(group) => {
-                self.nodes[group].w = box_w;
-                self.nodes[group].h = box_h;
-            }
-            None => {
-                self.total = CompoundResult {
-                    width: box_w,
-                    height: box_h,
-                }
-            }
         }
     }
 

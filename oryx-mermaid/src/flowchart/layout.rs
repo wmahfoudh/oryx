@@ -588,6 +588,23 @@ impl Placed<'_> {
         words.collect()
     }
 
+    /// The titles of the groups, each with its group and its rectangle.
+    pub(super) fn titles(&self) -> Vec<(usize, Frame)> {
+        let titles = self.titles.iter().zip(&self.parts.areas).enumerate();
+        let titles = titles.filter_map(|(at, (place, area))| {
+            let ((x, y), text) = place.zip(area.text.as_ref())?;
+            let (width, height) = (text.width, text.height);
+            let frame = Frame {
+                x,
+                y,
+                width,
+                height,
+            };
+            Some((at, frame))
+        });
+        titles.collect()
+    }
+
     /// The outlines that a line goes from and to.
     pub(super) fn outlines(&self, line: usize) -> [Outline; 2] {
         let link = &self.parts.links[line];

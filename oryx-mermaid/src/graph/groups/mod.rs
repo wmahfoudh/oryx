@@ -85,6 +85,8 @@ pub(crate) struct CNode {
     pub(crate) pad_top: f64,
     pub(crate) pad_bottom: f64,
     pub(crate) min_w: f64,
+    /// The size of the title of a group. It is over what the group holds.
+    pub(crate) title: Option<(f64, f64)>,
     /// Its place in the source. A group takes the smallest of its
     /// members.
     pub(crate) seq: f64,

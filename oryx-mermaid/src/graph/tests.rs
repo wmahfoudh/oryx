@@ -316,6 +316,16 @@ fn faults(graph: &Graph, layout: &Layout) -> Vec<String> {
             }
         }
     }
+    let sizes = graph.groups.iter().map(|group| group.title);
+    let titles: Vec<Option<Rect>> = sizes
+        .zip(&layout.titles)
+        .map(|(size, at)| Some(Rect::middle((*at)?, size?)))
+        .collect();
+    for (g, title) in titles.iter().enumerate() {
+        if title.is_some_and(|title| !groups[g].has(&title)) {
+            out.push(format!("titles: the one of group {g} is out of it"));
+        }
+    }
     let place = |item: Item| match item {
         Item::Box(i) => boxes[i],
         Item::Group(g) => groups[g],
@@ -357,6 +367,17 @@ fn faults(graph: &Graph, layout: &Layout) -> Vec<String> {
             for (j, label) in labels.iter().enumerate() {
                 if label.is_some_and(|label| label.is_cut(&leg)) {
                     out.push(format!("words: line {i} and label {j}"));
+                }
+            }
+            for (g, title) in titles.iter().enumerate() {
+                // A line right under a title underlines it.
+                let room = title.map(|title| Rect {
+                    top: title.top - 3.5,
+                    bottom: title.bottom + 3.5,
+                    ..title
+                });
+                if room.is_some_and(|room| room.is_cut(&leg)) {
+                    out.push(format!("titles: line {i} and the one of group {g}"));
                 }
             }
         }
@@ -926,6 +947,35 @@ fn a_title_is_clear_of_the_lines() {
     assert!(x > layout.groups[0].x + 46.0);
 }
 
+/// A group has room for its title beside the lines that enter it, on the
+/// side where that takes the least. Without such a line its width is the
+/// one of its title.
+#[test]
+fn a_group_has_room_for_its_title_beside_a_line() {
+    let (_, alone) = drawn("TB\ngroup g 200\nbox b 60 40 in g\n");
+    assert!(near(alone.groups[0].width, 240.0));
+    for text in [
+        "TB\nbox a\ngroup g 200\nbox b 60 40 in g\na -> b\n",
+        "BT\nbox a\ngroup g 200\nbox b 60 40 in g\nb -> a\n",
+        "TB\nbox a\ngroup o 150\ngroup g 200 in o\nbox b 60 40 in g\na -> b\n",
+        "TB\nbox a\nbox c\ngroup g 200\nbox b 60 40 in g\nbox d 60 40 in g\na -> b\nc -> d\n",
+    ] {
+        let (graph, layout) = drawn(text);
+        assert_eq!(faults(&graph, &layout), Vec::<String>::new(), "{text}");
+        let (x, y) = layout.titles.last().unwrap().unwrap();
+        let legs = layout.lines.iter().flat_map(|line| line.points.windows(2));
+        let beside = legs.filter(|leg| (leg[0].1 - y) * (leg[1].1 - y) < 0.0);
+        let clear: Vec<f32> = beside.map(|leg| (leg[0].0 - x).abs() - 100.0).collect();
+        assert!(!clear.is_empty(), "{text}");
+        assert!(clear.iter().all(|&room| room > 5.9), "{text}: {clear:?}");
+        let group = layout.groups.last().unwrap();
+        assert!(
+            f64::from(group.width) < 200.0 + 150.0 + 2.0 * 20.0,
+            "{text}"
+        );
+    }
+}
+
 /// A line between a group and something in it runs in the group, and so
 /// does its label.
 #[test]
@@ -1406,7 +1456,7 @@ fn the_places_do_not_change_by_accident() {
         }
     }
     assert_eq!(
-        sum, 0x14b8_c4c7_94ba_ba70,
+        sum, 0x96a3_cc14_2c4d_d082,
         "the places are not the same as before"
     );
 }

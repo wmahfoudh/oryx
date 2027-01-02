@@ -334,6 +334,7 @@ fn faults(chart: &Flowchart, square: bool) -> Vec<String> {
     // is counted apart for one.
     let rule = |name: &str| format!("{name}{}", if square { "" } else { " (curve)" });
     let words = placed.words();
+    let titles = placed.titles();
     for drawn in &placed.lines {
         let i = drawn.line;
         let [from, to] = placed.outlines(i);
@@ -376,6 +377,14 @@ fn faults(chart: &Flowchart, square: bool) -> Vec<String> {
         for (at, frame) in &words {
             if *at != i && enters(&points, frame, 2.0) {
                 out.push(format!("{}: line {i} and the words of {at}", rule("words")));
+            }
+        }
+        for (at, frame) in &titles {
+            if enters(&points, frame, 0.0) {
+                out.push(format!(
+                    "{}: line {i} and the one of group {at}",
+                    rule("title")
+                ));
             }
         }
     }
@@ -438,6 +447,12 @@ fn random_source(seed: u64, most: usize) -> (String, bool) {
         "",
         "\u{645}\u{631}\u{62d}\u{628}\u{627} \u{628}\u{627}\u{644}\u{639}\u{627}\u{644}\u{645}",
     ];
+    let titles = [
+        "G",
+        "Two words",
+        "Repair by candlelight",
+        "A title of several words that goes on for a while",
+    ];
     let links = [
         "-->",
         "-->",
@@ -461,7 +476,7 @@ fn random_source(seed: u64, most: usize) -> (String, bool) {
     let mut made = 0;
     for b in 0..count {
         if made < groups && r.under(3) == 0 {
-            out += &format!("subgraph g{made} [Group {made}]\n");
+            out += &format!("subgraph g{made} [\"{}\"]\n", r.one(&titles));
             if r.under(3) == 0 {
                 out += &format!("direction {}\n", r.one(&dirs));
             }

@@ -9,7 +9,7 @@
 use super::flat::IN_LINE;
 use super::groups::{CEdge, CNode, Stop};
 use super::math::{max, min};
-use super::{Laid, Line, LEAST_PITCH};
+use super::{titles, Laid, Line, LEAST_PITCH};
 
 /// How far an end moves along its side to remove a step. Further, it
 /// would be too far from the middle of the side.
@@ -439,6 +439,35 @@ impl<'a> Tried<'a> {
         crossed(legs) <= crossed(was) + more
     }
 
+    /// Whether the title of each group still has a place beside the lines
+    /// when the line has this route. A title moves along its band, so a
+    /// line can go through the band.
+    fn leaves_titles(&self, route: &[Stop]) -> bool {
+        let legs = route.windows(2).map(|leg| Rect::leg(&leg[0], &leg[1]));
+        let legs: Vec<Rect> = legs.collect();
+        let area = Rect::all(&legs);
+        self.laid.nodes.iter().all(|group| {
+            let Some([left, top, right, bottom]) = titles::band(group) else {
+                return true;
+            };
+            let band = Rect {
+                left,
+                top,
+                right,
+                bottom,
+            };
+            if !area.meets(&band, 0.0) || !legs.iter().any(|leg| leg.meets(&band, 0.0)) {
+                return true;
+            }
+            let own = legs.iter().filter(|leg| leg.meets(&band, 0.0));
+            let others = [&self.others.uprights, &self.others.levels];
+            let others = others.map(|legs| legs.meeting(&band, 0.0, self.line));
+            let all = own.chain(others.into_iter().flatten());
+            let all: Vec<(f64, f64)> = all.map(|leg| (leg.left, leg.right)).collect();
+            titles::fits(group, &all)
+        })
+    }
+
     /// Whether an end of the line can move along its side to a point.
     fn end_fits(&self, item: usize, to: &Stop, upright: bool) -> bool {
         let node: &CNode = &self.laid.nodes[item];
@@ -526,7 +555,8 @@ impl<'a> Tried<'a> {
             let fits = self.end_fits(from, &out[0], upright)
                 && (out.len() > 2 || self.end_fits(to, &out[1], upright))
                 && (e.label_w == 0.0 || self.has_label(&out, label))
-                && self.is_clear(&legs(&out), &legs(route), label, 1);
+                && self.is_clear(&legs(&out), &legs(route), label, 1)
+                && self.leaves_titles(&out);
             fits.then_some(Change { route: out, label })
         })
     }
@@ -582,7 +612,8 @@ impl<'a> Tried<'a> {
             let pairs = route[first..=last].windows(2);
             pairs.map(|pair| Rect::leg(&pair[0], &pair[1])).collect()
         };
-        let clear = self.is_clear(&legs(&out, k), &legs(route, k + 2), label, 0);
+        let clear = self.is_clear(&legs(&out, k), &legs(route, k + 2), label, 0)
+            && self.leaves_titles(&out);
         clear.then_some(Change { route: out, label })
     }
 }

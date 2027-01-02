@@ -8,8 +8,8 @@
 //! `flat` lays out boxes and lines in ranks, and `groups` does it for
 //! each group and joins them. `sides` gives the lines that use the sides
 //! of the boxes their places. `neat` straightens what is left, `titles`
-//! moves the titles of the groups off the lines, and `rows` places the
-//! separate pieces.
+//! gives the titles of the groups a place off the lines, and `rows`
+//! places the separate pieces.
 
 // The steps of the layout go over several lists with one index.
 #![allow(clippy::needless_range_loop)]
@@ -228,6 +228,7 @@ impl<'a> Work<'a> {
                 ),
                 pad_bottom: GROUP_PAD,
                 min_w: title_w + 2.0 * GROUP_PAD,
+                title: g.title,
                 span: f64::INFINITY,
                 ..CNode::default()
             }
@@ -459,8 +460,7 @@ fn places(graph: &Graph) -> Layout {
             size = rows;
         }
     }
-    let sizes: Vec<_> = graph.groups.iter().map(|g| g.title).collect();
-    let titles = titles::place(&nodes[boxes..], &sizes, &edges);
+    let titles = titles::place(&nodes[boxes..], &edges);
     let place = |node: &CNode| Place {
         x: (node.x - node.w / 2.0) as f32,
         y: (node.y - node.h / 2.0) as f32,
