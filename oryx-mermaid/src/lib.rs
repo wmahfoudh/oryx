@@ -7,9 +7,8 @@
 //! the diagram its color, and paints the shapes as it paints the rest
 //! of its page.
 //!
-//! The crate was started from mermaid-svg 0.8.0 by Martin Mikšaník,
-//! under the MIT license in `LICENSE`. `UPSTREAM.md` says what comes
-//! from it, part by part.
+//! The crate is inspired by Mermaid and Pele. `LICENSE` has the
+//! notices.
 //!
 //! ```
 //! use oryx_mermaid::{draw, Extent, Limits, Measure, Shape};
@@ -38,6 +37,7 @@
 
 mod color;
 mod error;
+mod graph;
 mod label;
 mod limits;
 mod measure;

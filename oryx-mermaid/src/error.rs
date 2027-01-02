@@ -55,6 +55,11 @@ pub enum Limit {
         count: usize,
         most: usize,
     },
+    /// The graph has `count` lines, more than `Limits::lines`.
+    Lines { count: usize, most: usize },
+    /// The groups of the graph are `depth` deep, more than
+    /// `Limits::depth`.
+    Depth { depth: usize, most: usize },
     /// The drawing has more shapes than `Limits::shapes`. They are not
     /// counted: the drawing stops at the limit.
     Shapes { most: usize },
@@ -123,6 +128,18 @@ impl fmt::Display for Error {
                 thousands(*count),
                 thousands(*most)
             ),
+            Error::Limit(Limit::Lines { count, most }) => write!(
+                f,
+                "the diagram has {} lines, the limit is {}",
+                thousands(*count),
+                thousands(*most)
+            ),
+            Error::Limit(Limit::Depth { depth, most }) => write!(
+                f,
+                "the groups are {} deep, the limit is {}",
+                thousands(*depth),
+                thousands(*most)
+            ),
             Error::Limit(Limit::Shapes { most }) => write!(
                 f,
                 "the drawing has too many shapes, the limit is {}",
@@ -172,6 +189,19 @@ mod tests {
             said(source),
             "the source has 1,234,567 bytes, the limit is 262,144"
         );
+        let lines = Limit::Lines {
+            count: 1_001,
+            most: 1_000,
+        };
+        assert_eq!(
+            said(lines),
+            "the diagram has 1,001 lines, the limit is 1,000"
+        );
+        let depth = Limit::Depth {
+            depth: 101,
+            most: 100,
+        };
+        assert_eq!(said(depth), "the groups are 101 deep, the limit is 100");
         assert_eq!(
             said(Limit::Shapes { most: 999 }),
             "the drawing has too many shapes, the limit is 999"

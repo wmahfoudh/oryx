@@ -240,7 +240,7 @@ impl TextStyle {
     /// The weight of a piece of the text: bold where its markup says
     /// so, or the one of the whole text.
     fn weight_of(&self, span: &Span) -> u16 {
-        if span.bold {
+        if span.style.bold {
             BOLD
         } else {
             self.weight
@@ -330,8 +330,8 @@ fn beside(at: f32, other: f32) -> f32 {
     }
 }
 
-/// A path under construction. The layouts count in f64, as mermaid-svg
-/// does, and a shape keeps f32. Each straight side, the closing one
+/// A path under construction. The layouts count in f64, and a shape
+/// keeps f32. Each straight side, the closing one
 /// too, is level, upright, or a [`HAIR`] off both at least. A point has
 /// the place of the start of its path where it is a hair from it, so
 /// the closing side needs no other rule.
@@ -519,7 +519,7 @@ impl<'a> Canvas<'a> {
                     .map(|span| Piece {
                         text: &span.text,
                         weight: style.weight_of(span),
-                        italic: style.italic || span.italic,
+                        italic: style.italic || span.style.italic,
                     })
                     .collect();
                 // The order of a line is the host's. An answer that
@@ -540,10 +540,7 @@ impl<'a> Canvas<'a> {
                         BlockPart {
                             span: Span {
                                 text: span.text[part.bytes.clone()].to_string(),
-                                bold: span.bold,
-                                italic: span.italic,
-                                underline: span.underline,
-                                color: span.color,
+                                style: span.style,
                             },
                             x: f64::from(part.x),
                             width: f64::from(part.width),
@@ -644,12 +641,12 @@ impl<'a> Canvas<'a> {
                         width: part.width as f32,
                         size: style.size as f32,
                         weight: style.weight_of(span),
-                        italic: style.italic || span.italic,
-                        underline: style.underline || span.underline,
+                        italic: style.italic || span.style.italic,
+                        underline: style.underline || span.style.underline,
                         turn: degrees as f32,
                         text: span.text.clone(),
                         ink: Ink {
-                            author: span.color.or(style.ink.author),
+                            author: span.style.color.or(style.ink.author),
                             ..style.ink
                         },
                         over: style.over,

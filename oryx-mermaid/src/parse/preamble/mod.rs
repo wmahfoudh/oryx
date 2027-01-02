@@ -31,8 +31,8 @@ use init::parse_init_object;
 
 /// The longest dotted key of the config that is kept. The keys a
 /// diagram reads are short (`flowchart.wrappingWidth`), and a key
-/// without a bound is copied once per value under it: a source of
-/// 131 KB took 1 GB.
+/// without a bound would be copied once per value under it: a source
+/// of 131 KB could take 1 GB.
 pub(super) const KEY_MOST: usize = 128;
 
 /// What the preamble of a source says.
@@ -199,6 +199,13 @@ mod tests {
         config.get(key).map(String::as_str)
     }
 
+    /// The config as one text: `a.b=1 c=2`, in the order of the keys.
+    fn said(src: &str) -> String {
+        let pairs = config_of(src).into_iter();
+        let pairs: Vec<String> = pairs.map(|(key, value)| format!("{key}={value}")).collect();
+        pairs.join(" ")
+    }
+
     /// The line and the kind of the fault a preamble is refused for.
     fn fault(src: &str) -> (usize, SyntaxKind) {
         match strip(src) {
@@ -208,79 +215,64 @@ mod tests {
     }
 
     #[test]
-    fn no_preamble_is_identity() {
-        let src = "flowchart TD\nA --> B\n";
-        let (m, s) = strip(src).unwrap();
-        assert_eq!(m, Meta::default());
-        assert!(matches!(s, Cow::Borrowed(text) if text == src));
+    fn a_source_with_no_preamble_is_not_copied() {
+        for src in [
+            "pie\n\"Night\" : 1\n",
+            // A `---` under the first line of a diagram is a part of it.
+            "graph LR\n---\nring --> log\n",
+            "graph LR\n  ring[\"夜勤\"]\n",
+        ] {
+            let (meta, left) = strip(src).unwrap();
+            assert_eq!(meta, Meta::default());
+            assert!(matches!(left, Cow::Borrowed(text) if text == src));
+        }
     }
 
     #[test]
-    fn frontmatter_title_and_theme() {
-        let src = "---\ntitle: My Flow\nconfig:\n  theme: forest\n---\nflowchart TD\nA --> B\n";
-        let (m, s) = read(src);
-        assert_eq!(m.title.as_deref(), Some("My Flow"));
-        assert_eq!(get(&m.config, "theme"), Some("forest"));
-        // The five lines of the front matter are empty, and none is gone.
-        assert_eq!(s, "\n\n\n\n\nflowchart TD\nA --> B");
+    fn a_front_matter_is_read_and_its_lines_are_empty() {
+        let (meta, left) =
+            read("---\ntitle: Night shift\nconfig:\n  look: plain\n---\npie\n\"A\" : 1\n");
+        assert_eq!(meta.title.as_deref(), Some("Night shift"));
+        assert_eq!(get(&meta.config, "look"), Some("plain"));
+        assert_eq!(left, "\n\n\n\n\npie\n\"A\" : 1");
+        let (meta, _) = read("---\ntitle: 'Shift: night'\n---\npie\n");
+        assert_eq!(meta.title.as_deref(), Some("Shift: night"));
     }
 
     #[test]
-    fn quoted_frontmatter_title() {
-        let (m, _) = read("---\ntitle: \"Quoted: Title\"\n---\npie\n");
-        assert_eq!(m.title.as_deref(), Some("Quoted: Title"));
+    fn a_config_is_one_list_of_dotted_keys() {
+        for (src, wanted) in [
+            (
+                "---\nconfig:\n  pie:\n    donutHole: 0.4\n    textPosition: 0.6\n  theme: base\n---\npie\n",
+                "pie.donutHole=0.4 pie.textPosition=0.6 theme=base",
+            ),
+            (
+                "---\nconfig:\n  themeVariables:\n    pie1: \"#102030\"\n---\npie\n",
+                "themeVariables.pie1=#102030",
+            ),
+            (
+                "%%{init: {'pie': {'donutHole': 0.4, legendPosition: top}, \"theme\": \"base\"}}%%\npie\n",
+                "pie.donutHole=0.4 pie.legendPosition=top theme=base",
+            ),
+            ("%%{init: {'é': {'夜': 'a, b'}}}%%\npie\n", "é.夜=a, b"),
+            // An entry with no value, and one that is no `key:`.
+            ("%%{init: {a: , b: 1, c d, e: 2}}%%\npie\n", "b=1"),
+            // A directive wins over the front matter, and the last one
+            // over the others.
+            (
+                "---\nconfig:\n  a: 1\n  b: 1\n---\n%%{init: {'b': 2, 'c': 2}}%%\n%%{init: {'c': 3}}%%\npie\n",
+                "a=1 b=2 c=3",
+            ),
+        ] {
+            assert_eq!(said(src), wanted, "{src:?}");
+        }
     }
 
     #[test]
-    fn init_directive_theme() {
-        let src = "%%{init: {'theme': 'dark'}}%%\nflowchart TD\nA --> B\n";
-        let (m, s) = read(src);
-        assert_eq!(get(&m.config, "theme"), Some("dark"));
-        assert_eq!(s, "\nflowchart TD\nA --> B");
-    }
-
-    #[test]
-    fn frontmatter_theme_variables() {
-        let src = "---\nconfig:\n  theme: base\n  themeVariables:\n    primaryColor: \"#ff0000\"\n    lineColor: \"#00ff00\"\n---\nflowchart TD\nA --> B\n";
-        let config = config_of(src);
-        assert_eq!(get(&config, "theme"), Some("base"));
-        assert_eq!(get(&config, "themeVariables.primaryColor"), Some("#ff0000"));
-        assert_eq!(get(&config, "themeVariables.lineColor"), Some("#00ff00"));
-    }
-
-    #[test]
-    fn init_directive_nested_theme_variables() {
-        let src = "%%{init: {'theme': 'base', 'themeVariables': {'primaryColor': '#abcdef'}}}%%\nflowchart TD\nA --> B\n";
-        let config = config_of(src);
-        assert_eq!(get(&config, "theme"), Some("base"));
-        assert_eq!(get(&config, "themeVariables.primaryColor"), Some("#abcdef"));
-    }
-
-    #[test]
-    fn generic_config_map_captures_per_diagram_keys() {
-        let config = config_of("---\nconfig:\n  flowchart:\n    htmlLabels: false\n    curve: linear\n---\nflowchart TD\nA --> B\n");
-        assert_eq!(get(&config, "flowchart.htmlLabels"), Some("false"));
-        assert_eq!(get(&config, "flowchart.curve"), Some("linear"));
-    }
-
-    #[test]
-    fn init_directive_pie_config() {
-        let src = "%%{init: {\"pie\": {\"textPosition\": 0.2, \"donutHole\": 0.5, \"legendPosition\": \"bottom\"}}}%%\npie\n\"A\": 1\n";
-        let config = config_of(src);
-        assert_eq!(get(&config, "pie.textPosition"), Some("0.2"));
-        assert_eq!(get(&config, "pie.donutHole"), Some("0.5"));
-        assert_eq!(get(&config, "pie.legendPosition"), Some("bottom"));
-    }
-
-    #[test]
-    fn multiline_init_directive() {
-        let src = "%%{init: {\n  \"theme\": \"dark\",\n  \"flowchart\": { \"useMaxWidth\": false }\n}}%%\nflowchart TD\nA --> B\n";
-        let (m, s) = read(src);
-        assert_eq!(get(&m.config, "theme"), Some("dark"));
-        assert_eq!(get(&m.config, "flowchart.useMaxWidth"), Some("false"));
-        // The four lines of the directive are empty: none reaches the
-        // diagram's parser.
-        assert_eq!(s, "\n\n\n\nflowchart TD\nA --> B");
+    fn a_directive_can_take_several_lines() {
+        let (meta, left) = read("%%{init: {\n  'pie': {\n    'donutHole': 0.4\n  }\n}}%%\npie\n");
+        assert_eq!(get(&meta.config, "pie.donutHole"), Some("0.4"));
+        assert_eq!(left, "\n\n\n\n\npie");
     }
 
     #[test]
@@ -319,12 +311,6 @@ mod tests {
     }
 
     #[test]
-    fn directive_overrides_frontmatter_and_last_init_wins() {
-        let src = "---\nconfig:\n  theme: forest\n---\n%%{init: {'theme': 'dark'}}%%\n%%{init: {'theme': 'neutral'}}%%\nflowchart TD\nA --> B\n";
-        assert_eq!(get(&config_of(src), "theme"), Some("neutral"));
-    }
-
-    #[test]
     fn a_directive_above_the_front_matter_is_read_and_none_inside_it() {
         let src = "%% a comment\n%%{init: {'theme': 'dark'}}%%\n---\ntitle: \"%%{init: {'x': 1}}%%\"\n---\npie\n";
         let (m, s) = read(src);
@@ -335,24 +321,9 @@ mod tests {
     }
 
     #[test]
-    fn frontmatter_only_when_at_top() {
-        // A `---` after the first line of the diagram is no front matter.
-        let src = "flowchart TD\n---\nA --> B\n";
-        let (m, s) = strip(src).unwrap();
-        assert_eq!(m, Meta::default());
-        assert_eq!(s, src);
-    }
-
-    #[test]
-    fn multibyte_lines_do_not_panic() {
-        let src = "flowchart TD\n  A[\"漢字漢字\"]\n";
-        let (m, s) = strip(src).unwrap();
-        assert_eq!(m, Meta::default());
-        assert!(s.contains("漢字漢字"));
-        // A directive with characters of several bytes is blanked
-        // whole, and what follows it is whole.
-        let (_, s) = read("%%{init: {'é': '漢'}}%% pie\n\"漢\" : 1\n");
-        assert_eq!(s.trim_start(), "pie\n\"漢\" : 1");
+    fn a_directive_of_wide_characters_is_blanked_whole() {
+        let (_, left) = read("%%{init: {'é': '漢'}}%% pie\n\"漢\" : 1\n");
+        assert_eq!(left.trim_start(), "pie\n\"漢\" : 1");
     }
 
     #[test]
@@ -375,18 +346,17 @@ mod tests {
     }
 
     #[test]
-    fn an_object_nested_past_the_limit_is_left_out() {
-        // 100,000 objects one inside the other: read with no deep
-        // recursion, and the keys before them are kept.
-        let deep = "{a:".repeat(100_000);
-        let src = format!("%%{{init: {{'theme': 'dark', 'x': {deep}1}}%%\npie\n");
-        let (m, _) = read(&src);
-        assert_eq!(get(&m.config, "theme"), Some("dark"));
+    fn objects_can_be_nested_without_end() {
+        // 100,000 objects, each in the one before it. What comes before
+        // them and after them is read.
+        let (open, close) = ("{a:".repeat(100_000), "}".repeat(100_000));
+        let src = format!("%%{{init: {{'b': 1, 'x': {open}1{close}, 'c': 2}}}}%%\npie\n");
+        assert_eq!(said(&src), "b=1 c=2");
     }
 
     #[test]
     fn a_long_key_is_not_copied_for_each_value_under_it() {
-        // 64 KB of key over 8,000 values took 400 MB as dotted keys.
+        // 64 KB of key over 8,000 values are 500 MB as dotted keys.
         let key = "k".repeat(64 * 1024);
         let values = "a:1,".repeat(8_000);
         let init = format!("%%{{init: {{\"{key}\": {{{values}}}, 'theme': 'dark'}}}}%%\npie\n");

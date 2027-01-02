@@ -9,6 +9,11 @@ pub struct Limits {
     pub source: usize,
     /// The nodes of the diagram: the slices of a pie.
     pub nodes: usize,
+    /// The lines of a graph. A source can ask for many in a few
+    /// characters: `a & b --> c & d` has four.
+    pub lines: usize,
+    /// How deep the groups of a graph are, one in another.
+    pub depth: usize,
     /// The shapes of the drawing.
     pub shapes: usize,
 }
@@ -18,6 +23,8 @@ impl Default for Limits {
         Limits {
             source: 256 * 1024,
             nodes: 1_000,
+            lines: 1_000,
+            depth: 100,
             shapes: 20_000,
         }
     }

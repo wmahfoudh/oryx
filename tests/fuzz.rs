@@ -2328,7 +2328,7 @@ fn fuzz_mermaid() {
                 0 => oryx_mermaid::Limits { source: 64, ..Default::default() },
                 1 => oryx_mermaid::Limits { nodes: 3, ..Default::default() },
                 2 => oryx_mermaid::Limits { shapes: 12, ..Default::default() },
-                3 => oryx_mermaid::Limits { source: 0, nodes: 0, shapes: 0 },
+                3 => oryx_mermaid::Limits { source: 0, nodes: 0, lines: 0, depth: 0, shapes: 0 },
                 _ => oryx_mermaid::Limits::default(),
             };
             check_mermaid(&source, &limits, wild, tall)?;

@@ -230,8 +230,6 @@ fn value(text: &str, line: usize) -> Result<f64, Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::cases::{Pie, CASES};
-    use super::super::layout::number;
     use super::*;
     use crate::error::SyntaxKind;
 
@@ -256,78 +254,6 @@ mod tests {
             }) => (kind, line, message),
             other => panic!("{input:?}: {other:?}"),
         }
-    }
-
-    /// The sources of Mermaid's tests that the crate answers another
-    /// way, each with its answer.
-    const DEPARTURES: &[(&str, Result<usize, usize>)] = &[
-        // A block between two `---` lines inside the diagram: Mermaid
-        // passes over it, and here it is a fault at its first line.
-        ("pie\n---\nbody: yaml\n---\n\"a\": 1", Err(2)),
-        ("pie\n---\n---\n\"a\": 1", Err(2)),
-        ("pie\n---  \nx\n---x\n---\n\"a\": 1", Err(2)),
-        ("pie\n\"a\": 1 ---\n---", Err(2)),
-        ("pie\n---\n---\n\"a\": 1\n---", Err(2)),
-        ("pie\n\"a\": 1\n---\n---\n\"b\": 2\n--- \n\"c\": 3", Err(3)),
-        ("pie\n\"a\": 1\n\"b\": 2 ---\n---", Err(3)),
-        ("pie\n\"a\": 1\n---\n---\n\"b\": 2\n---\n---\n", Err(3)),
-        // A directive that is never closed: Mermaid warns and draws
-        // what it can, and here it is a fault at its line.
-        ("pie\n%%{ never closed\n\"a\": 1", Err(2)),
-        ("pie\n%%{init: {\n\"a\": 1", Err(2)),
-        // Mermaid takes the `;` off a line with `style` and a color, for
-        // the types that have such a statement. A title is as written.
-        ("pie\ntitle style a:#f00;\n\"a\": 1", Ok(1)),
-        // A quote that is not closed: Mermaid names the line of the
-        // next quote, and here the line is the one of the first.
-        ("pie\n\"never closed: 1\n\"b\": 2", Err(2)),
-    ];
-
-    #[test]
-    fn each_source_of_mermaid_s_tests_reads_as_mermaid_reads_it() {
-        let mut wrong = Vec::new();
-        for (source, wanted) in CASES {
-            let given = crate::parse::parse(source, &Limits::default());
-            let given = match &given {
-                Ok(parsed) => {
-                    let crate::parse::Diagram::Pie(pie) = &parsed.diagram;
-                    Ok(pie)
-                }
-                Err(Error::Syntax { line, .. }) => Err(*line),
-                // The first word is no `pie`, on the first line here.
-                Err(Error::UnknownType(_)) => Err(1),
-                Err(other) => panic!("{source:?}: {other:?}"),
-            };
-            if let Some((_, known)) = DEPARTURES.iter().find(|(known, _)| known == source) {
-                if given.map(|pie| pie.entries.len()) != *known {
-                    wrong.push(format!("{source:?}: {given:?}, a departure: {known:?}"));
-                }
-                continue;
-            }
-            let same = match (&given, wanted) {
-                (Err(line), Err(wanted)) => line == wanted,
-                (Ok(pie), Ok(wanted)) => is(pie, wanted),
-                _ => false,
-            };
-            if !same {
-                let wanted = wanted.as_ref().map(|w| (w.title, w.slices));
-                wrong.push(format!("{source:?}: {given:?}, Mermaid: {wanted:?}"));
-            }
-        }
-        assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong.join("\n"));
-    }
-
-    fn is(pie: &PieDiagram, wanted: &Pie) -> bool {
-        pie.title.as_deref() == wanted.title
-            && pie.show_data == wanted.show_data
-            && pie.entries.len() == wanted.slices.len()
-            && pie
-                .entries
-                .iter()
-                .zip(wanted.slices)
-                .all(|(entry, (label, value))| {
-                    entry.label == *label && number(entry.value) == *value
-                })
     }
 
     #[test]

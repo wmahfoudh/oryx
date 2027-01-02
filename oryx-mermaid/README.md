@@ -151,7 +151,7 @@ Two things come from the author of the diagram:
 
 ## The limits and the errors
 
-A diagram can be a part of a file that someone else wrote. `Limits` bounds what one diagram may cost: the bytes of its source, its count of nodes and its count of shapes. A source that passes one of them gives `Error::Limit` and no drawing.
+A diagram can be a part of a file that someone else wrote. `Limits` bounds what one diagram may cost: the bytes of its source, its count of nodes, its count of lines between nodes, the depth of its groups and its count of shapes. A source that passes one of them gives `Error::Limit` and no drawing.
 
 | Error | When |
 |---|---|
@@ -186,7 +186,8 @@ The canvas:
 | `src/measure.rs` | The measurer |
 | `src/limits.rs`, `src/error.rs` | The limits and the errors |
 | `src/color.rs` | A color the author writes: a name of CSS, `#rgb`, `rgb()` or `hsl()` |
-| `src/pie/` | The pie: its parser, its layout, and Mermaid's sources for its tests |
+| `src/graph/` | The layout of a graph: the places of its boxes, its groups and its lines. No type uses it (for the moment) |
+| `src/pie/` | The pie: its parser and its layout |
 | `src/print.rs` | A drawing printed as text, for the tests |
 
 ## The types
@@ -211,7 +212,7 @@ A pie reads `showData`, a title, its entries, and these keys of the config:
 
 ## Credit
 
-The crate was started from [mermaid-svg](https://crates.io/crates/mermaid-svg) by Martin Mikšaník, under the MIT license in `LICENSE`. [`UPSTREAM.md`](UPSTREAM.md) says, part by part, what was taken, what was changed and why. How a source is read follows [Mermaid](https://github.com/mermaid-js/mermaid) itself, its grammar files and its tests. No code comes from Mermaid. The sources in `src/pie/cases.rs`, which the tests read, are Mermaid's own, under the MIT license.
+The crate is inspired by both [Mermaid](https://github.com/mermaid-js/mermaid) and [Pele](https://github.com/obsidianmd/pele). It reads a source as Mermaid does. `LICENSE` has the notices.
 
 ## License
 

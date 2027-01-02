@@ -527,18 +527,15 @@ mod tests {
     use crate::print::{print, ByCount};
     use crate::shape::{Label, Outline, Seg, Shape};
 
-    fn pie(entries: Vec<(&str, f64)>) -> PieDiagram {
+    fn pie(slices: Vec<(&str, f64)>) -> PieDiagram {
+        let entry = |(label, value): (&str, f64)| PieEntry {
+            label: label.to_string(),
+            value,
+        };
         PieDiagram {
-            title: Some("test".into()),
-            show_data: false,
-            entries: entries
-                .into_iter()
-                .map(|(l, v)| PieEntry {
-                    label: l.into(),
-                    value: v,
-                })
-                .collect(),
-            ..Default::default()
+            title: Some("test".to_string()),
+            entries: slices.into_iter().map(entry).collect(),
+            ..PieDiagram::default()
         }
     }
 
@@ -753,7 +750,7 @@ mod tests {
     }
 
     #[test]
-    fn donut_hole_cuts_annular_slices() {
+    fn a_hole_leaves_rings() {
         let mut p = pie(vec![("A", 1.0), ("B", 1.0)]);
         p.donut_hole = Some(0.5);
         let out = render(&p);

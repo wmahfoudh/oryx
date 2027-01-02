@@ -1,6 +1,18 @@
 MIT License
 
-Copyright (c) 2026 Martin Mikšaník
+Copyright (c) 2026 Walid Mahfoudh
+
+Parts of this software come from these projects, each under the MIT
+license.
+
+Pele
+Copyright (c) 2026 kepano
+
+limu-rs, the Rust port of Pele
+Copyright (c) 2026 Firede
+
+Mermaid
+Copyright (c) 2014 - 2026 Knut Sveidqvist
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

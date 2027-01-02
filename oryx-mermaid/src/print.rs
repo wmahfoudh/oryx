@@ -1,7 +1,6 @@
 //! A text print of a drawing and a measurer with no font, for the
 //! tests. The print names each shape as SVG would, with the name of
-//! its part where SVG has a color, so that a test reads a drawing as
-//! the tests of mermaid-svg read its SVG.
+//! its part where SVG has a color.
 
 use std::fmt::Write as _;
 
@@ -26,11 +25,10 @@ impl Measure for ByCount {
 
 /// A number with three decimals at most and no trailing zero.
 pub(crate) fn fnum(v: f32) -> String {
-    if v.fract().abs() < 1e-4 {
-        format!("{}", v.round() as i64)
-    } else {
-        let s = format!("{v:.3}");
-        s.trim_end_matches('0').trim_end_matches('.').to_string()
+    let text = format!("{v:.3}");
+    match text.trim_end_matches('0').trim_end_matches('.') {
+        "-0" => "0".to_string(),
+        text => text.to_string(),
     }
 }
 

@@ -144,34 +144,54 @@ fn dispatch(input: &str, limits: &Limits) -> Result<Diagram, Error> {
     }
 }
 
-/// The name of a type of diagram that mermaid-svg 0.8.0 reads and this
-/// crate does not draw, from its first word. The words are those of
-/// mermaid-svg's own list.
+/// The name of a type of diagram that Mermaid draws and this crate does
+/// not, from its first word. The words are those of Mermaid's own list,
+/// where most of the newer types can have `-beta` after them, and where
+/// three are read in any case.
 fn not_drawn(word: &str) -> Option<&'static str> {
+    let word = word.trim_end_matches(';');
+    let word = word.strip_suffix("-beta").unwrap_or(word);
     Some(match word {
-        "sequenceDiagram" => "sequence diagram",
         "flowchart" | "graph" | "flowchart-elk" => "flowchart",
+        "sequenceDiagram" => "sequence diagram",
         "stateDiagram" | "stateDiagram-v2" => "state diagram",
         "classDiagram" | "classDiagram-v2" => "class diagram",
         "erDiagram" => "entity relationship diagram",
+        "agentflow" => "agent flow",
+        "architecture" => "architecture diagram",
+        "block" => "block diagram",
+        "c4" | "C4Context" | "C4Container" | "C4Component" | "C4Dynamic" | "C4Deployment" => {
+            "C4 diagram"
+        }
+        "cynefin" => "cynefin diagram",
+        "eventmodeling" => "event modeling diagram",
         "gantt" => "gantt chart",
-        "journey" => "user journey",
-        "timeline" => "timeline",
-        "sankey-beta" | "sankey" => "sankey diagram",
-        "quadrantChart" => "quadrant chart",
-        "xychart-beta" | "xychart" => "XY chart",
-        "radar-beta" | "radar" => "radar chart",
-        "packet-beta" | "packet" => "packet diagram",
-        "mindmap" => "mindmap",
         "gitGraph" => "git graph",
-        "requirementDiagram" => "requirement diagram",
-        "C4Context" | "C4Container" | "C4Component" | "C4Dynamic" | "C4Deployment" => "C4 diagram",
-        "block-beta" | "block" => "block diagram",
-        "architecture-beta" | "architecture" => "architecture diagram",
+        "info" => "info diagram",
+        "journey" => "user journey",
+        "json" => "JSON diagram",
         "kanban" => "kanban board",
-        "treemap-beta" | "treemap" => "treemap",
+        "mindmap" => "mindmap",
+        "packet" => "packet diagram",
+        "quadrantChart" => "quadrant chart",
+        "radar" => "radar chart",
+        "requirement" | "requirementDiagram" => "requirement diagram",
+        "sankey" => "sankey diagram",
+        "swimlane" => "swimlane diagram",
+        "timeline" => "timeline",
+        "treemap" => "treemap",
+        "treeView" => "tree view",
+        "usecase" => "use case diagram",
+        "venn" => "venn diagram",
+        "xychart" => "XY chart",
+        "yaml" => "YAML diagram",
         "zenuml" => "ZenUML diagram",
-        _ => return None,
+        _ => match word.to_ascii_lowercase().as_str() {
+            "ishikawa" => "ishikawa diagram",
+            "railroad" | "railroad-ebnf" | "railroad-abnf" | "railroad-peg" => "railroad diagram",
+            "wardley" => "wardley map",
+            _ => return None,
+        },
     })
 }
 
@@ -189,16 +209,9 @@ mod tests {
         pie
     }
 
-    fn kind_of(input: &str) -> SyntaxKind {
-        match parse(input).unwrap_err() {
-            Error::Syntax { kind, .. } => kind,
-            e => panic!("expected a fault of the source, got {e:?}"),
-        }
-    }
-
     #[test]
-    fn leading_bom_is_stripped() {
-        assert_eq!(parse("\u{feff}pie\n\"A\" : 1\n").unwrap().kind(), Kind::Pie);
+    fn a_byte_order_mark_is_passed() {
+        assert_eq!(pie("\u{feff}pie\n\"A\" : 1\n"), pie("pie\n\"A\" : 1\n"));
     }
 
     #[test]
@@ -225,30 +238,25 @@ mod tests {
     }
 
     #[test]
-    fn classifies_invalid_number() {
-        assert_eq!(
-            kind_of("pie\n\"A\" : not-a-number\n"),
-            SyntaxKind::InvalidNumber
-        );
+    fn a_fault_has_its_kind() {
+        for (source, wanted) in [
+            ("pie\n\"A\" : many\n", SyntaxKind::InvalidNumber),
+            ("pie\n : 3\n", SyntaxKind::Malformed),
+            ("pie slices\n", SyntaxKind::UnknownStatement),
+        ] {
+            let fault = parse(source).unwrap_err();
+            assert!(
+                matches!(fault, Error::Syntax { kind, .. } if kind == wanted),
+                "{source:?}: {fault:?}"
+            );
+        }
     }
 
     #[test]
-    fn classifies_malformed_statement() {
-        assert_eq!(kind_of("pie\n : 3\n"), SyntaxKind::Malformed);
-    }
-
-    #[test]
-    fn classifies_unknown_statement() {
-        assert_eq!(kind_of("pie chart\n"), SyntaxKind::UnknownStatement);
-    }
-
-    #[test]
-    fn pie_config_reaches_diagram() {
-        let src = "%%{init: {\"pie\": {\"textPosition\": 0.2, \"donutHole\": 0.5, \"legendPosition\": \"bottom\"}}}%%\npie\n\"A\": 1\n";
-        let p = pie(src);
-        assert_eq!(p.text_position, Some(0.2));
-        assert_eq!(p.donut_hole, Some(0.5));
-        assert_eq!(p.legend_position.as_deref(), Some("bottom"));
+    fn a_pie_gets_its_config() {
+        let pie = pie("%%{init: {'pie': {'donutHole': 0.4, 'textPosition': 0.6, 'legendPosition': 'top'}}}%%\npie\n\"A\" : 1\n");
+        assert_eq!((pie.donut_hole, pie.text_position), (Some(0.4), Some(0.6)));
+        assert_eq!(pie.legend_position.as_deref(), Some("top"));
     }
 
     #[test]
@@ -328,11 +336,27 @@ mod tests {
         );
     }
 
+    /// A word of each type in Mermaid's list (`detectors.gen.ts`, read on
+    /// 02/01/2027), in its order, without the pie.
+    #[test]
+    fn each_type_of_mermaid_has_a_name() {
+        let words = "flowchart-elk mindmap architecture-beta agentflow-beta c4-beta C4Context \
+            kanban classDiagram-v2 erDiagram gantt info requirementDiagram sequenceDiagram \
+            swimlane-beta graph timeline gitGraph: stateDiagram-v2 journey quadrantChart \
+            sankey-beta packet-beta xychart-beta block-beta eventmodeling treeView-beta \
+            radar-beta Ishikawa-beta treemap-beta railroad-beta Railroad-EBNF railroad-abnf-beta \
+            railroad-peg venn-beta Wardley-beta cynefin-beta usecase-beta json-beta yaml zenuml";
+        for word in words.split_whitespace() {
+            let error = parse(&format!("{word}\n")).unwrap_err();
+            assert!(matches!(error, Error::NotDrawn(_)), "{word}: {error}");
+        }
+    }
+
     #[test]
     fn an_unknown_first_word_is_answered_cut() {
         assert_eq!(
-            parse("venn\n").unwrap_err(),
-            Error::UnknownType("venn".to_string())
+            parse("vena\n").unwrap_err(),
+            Error::UnknownType("vena".to_string())
         );
         let long = "é".repeat(500);
         assert_eq!(

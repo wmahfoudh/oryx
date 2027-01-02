@@ -107,12 +107,12 @@ fn read_yaml(lines: &[Line<'_>], meta: &mut Meta) {
 /// Gives a value of the front matter its place: the title, or a key of
 /// the config.
 fn set(meta: &mut Meta, dotted: String, value: String) {
-    if dotted == "title" {
-        meta.title = Some(value);
-    } else if let Some(key) = dotted.strip_prefix("config.") {
-        if key.len() <= KEY_MOST {
+    match dotted.strip_prefix("config.") {
+        Some(key) if key.len() <= KEY_MOST => {
             meta.config.insert(key.to_string(), value);
         }
+        None if dotted == "title" => meta.title = Some(value),
+        _ => {}
     }
 }
 
@@ -167,15 +167,10 @@ fn block_text(lines: &[Line<'_>], folded: bool) -> String {
 }
 
 /// The text without the pair of quotes around it, double or single.
-fn unquote_any(s: &str) -> &str {
-    let s = s.trim();
-    let mut chars = s.chars();
-    if let (Some(first), Some(last)) = (chars.next(), chars.next_back()) {
-        if first == last && (first == '"' || first == '\'') {
-            return &s[1..s.len() - 1];
-        }
-    }
-    s
+fn unquote_any(text: &str) -> &str {
+    let text = text.trim();
+    let inside = |quote| text.strip_prefix(quote)?.strip_suffix(quote);
+    inside('"').or_else(|| inside('\'')).unwrap_or(text)
 }
 
 #[cfg(test)]

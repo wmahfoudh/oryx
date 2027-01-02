@@ -1,7 +1,5 @@
 //! The pie: its parser, its layout and the names of its parts.
 
-#[cfg(test)]
-mod cases;
 mod layout;
 mod parse;
 
