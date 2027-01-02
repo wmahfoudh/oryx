@@ -9,6 +9,7 @@ use super::{
     lay_out, places, Boxed, Dir, Graph, Group, Item, Layout, Line, Place, Route, Routing, Work,
 };
 use crate::error::{Error, Limit};
+use crate::graph::CORNER;
 use crate::limits::Limits;
 
 /// Reads a graph, a line of text for each of its parts:
@@ -55,6 +56,8 @@ fn graph(text: &str) -> Graph {
                     width: number(2).unwrap_or(100.0),
                     height: number(3).unwrap_or(40.0),
                     group: None,
+                    clear: (CORNER, CORNER),
+                    grows: (true, true),
                     decision: kind == "choice",
                 });
                 Item::Box(graph.boxes.len() - 1)
@@ -575,6 +578,8 @@ fn random_graph(seed: u64, most: usize) -> Graph {
             width: 30.0 + r.under(150) as f64,
             height: if decision { 50.0 } else { 32.0 } + r.under(50) as f64,
             group,
+            clear: (CORNER, CORNER),
+            grows: (true, true),
             decision,
         });
     }
@@ -673,6 +678,8 @@ fn time_of_the_largest() {
         width: 100.0,
         height: 40.0,
         group: None,
+        clear: (CORNER, CORNER),
+        grows: (true, true),
         decision: false,
     };
     let join = |from: usize, to: usize| Line {
@@ -1204,6 +1211,41 @@ fn a_box_grows_for_its_lines() {
     assert_eq!(width(60, "box", 30.0), 200.0);
     assert_eq!(width(60, "box", 260.0), 260.0);
     assert_eq!(width(8, "choice", 60.0), 60.0);
+}
+
+/// The lines of a round box meet it near its middle, and it keeps its
+/// size.
+#[test]
+fn a_shape_says_where_its_lines_meet_it() {
+    for (dir, size) in [(Dir::TB, (100.0, 60.0)), (Dir::LR, (60.0, 100.0))] {
+        let mut text = "TB\nbox a 100 60\n".to_string();
+        for i in 0..9 {
+            text += &format!("box b{i} 30\na -> b{i}\n");
+        }
+        let mut graph = graph(&text);
+        graph.dir = dir;
+        graph.boxes[0].width = size.0;
+        graph.boxes[0].height = size.1;
+        graph.boxes[0].clear = (30.0, 30.0);
+        graph.boxes[0].grows = (false, false);
+        let layout = places(&graph);
+        let place = layout.boxes[0];
+        assert_eq!((f64::from(place.width), f64::from(place.height)), size);
+        let (x, y) = middle(&place);
+        for line in &layout.lines {
+            let (px, py) = line.points[0];
+            let off = if dir == Dir::TB { px - x } else { py - y };
+            assert!(off.abs() <= 20.1, "{dir:?}: {off}");
+        }
+        graph.boxes[0].grows = (true, true);
+        let place = places(&graph).boxes[0];
+        let side = if dir == Dir::TB {
+            place.width
+        } else {
+            place.height
+        };
+        assert_eq!(side, 8.0 * 8.0 + 60.0, "{dir:?}");
+    }
 }
 
 /// Separate pieces go to the next row at a fixed width.

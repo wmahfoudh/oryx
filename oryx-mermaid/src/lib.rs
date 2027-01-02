@@ -36,7 +36,9 @@
 //! ```
 
 mod color;
+mod ends;
 mod error;
+mod flowchart;
 mod graph;
 mod label;
 mod limits;
@@ -45,7 +47,10 @@ mod parse;
 mod pie;
 #[cfg(test)]
 mod print;
+mod route;
 mod shape;
+mod shapes;
+mod style;
 
 pub use error::{Error, Limit, SyntaxKind};
 pub use limits::Limits;
@@ -60,6 +65,7 @@ pub const TEXT_SIZE: f32 = label::BASE_SIZE as f32;
 /// A type of diagram the crate draws.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
+    Flowchart,
     Pie,
 }
 
@@ -104,11 +110,12 @@ impl KindPart {
 
 impl Kind {
     /// Each type the crate draws.
-    pub const ALL: &'static [Kind] = &[Kind::Pie];
+    pub const ALL: &'static [Kind] = &[Kind::Flowchart, Kind::Pie];
 
     /// The name of the type, one word in lower case.
     pub fn name(self) -> &'static str {
         match self {
+            Kind::Flowchart => "flowchart",
             Kind::Pie => "pie",
         }
     }
@@ -118,6 +125,7 @@ impl Kind {
     /// ([`Ink::part`]).
     pub fn parts(self) -> &'static [KindPart] {
         match self {
+            Kind::Flowchart => flowchart::PARTS,
             Kind::Pie => pie::PARTS,
         }
     }
@@ -127,6 +135,7 @@ impl Parsed {
     /// Lays the diagram out with the host's measurer.
     pub fn draw(&self, measure: &dyn Measure, limits: &Limits) -> Result<Drawing, Error> {
         match &self.diagram {
+            parse::Diagram::Flowchart(chart) => flowchart::draw(chart, measure, limits),
             parse::Diagram::Pie(pie) => pie::draw(pie, measure, limits),
         }
     }
@@ -194,6 +203,10 @@ mod tests {
     /// Sources whose drawings have each part of a type.
     fn sources(kind: Kind) -> Vec<String> {
         match kind {
+            Kind::Flowchart => {
+                let source = "---\ntitle: T\n---\ngraph TD\nsubgraph g\na -- w --> b\nend\n";
+                vec![source.to_string()]
+            }
             Kind::Pie => {
                 let entries = (0..30).map(|i| format!("\"s{i}\" : {}\n", i + 1));
                 vec![

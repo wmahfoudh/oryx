@@ -20,6 +20,15 @@
 #
 # diagram part             fill                                         line                text
 
+# A shape of a flowchart has the same look whatever it is: a decision is
+# not louder than a step. A group is quieter than what is in it. The fill
+# of a line is the one of its arrowhead.
+
+flowchart box              blocks.code_bg                               headings.h2         text.body
+flowchart line             syntax.comment                               syntax.comment      text.body
+flowchart group            blocks.quote_bg                              blocks.table_border text.body
+flowchart title            -                                            -                   text.body
+
 # A pie has six colors, the five alerts and a gray, at full strength or
 # close to it. The first five slices are the alerts: note, warning,
 # important, tip, caution. The sixth is the gray. Slices 7 to 12 are the

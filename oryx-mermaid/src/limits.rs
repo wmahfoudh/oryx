@@ -7,7 +7,8 @@
 pub struct Limits {
     /// The bytes of the source.
     pub source: usize,
-    /// The nodes of the diagram: the slices of a pie.
+    /// The nodes of the diagram: the slices of a pie, the boxes of a
+    /// flowchart.
     pub nodes: usize,
     /// The lines of a graph. A source can ask for many in a few
     /// characters: `a & b --> c & d` has four.
@@ -23,7 +24,7 @@ impl Default for Limits {
         Limits {
             source: 256 * 1024,
             nodes: 1_000,
-            lines: 1_000,
+            lines: 500,
             depth: 100,
             shapes: 20_000,
         }

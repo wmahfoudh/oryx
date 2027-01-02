@@ -1003,6 +1003,22 @@ mod tests {
     /// type: each part of the type that has a text is in them.
     fn sources(kind: Kind) -> Vec<String> {
         match kind {
+            // The author fills a box, a group around words and a title
+            // with dark and light colors, and leaves the texts to Oryx.
+            Kind::Flowchart => {
+                let groups = ["#200000", "#fffde0", "#777", "none"].iter().enumerate();
+                let groups = groups.map(|(at, fill)| {
+                    format!(
+                        "subgraph g{at} [Group {at}]\na{at}[Box] -- words --> b{at}((Two))\n\
+                         c{at}[Plain] -.-> d{at}{{Three}}\nend\n\
+                         style g{at} fill:{fill}\nstyle a{at} fill:{fill}\nstyle c{at} fill:none\n"
+                    )
+                });
+                vec![format!(
+                    "---\ntitle: A title\n---\nflowchart TD\n{}x -- over --> y\n",
+                    groups.collect::<String>()
+                )]
+            }
             Kind::Pie => vec![
                 (1..=12).fold("pie title Twelve\n".to_string(), |text, slice| {
                     text + &format!("\"Slice {slice}\" : 1\n")

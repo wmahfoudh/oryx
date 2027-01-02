@@ -9,7 +9,7 @@
 use super::flat::IN_LINE;
 use super::groups::{CEdge, CNode, Stop};
 use super::math::{max, min};
-use super::{Laid, Line, CORNER, LEAST_PITCH};
+use super::{Laid, Line, LEAST_PITCH};
 
 /// How far an end moves along its side to remove a step. Further, it
 /// would be too far from the middle of the side.
@@ -25,6 +25,10 @@ const LABEL_CLEAR: f64 = 4.0;
 const SAME: f64 = 1e-6;
 /// How many times the lines are gone over.
 const PASSES: usize = 3;
+/// The legs up to which the steps are removed. The webs of 100 lines
+/// that were tried have 1,400 at most. In one with more than this nobody
+/// follows a line, and its steps take seconds to remove.
+const MAX_LEGS: usize = 4000;
 
 /// A leg of a line, or a box: from its top left to its bottom right.
 #[derive(Clone, Copy, Debug)]
@@ -52,6 +56,22 @@ impl Rect {
             right: max(a.x, b.x),
             bottom: max(a.y, b.y),
         }
+    }
+
+    /// The rectangle around some others. Around none, it meets nothing.
+    fn all<'a>(rects: impl IntoIterator<Item = &'a Rect>) -> Rect {
+        let none = Rect {
+            left: f64::INFINITY,
+            top: f64::INFINITY,
+            right: f64::NEG_INFINITY,
+            bottom: f64::NEG_INFINITY,
+        };
+        rects.into_iter().fold(none, |all, rect| Rect {
+            left: min(all.left, rect.left),
+            top: min(all.top, rect.top),
+            right: max(all.right, rect.right),
+            bottom: max(all.bottom, rect.bottom),
+        })
     }
 
     fn meets(&self, other: &Rect, room: f64) -> bool {
@@ -87,6 +107,15 @@ impl Rect {
 
     fn is_upright(&self) -> bool {
         self.right - self.left < SAME
+    }
+
+    /// From its left to its right, or from its top to its bottom.
+    fn extent(&self, across: bool) -> (f64, f64) {
+        if across {
+            (self.left, self.right)
+        } else {
+            (self.top, self.bottom)
+        }
     }
 }
 
@@ -168,17 +197,147 @@ impl CEdge {
     }
 }
 
+/// A line as the others see it: its legs, the box of its label, and the
+/// rectangle around them.
+struct Seen {
+    legs: Vec<Rect>,
+    label: Option<Rect>,
+    around: Rect,
+}
+
+impl Seen {
+    fn of(e: &CEdge, line: &Line) -> Seen {
+        let legs = e.route.windows(2).map(|p| Rect::leg(&p[0], &p[1]));
+        let legs: Vec<Rect> = legs.collect();
+        let label = line.label;
+        let label = label.map(|(w, h)| Rect::around(e.label_x, e.label_y, w, h));
+        let around = Rect::all(legs.iter().chain(&label));
+        Seen {
+            legs,
+            label,
+            around,
+        }
+    }
+
+    /// Whether something of the line can touch what is in a rectangle.
+    fn is_near(&self, area: &Rect) -> bool {
+        self.around.meets(area, max(LEAST_PITCH, LABEL_CLEAR))
+    }
+}
+
+/// The legs of all the lines that go one way, the upright ones by their
+/// place across and the level ones by their place down, each with its
+/// line. A large graph has thousands of legs, and a leg is near a few.
+struct Sorted {
+    upright: bool,
+    legs: Vec<(Rect, usize)>,
+    /// How far a leg goes from its place: nothing, for a right angle.
+    thick: f64,
+}
+
+impl Sorted {
+    fn new(upright: bool, seen: &[Seen]) -> Sorted {
+        let mut out = Sorted {
+            upright,
+            legs: Vec::new(),
+            thick: 0.0,
+        };
+        for (line, seen) in seen.iter().enumerate() {
+            out.extend(line, seen);
+        }
+        out.sort();
+        out
+    }
+
+    fn extend(&mut self, line: usize, seen: &Seen) {
+        let own = seen
+            .legs
+            .iter()
+            .filter(|leg| leg.is_upright() == self.upright);
+        for leg in own {
+            let (from, to) = leg.extent(self.upright);
+            self.thick = max(self.thick, to - from);
+            self.legs.push((*leg, line));
+        }
+    }
+
+    fn sort(&mut self) {
+        let place = |leg: &(Rect, usize)| leg.0.extent(self.upright).0;
+        self.legs.sort_by(|a, b| place(a).total_cmp(&place(b)));
+    }
+
+    /// Takes the legs of a line that changed.
+    fn replace(&mut self, line: usize, seen: &Seen) {
+        self.legs.retain(|leg| leg.1 != line);
+        self.extend(line, seen);
+        self.sort();
+    }
+
+    /// The legs that meet a rectangle with some room, but those of a line.
+    fn meeting<'a>(
+        &'a self,
+        area: &'a Rect,
+        room: f64,
+        but: usize,
+    ) -> impl Iterator<Item = &'a Rect> + 'a {
+        let (from, to) = area.extent(self.upright);
+        let place = |leg: &(Rect, usize)| leg.0.extent(self.upright).0;
+        let first = self
+            .legs
+            .partition_point(|leg| place(leg) < from - room - self.thick);
+        self.legs[first..]
+            .iter()
+            .take_while(move |leg| place(leg) <= to + room)
+            .filter(move |(leg, line)| *line != but && leg.meets(area, room))
+            .map(|(leg, _)| leg)
+    }
+}
+
+/// All the lines as they are while they are gone over.
+struct Others {
+    lines: Vec<Seen>,
+    uprights: Sorted,
+    levels: Sorted,
+}
+
+impl Others {
+    fn of(laid: &Laid, lines: &[Line]) -> Others {
+        let lines = laid.edges.iter().zip(lines);
+        let lines: Vec<Seen> = lines.map(|(e, line)| Seen::of(e, line)).collect();
+        Others {
+            uprights: Sorted::new(true, &lines),
+            levels: Sorted::new(false, &lines),
+            lines,
+        }
+    }
+
+    fn change(&mut self, line: usize, seen: Seen) {
+        self.uprights.replace(line, &seen);
+        self.levels.replace(line, &seen);
+        self.lines[line] = seen;
+    }
+
+    /// The legs that go as a leg does, or those that go across it.
+    fn legs(&self, upright: bool) -> &Sorted {
+        if upright {
+            &self.uprights
+        } else {
+            &self.levels
+        }
+    }
+}
+
 /// The line a change is tried on.
 struct Tried<'a> {
     laid: &'a Laid,
-    lines: &'a [Line],
+    others: &'a Others,
     line: usize,
     /// The groups around its two ends: it goes through their borders.
     around: Vec<usize>,
 }
 
 impl<'a> Tried<'a> {
-    fn new(laid: &'a Laid, lines: &'a [Line], line: usize) -> Tried<'a> {
+    fn new(laid: &'a Laid, others: &'a Others, line: usize) -> Tried<'a> {
         let e = &laid.edges[line];
         let mut around = vec![e.src, e.dst];
         for end in [e.src, e.dst] {
@@ -190,7 +349,7 @@ impl<'a> Tried<'a> {
         }
         Tried {
             laid,
-            lines,
+            others,
             line,
             around,
         }
@@ -201,14 +360,16 @@ impl<'a> Tried<'a> {
     /// `more` is how many more crossings are accepted.
     /// `label` is how far the label of the line moves with them.
     fn is_clear(&self, legs: &[Rect], was: &[Rect], label: (f64, f64), more: usize) -> bool {
-        let boxes = self.laid.nodes.iter().enumerate();
-        let clear = boxes
-            .filter(|(i, _)| !self.around.contains(i))
-            .all(|(_, node)| {
-                let rect = Rect::around(node.x, node.y, node.w, node.h);
-                !legs.iter().any(|leg| leg.meets(&rect, BOX_CLEAR))
-            });
-        if !clear {
+        // One test with the rectangle around the legs passes over what is
+        // far from all of them, a box, a line or a leg.
+        let area = Rect::all(legs);
+        let touched = self.laid.nodes.iter().enumerate().any(|(i, node)| {
+            let rect = Rect::around(node.x, node.y, node.w, node.h);
+            area.meets(&rect, BOX_CLEAR)
+                && legs.iter().any(|leg| leg.meets(&rect, BOX_CLEAR))
+                && !self.around.contains(&i)
+        });
+        if touched {
             return false;
         }
         let e = &self.laid.edges[self.line];
@@ -240,49 +401,42 @@ impl<'a> Tried<'a> {
                 return false;
             }
         }
-        let (mut crossed, mut did_cross) = (0, 0);
-        for (i, other) in self.laid.edges.iter().enumerate() {
-            if let Some((w, h)) = self.lines[i].label {
-                // The room of a label reaches to its line.
-                let (rect, room) = if i == self.line {
-                    (own, -2.0 * IN_LINE)
-                } else {
-                    (
-                        Rect::around(other.label_x, other.label_y, w, h),
-                        LABEL_CLEAR,
-                    )
-                };
-                let covered = moved && i != self.line && own.meets(&rect, 0.0);
-                if covered || legs.iter().any(|leg| leg.meets(&rect, room)) {
-                    return false;
-                }
-            }
-            if i == self.line {
-                continue;
-            }
-            if moved {
-                let cuts = |pair: &[Stop]| Rect::leg(&pair[0], &pair[1]).meets(&own, 0.0);
-                if other.route.windows(2).any(cuts) {
-                    return false;
-                }
-            }
-            for pair in other.route.windows(2) {
-                let rect = Rect::leg(&pair[0], &pair[1]);
-                for leg in legs {
-                    if leg.is_upright() == rect.is_upright() {
-                        if leg.meets(&rect, LEAST_PITCH - SAME) {
-                            return false;
-                        }
-                    } else {
-                        crossed += usize::from(leg.meets(&rect, 0.0));
-                    }
-                }
-                let crosses =
-                    |leg: &&Rect| leg.is_upright() != rect.is_upright() && leg.meets(&rect, 0.0);
-                did_cross += was.iter().filter(crosses).count();
-            }
+        // The room of a label reaches to its line.
+        let has_label = self.others.lines[self.line].label.is_some();
+        if has_label && legs.iter().any(|leg| leg.meets(&own, -2.0 * IN_LINE)) {
+            return false;
         }
-        crossed <= did_cross + more
+        let own = moved.then_some(own);
+        let area = Rect::all(legs.iter().chain(&own));
+        let lines = self.others.lines.iter().enumerate();
+        let mut near = lines.filter(|(i, other)| *i != self.line && other.is_near(&area));
+        let covers = |rect: &Rect| {
+            own.is_some_and(|own| own.meets(rect, 0.0))
+                || legs.iter().any(|leg| leg.meets(rect, LABEL_CLEAR))
+        };
+        if near.any(|(_, other)| other.label.as_ref().is_some_and(covers)) {
+            return false;
+        }
+        let count = |rect: &Rect, upright: bool, room: f64| {
+            let legs = self.others.legs(upright);
+            legs.meeting(rect, room, self.line).count()
+        };
+        if own.is_some_and(|own| count(&own, true, 0.0) + count(&own, false, 0.0) > 0) {
+            return false;
+        }
+        let beside = |leg: &Rect| {
+            let legs = self.others.legs(leg.is_upright());
+            let mut beside = legs.meeting(leg, LEAST_PITCH - SAME, self.line);
+            beside.next().is_some()
+        };
+        if legs.iter().any(beside) {
+            return false;
+        }
+        let crossed = |legs: &[Rect]| -> usize {
+            let crossed = legs.iter().map(|leg| count(leg, !leg.is_upright(), 0.0));
+            crossed.sum()
+        };
+        crossed(legs) <= crossed(was) + more
     }
 
     /// Whether an end of the line can move along its side to a point.
@@ -296,7 +450,7 @@ impl<'a> Tried<'a> {
         } else {
             (to.y - node.y, node.h)
         };
-        if off.abs() > side / 2.0 - CORNER {
+        if off.abs() > side / 2.0 - node.clear_of(upright) {
             return false;
         }
         let beside = |(i, s): (usize, &Stop)| i != self.line && length(s, to) < LEAST_PITCH - SAME;
@@ -330,11 +484,10 @@ impl<'a> Tried<'a> {
         let near = |rect: &Rect| {
             rect.is_upright() == upright && rect.meets(&leg, LEAST_PITCH - 2.0 * IN_LINE)
         };
-        let others = self.laid.edges.iter().enumerate();
+        let others = self.others.lines.iter().enumerate();
         let beside = others
-            .filter(|&(i, _)| i != self.line)
-            .flat_map(|(_, e)| e.route.windows(2))
-            .map(|pair| Rect::leg(&pair[0], &pair[1]))
+            .filter(|(i, other)| *i != self.line && other.is_near(&leg))
+            .flat_map(|(_, other)| &other.legs)
             .find(|rect| {
                 // They run along each other, and do not only end near.
                 let shared = if upright {
@@ -346,7 +499,7 @@ impl<'a> Tried<'a> {
             })?;
         let e = &self.laid.edges[self.line];
         let words = Rect::around(e.label_x, e.label_y, e.label_w, e.label_h);
-        let mut places = [at(&beside) - LEAST_PITCH, at(&beside) + LEAST_PITCH];
+        let mut places = [at(beside) - LEAST_PITCH, at(beside) + LEAST_PITCH];
         places.sort_by(|a, b| (a - at(&leg)).abs().total_cmp(&(b - at(&leg)).abs()));
         places.into_iter().find_map(|place| {
             let mut out = route.to_vec();
@@ -437,12 +590,13 @@ impl<'a> Tried<'a> {
 /// Moves the ends that are on another line, where their side has room.
 /// Two lines that cross are easier to follow than two that run together.
 pub(super) fn set_apart(laid: &mut Laid, lines: &[Line]) {
+    let mut others = Others::of(laid, lines);
     for line in 0..laid.edges.len() {
         let e = &laid.edges[line];
         if e.src == e.dst {
             continue;
         }
-        let tried = Tried::new(laid, lines, line);
+        let tried = Tried::new(laid, &others, line);
         let change = tried.apart(&e.route, e.src, e.dst).or_else(|| {
             let mut back = e.route.clone();
             back.reverse();
@@ -454,6 +608,7 @@ pub(super) fn set_apart(laid: &mut Laid, lines: &[Line]) {
         if let Some(mut change) = change {
             tidy(&mut change.route);
             laid.edges[line].change(change);
+            others.change(line, Seen::of(&laid.edges[line], &lines[line]));
         }
     }
 }
@@ -464,14 +619,20 @@ pub(super) fn straighten(laid: &mut Laid, lines: &[Line]) {
     for e in laid.edges.iter_mut() {
         tidy(&mut e.route);
     }
+    let legs: usize = laid.edges.iter().map(|e| e.route.len()).sum();
+    if legs > MAX_LEGS {
+        return;
+    }
+    let mut others = Others::of(laid, lines);
     for _ in 0..PASSES {
         let mut moved = false;
         for line in 0..laid.edges.len() {
             if laid.edges[line].src == laid.edges[line].dst {
                 continue;
             }
-            while let Some(change) = shorter(laid, lines, line) {
+            while let Some(change) = shorter(laid, &others, line) {
                 laid.edges[line].change(change);
+                others.change(line, Seen::of(&laid.edges[line], &lines[line]));
                 moved = true;
             }
         }
@@ -482,14 +643,14 @@ pub(super) fn straighten(laid: &mut Laid, lines: &[Line]) {
 }
 
 /// The route of a line with one leg less, if one can be taken away.
-fn shorter(laid: &Laid, lines: &[Line], line: usize) -> Option<Change> {
+fn shorter(laid: &Laid, others: &Others, line: usize) -> Option<Change> {
     let e = &laid.edges[line];
     let route = &e.route;
     let legs = route.len().saturating_sub(1);
     if legs < 3 {
         return None;
     }
-    let tried = Tried::new(laid, lines, line);
+    let tried = Tried::new(laid, others, line);
     let mut back = route.clone();
     back.reverse();
     let try_both = |k: usize| {

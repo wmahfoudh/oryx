@@ -11,9 +11,6 @@
 //! moves the titles of the groups off the lines, and `rows` places the
 //! separate pieces.
 
-// The flowchart is the first type that is a graph. Until it is drawn, no
-// code of the crate but the tests calls the layout.
-#![allow(dead_code)]
 // The steps of the layout go over several lists with one index.
 #![allow(clippy::needless_range_loop)]
 
@@ -27,6 +24,7 @@ mod sides;
 mod tests;
 mod titles;
 
+pub(crate) use flat::ease;
 pub(crate) use groups::{Dir, Stop};
 
 use crate::error::{Error, Limit};
@@ -62,6 +60,11 @@ pub(crate) struct Boxed {
     pub(crate) width: f64,
     pub(crate) height: f64,
     pub(crate) group: Option<usize>,
+    /// The part at each end of a level side, and of an upright one, that
+    /// no line meets: a round corner, a slant.
+    pub(crate) clear: (f64, f64),
+    /// Whether the layout can make it wider, and taller, for its lines.
+    pub(crate) grows: (bool, bool),
     /// Whether its sides are points, as those of a diamond are: the lines
     /// of a side then meet it at its middle, and the lines that leave it
     /// use the sides before the one the flow leaves by.
@@ -153,7 +156,8 @@ pub(crate) struct Layout {
     pub(crate) titles: Vec<Option<(f32, f32)>>,
 }
 
-/// The part at each end of a side that no line meets: the corner is round.
+/// The part at each end of the side of a group that no line meets: the
+/// corner is round.
 const CORNER: f64 = 8.0;
 /// The room between two lines, between a line and the middle of a border,
 /// and around an edge with its bends in a group.
@@ -173,9 +177,6 @@ const LEAST_PITCH: f64 = 8.0;
 const MAX_GROWN: f64 = 200.0;
 /// The width at which the separate pieces of a graph go to the next row.
 const ROW_WIDTH: f64 = 800.0;
-/// The lines up to which a graph is laid out more than once, to use the
-/// sides of its boxes.
-const MAX_SIDED: usize = 500;
 
 /// A graph laid out, before the last steps.
 #[derive(Clone)]
@@ -205,6 +206,7 @@ impl<'a> Work<'a> {
         nodes.extend(graph.boxes.iter().map(|b| CNode {
             w: b.width,
             h: b.height,
+            clear: b.clear,
             parent: inside(b.group),
             ..CNode::default()
         }));
@@ -212,6 +214,7 @@ impl<'a> Work<'a> {
             let (title_w, title_h) = g.title.unwrap_or_default();
             CNode {
                 is_group: true,
+                clear: (CORNER, CORNER),
                 parent: inside(g.group),
                 dir: g.dir,
                 pad_x: GROUP_PAD,
@@ -282,8 +285,9 @@ impl<'a> Work<'a> {
     /// corners.
     fn spread_along(&mut self, i: usize) {
         if !self.graph.boxes[i].decision {
-            let side = across(&self.nodes, self.graph.dir, i).2;
-            self.nodes[i].span = max(0.0, side - 2.0 * CORNER);
+            let (vertical, _, side) = across(&self.nodes, self.graph.dir, i);
+            let clear = self.nodes[i].clear_of(vertical);
+            self.nodes[i].span = max(0.0, side - 2.0 * clear);
         }
     }
 
@@ -322,12 +326,16 @@ impl<'a> Work<'a> {
         let mut grew = false;
         for (i, ends) in ends.iter().enumerate() {
             let most = ends[0].max(ends[1]);
-            if self.graph.boxes[i].decision || most < 2 {
+            let vertical = dir_around(&self.nodes, self.graph.dir, i).is_vertical();
+            let Boxed {
+                decision, grows, ..
+            } = self.graph.boxes[i];
+            if decision || most < 2 || !(if vertical { grows.0 } else { grows.1 }) {
                 continue;
             }
-            let wanted = min((most - 1) as f64 * LEAST_PITCH + 2.0 * CORNER, MAX_GROWN);
-            let vertical = dir_around(&self.nodes, self.graph.dir, i).is_vertical();
             let node = &mut self.nodes[i];
+            let clear = node.clear_of(vertical);
+            let wanted = min((most - 1) as f64 * LEAST_PITCH + 2.0 * clear, MAX_GROWN);
             let side = if vertical { &mut node.w } else { &mut node.h };
             if *side < wanted {
                 *side = wanted;
@@ -345,7 +353,7 @@ impl<'a> Work<'a> {
         if self.grow(&plain) {
             plain = self.run(&Plan::new(self.graph, &self.nodes, None));
         }
-        if self.opt.straight || self.edges.len() > MAX_SIDED {
+        if self.opt.straight {
             return plain;
         }
         let limit = self.crossings(&plain);

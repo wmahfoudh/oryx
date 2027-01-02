@@ -75,6 +75,81 @@ pub(crate) fn lines(label: &str) -> Vec<Vec<Span>> {
         .collect()
 }
 
+/// A word of a line, which no cut of the line parts, and the blanks
+/// after it. A word can have several styles: `<b>bo</b>ld`.
+#[derive(Debug, Default)]
+pub(crate) struct Word {
+    pub spans: Vec<Span>,
+    pub blanks: Vec<Span>,
+}
+
+/// The words of a line. Chinese and Japanese have no blanks, and a line
+/// is cut between two of their characters.
+pub(crate) fn words(line: &[Span]) -> Vec<Word> {
+    let mut words = Vec::new();
+    let mut word = Word::default();
+    let mut last = None;
+    for span in line {
+        for c in span.text.chars() {
+            if is_blank(c) {
+                add(&mut word.blanks, c, span.style);
+            } else {
+                let cut = last.is_some_and(|last| can_part(last, c));
+                if !word.blanks.is_empty() || cut {
+                    words.push(std::mem::take(&mut word));
+                }
+                add(&mut word.spans, c, span.style);
+            }
+            last = Some(c);
+        }
+    }
+    words.push(word);
+    words
+}
+
+/// Adds a character to pieces of text, to the last one when it has the
+/// same style.
+fn add(spans: &mut Vec<Span>, c: char, style: Style) {
+    match spans.last_mut().filter(|last| last.style == style) {
+        Some(last) => last.text.push(c),
+        None => spans.push(Span {
+            text: c.to_string(),
+            style,
+        }),
+    }
+}
+
+/// Whether a line can be cut at a blank. The blanks `#nbsp;` and the one
+/// between a number and its unit keep their two sides together.
+fn is_blank(c: char) -> bool {
+    c.is_whitespace() && !matches!(c, '\u{a0}' | '\u{2007}' | '\u{202f}')
+}
+
+/// Whether a line can be cut between two characters with no blank: next
+/// to one of Chinese or of Japanese, unless the second is a mark that
+/// starts no line or the first one that ends none.
+fn can_part(before: char, after: char) -> bool {
+    let whole = |c: char| {
+        matches!(c, '\u{2e80}'..='\u{312f}' | '\u{31f0}'..='\u{31ff}' | '\u{3400}'..='\u{4dbf}'
+            | '\u{4e00}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{ff01}'..='\u{ff60}'
+            | '\u{20000}'..='\u{3ffff}')
+    };
+    // Closing marks, marks of a sentence, small kana, and the marks that
+    // are drawn on the character before them.
+    const STARTS_NONE: &str = ")]},.!?:;%\u{2026}\u{3001}\u{3002}\u{3005}\u{3009}\u{300b}\u{300d}\
+        \u{300f}\u{3011}\u{3015}\u{3041}\u{3043}\u{3045}\u{3047}\u{3049}\u{3063}\u{3083}\u{3085}\
+        \u{3087}\u{3099}\u{309a}\u{309d}\u{309e}\u{30a1}\u{30a3}\u{30a5}\u{30a7}\u{30a9}\u{30c3}\
+        \u{30e3}\u{30e5}\u{30e7}\u{30fb}\u{30fc}\u{30fd}\u{30fe}\u{ff01}\u{ff05}\u{ff09}\u{ff0c}\
+        \u{ff0e}\u{ff1a}\u{ff1b}\u{ff1f}\u{ff3d}\u{ff5d}";
+    const ENDS_NONE: &str =
+        "([{\u{3008}\u{300a}\u{300c}\u{300e}\u{3010}\u{3014}\u{ff08}\u{ff3b}\u{ff5b}";
+    let joined = matches!(after, '\u{200d}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}');
+    (whole(before) || whole(after))
+        && !joined
+        && !STARTS_NONE.contains(after)
+        && !ENDS_NONE.contains(before)
+}
+
 /// The text between the two backticks of a markdown text, when `label`
 /// is one.
 pub(crate) fn fenced_markdown(label: &str) -> Option<&str> {

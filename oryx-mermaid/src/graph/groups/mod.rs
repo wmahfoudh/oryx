@@ -91,6 +91,9 @@ pub(crate) struct CNode {
     /// How much of a side its edges may spread along, across the flow. 0
     /// keeps them at the middle.
     pub(crate) span: f64,
+    /// The part at each end of a level side, and of an upright one, that
+    /// no edge meets.
+    pub(crate) clear: (f64, f64),
     /// The room its box keeps before it and after it, across the flow of
     /// the level it is in: on its left and its right, or above and below.
     pub(crate) around: (f64, f64),
@@ -100,6 +103,18 @@ pub(crate) struct CNode {
     /// The middle of its box.
     pub(crate) x: f64,
     pub(crate) y: f64,
+}
+
+impl CNode {
+    /// The part at each end of its level sides, or of its upright ones,
+    /// that no edge meets.
+    pub(crate) fn clear_of(&self, level: bool) -> f64 {
+        if level {
+            self.clear.0
+        } else {
+            self.clear.1
+        }
+    }
 }
 
 /// An edge.
@@ -240,10 +255,8 @@ struct Compound<'a> {
     total: CompoundResult,
 }
 
-/// The ports and the edges up to which a graph is laid out more than
-/// once.
+/// The ports up to which a graph is laid out more than once.
 const MAX_ORDERED_PORTS: usize = 400;
-const MAX_ORDERED_EDGES: usize = 500;
 /// The crossings that are accepted over those of the flat layout before
 /// each level is tried with an order of its own.
 const FLAT_SLACK: f64 = 1.5;
@@ -327,7 +340,7 @@ pub(crate) fn compound_layout(
     };
     let ports = c.budget_ports();
     c.assign_edges();
-    c.ordered = ports > 1 && ports <= MAX_ORDERED_PORTS && c.edges.len() <= MAX_ORDERED_EDGES;
+    c.ordered = ports > 1 && ports <= MAX_ORDERED_PORTS;
     // One flat layout of the whole graph gives the order of the nodes and
     // the ports across the groups, when they all flow the same way.
     let flat = c.ordered && levels > 1 && c.order.iter().all(|level| level.dir == root_dir);

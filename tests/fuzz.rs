@@ -1985,6 +1985,101 @@ const MERMAID_LINES: &[&str] = &[
     "\u{feff}pie",
 ];
 
+/// The lines of a flowchart, good and bad: each bracket, each link, the
+/// groups, the styles, the texts that are hard to measure.
+const FLOW_LINES: &[&str] = &[
+    "flowchart TD",
+    "flowchart LR",
+    "graph BT",
+    "graph RL;",
+    "flowchart-elk TB",
+    "flowchart LR\nA --> B",
+    "A",
+    "A --> B",
+    "A --> B --> C --> A",
+    "A --> A",
+    "B ==> D",
+    "C -.-> D",
+    "A --- C",
+    "A ~~~ D",
+    "D --o A",
+    "B x--x C",
+    "A <--> D",
+    "A ------> F",
+    "A & B & C --> D & E & F",
+    "A -->|yes| B",
+    "B -- no --> E",
+    "C == a longer text on a line that is cut ==> E",
+    "D -. \"<b>dotted</b>\" .-> F",
+    "E -->|\"1<br>2<br>3\"| F",
+    "A e1@--> C",
+    "e1@{ animate: true, curve: linear }",
+    "B[Box]",
+    "C(Rounded)",
+    "D([Stadium])",
+    "E[[Subroutine]]",
+    "F[(Database)]",
+    "A((Circle))",
+    "B(((Double circle)))",
+    "C{Is it so?}",
+    "D{{Hexagon}}",
+    "E(-Ellipse-)",
+    "F>Odd]",
+    "A[/Lean right/]",
+    "B[\\Lean left\\]",
+    "C[/Trapezoid\\]",
+    "D[\\Inverted/]",
+    "E@{ shape: diam, label: \"By name\" }",
+    "F@{ shape: manual-file }",
+    "A[\"A label of several words that goes on for quite a while in a box\"]",
+    "B[\"Averyveryveryveryverylongwordwithnoplacetocutitinthemiddleofit\"]",
+    "C{\"1<br>2<br>3<br>4<br>5<br>6<br>7<br>8<br>9\"}",
+    "D((\"`**strong** *slanted*\nand a second line`\"))",
+    "E[\"\"]",
+    "F[\" \"]",
+    "A[\"#quot;q#quot; #9829; #amp; <u>under</u> fa:fa-car $$x^2$$\"]",
+    "B[\"<span style='color:#f00'>red</span> text\"]",
+    "C([\"\u{645}\u{631}\u{62d}\u{628}\u{627} \u{628}\u{627}\u{644}\u{639}\u{627}\u{644}\u{645} Oryx 42 \u{645}\u{631}\u{62d}\u{628}\u{627} \u{628}\u{627}\u{644}\u{639}\u{627}\u{644}\u{645}\"])",
+    "D[\"\u{65e5}\u{672c}\u{8a9e}\u{306e}\u{30e9}\u{30d9}\u{30eb}\u{306f}\u{9577}\u{3044}\u{306e}\u{3067}\u{5207}\u{308a}\u{307e}\u{3059}\"]",
+    "E{{\"e\u{301} \u{1f44d}\u{1f3fd} a\u{200d}b\"}}",
+    "subgraph one\nA --> B\nend",
+    "subgraph two [A group of two]\ndirection LR\nC --> D\nend",
+    "subgraph out\nsubgraph in [\"<b>Inner</b>\"]\nE\nend\nF\nend",
+    "subgraph empty\nend",
+    "one --> two",
+    "two --> A",
+    "empty --> out",
+    "subgraph",
+    "subgraph open",
+    "end",
+    "direction RL",
+    "classDef hot fill:#f96,stroke:#333,stroke-width:4px,color:#fff",
+    "classDef default fill:none,stroke-dasharray:5 5",
+    "classDef wide stroke-width:1e9px,stroke:,fill:nocolor,opacity:-4",
+    "class A,B hot",
+    "class one,C wide;",
+    "A:::hot --> B",
+    "style A fill:#300,stroke:transparent",
+    "style two fill:#111,stroke-width:20px",
+    "style B font-weight:bold,font-style:italic,text-decoration:underline",
+    "linkStyle default stroke:red",
+    "linkStyle 0 stroke-width:12px,stroke-dasharray:0 0",
+    "linkStyle 0,1 interpolate basis stroke:#123",
+    "click A \"https://example.org\" \"A tip\"",
+    "click B call back(1; 2)",
+    "%% a comment",
+    "%%{init: {'flowchart': {'curve': 'basis'}}}%%",
+    "%%{init: {'flowchart': {'curve': 'linear', 'rankSpacing': 0}}}%%",
+    "%%{init: {'flowchart': {'curve': 'step', 'nodeSpacing': 2000, 'wrappingWidth': 0.001}}}%%",
+    "%%{init: {'flowchart': {'minNodeWidth': 900, 'inheritDir': true, 'nodeSpacing': -1}}}%%",
+    "accTitle: A title for readers",
+    "accDescr { one }",
+    "---\ntitle: A title\n---",
+    "",
+    "pie",
+    "\"A\" : 1",
+];
+
 /// The characters a mutated line of a mermaid source takes: the marks
 /// of the grammar and of a label's markup.
 const MERMAID_MARKS: &[char] = &[
@@ -1992,10 +2087,10 @@ const MERMAID_MARKS: &[char] = &[
     ' ', '\t', '\r', '0', '9', 'e', 'b', 'r', 'n',
 ];
 
-/// One line of a mermaid source: a line of `MERMAID_LINES` as it is,
+/// One line of a mermaid source: a line of a list as it is,
 /// with marks added at a random place, or cut at one, and lines of
 /// marks alone. With `wide`, any character can be added too.
-fn mermaid_line(wide: bool) -> impl Strategy<Value = String> {
+fn mermaid_line(lines: &'static [&'static str], wide: bool) -> impl Strategy<Value = String> {
     let marks = prop::collection::vec(prop::sample::select(MERMAID_MARKS), 0..4)
         .prop_map(|marks| marks.into_iter().collect::<String>());
     let more = if wide {
@@ -2016,46 +2111,60 @@ fn mermaid_line(wide: bool) -> impl Strategy<Value = String> {
         at
     };
     prop_oneof![
-        6 => prop::sample::select(MERMAID_LINES).prop_map(str::to_string),
-        3 => (prop::sample::select(MERMAID_LINES), any::<u16>(), more).prop_map(
+        6 => prop::sample::select(lines).prop_map(str::to_string),
+        3 => (prop::sample::select(lines), any::<u16>(), more).prop_map(
             move |(line, at, more)| {
                 let at = place(line, at);
                 format!("{}{more}{}", &line[..at], &line[at..])
             }
         ),
-        1 => (prop::sample::select(MERMAID_LINES), any::<u16>())
+        1 => (prop::sample::select(lines), any::<u16>())
             .prop_map(move |(line, at)| line[..place(line, at)].to_string()),
         1 => prop::collection::vec(prop::sample::select(MERMAID_MARKS), 0..24)
             .prop_map(|marks| marks.into_iter().collect::<String>()),
     ]
 }
 
-/// The lines of `MERMAID_LINES` that a pie reads with no fault, asked
-/// of the crate: a source made of them gives a drawing.
-fn sound_lines() -> Vec<&'static str> {
+/// The lines of a list that a diagram reads with no fault, asked of the
+/// crate: a source made of them gives a drawing. A source with one of
+/// the lines has `first` before it and `last` after it.
+fn sound_lines(lines: &[&'static str], first: &str, last: &str) -> Vec<&'static str> {
     let measure = CountMeasure {
         wild: None,
         tall: false,
         calls: std::cell::Cell::new(0),
     };
-    MERMAID_LINES
+    lines
         .iter()
         .copied()
         .filter(|line| {
-            let source = format!("pie\n{line}\n\"k\" : 1\n");
+            let source = format!("{first}\n{line}\n{last}\n");
             oryx_mermaid::draw(&source, &measure, &oryx_mermaid::Limits::default()).is_ok()
         })
         .collect()
 }
 
-/// A mermaid source. Half are pies that read, with one line of any
-/// kind in one of three: a wrong line refuses a whole pie, and a
+/// A mermaid source, a pie or a flowchart. Half read, with one line of
+/// any kind in one of three: a wrong line refuses a whole diagram, and a
 /// source of lines of any kind seldom has a slice. The lines end as a
 /// file of Linux, of Windows or of an old Mac ends them.
 fn mermaid_source(wide: bool) -> impl Strategy<Value = String> {
+    prop_oneof![
+        source_of(MERMAID_LINES, 6, ("pie", "\"k\" : 1"), wide),
+        source_of(FLOW_LINES, 6, ("flowchart TD", "k --> l"), wide),
+    ]
+}
+
+/// A source of the lines of a list, whose first `heads` can start it.
+fn source_of(
+    list: &'static [&'static str],
+    heads: usize,
+    (first, last): (&str, &str),
+    wide: bool,
+) -> impl Strategy<Value = String> {
     let read = (
-        prop::collection::vec(prop::sample::select(sound_lines()), 0..14),
-        prop::option::weighted(0.33, (mermaid_line(wide), any::<u16>())),
+        prop::collection::vec(prop::sample::select(sound_lines(list, first, last)), 0..14),
+        prop::option::weighted(0.33, (mermaid_line(list, wide), any::<u16>())),
     )
         .prop_map(|(lines, odd)| {
             let mut lines: Vec<String> = lines.into_iter().map(str::to_string).collect();
@@ -2064,10 +2173,10 @@ fn mermaid_source(wide: bool) -> impl Strategy<Value = String> {
             }
             lines
         });
-    let lines = prop_oneof![read, prop::collection::vec(mermaid_line(wide), 0..14)];
-    (0..7usize, lines, 0..4u8).prop_map(|(head, mut lines, ends)| {
-        if head < 6 {
-            lines.insert(0, MERMAID_LINES[head].to_string());
+    let lines = prop_oneof![read, prop::collection::vec(mermaid_line(list, wide), 0..14)];
+    (0..=heads, lines, 0..4u8).prop_map(move |(head, mut lines, ends)| {
+        if head < heads {
+            lines.insert(0, list[head].to_string());
         }
         let end = match ends {
             0 | 1 => "\n",
@@ -2299,14 +2408,13 @@ fn check_mermaid(
 }
 
 /// The fuzzer of `oryx-mermaid` (Task 593): sources made of the lines
-/// of a pie, whole, cut and mixed with any character, under limits and
-/// measurers drawn at random, one of tall text among them. No source
-/// stops the crate. A drawing has
-/// sides and numbers a host can place, inks that name a part, no more
-/// shapes than its limit and, with a measurer that answers as a font
-/// does, each shape inside it. A fault names a line of the source, a
-/// source has one answer, and the measurer is asked a bounded number
-/// of times.
+/// of a pie and of a flowchart, whole, cut and mixed with any
+/// character, under limits and measurers drawn at random, one of tall
+/// text among them. No source stops the crate. A drawing has sides and
+/// numbers a host can place, inks that name a part, no more shapes than
+/// its limit and, with a measurer that answers as a font does, each
+/// shape inside it. A fault names a line of the source, a source has
+/// one answer, and the measurer is asked a bounded number of times.
 #[test]
 #[ignore]
 fn fuzz_mermaid() {
@@ -2598,7 +2706,10 @@ fn fuzz_diagram() {
                 );
                 // The same pixels from another corner. A curve can
                 // differ in a few of them, by the last digit of its
-                // points.
+                // points. A straight side halfway between two samples of
+                // the rasterizer is on one or on the other by that digit
+                // too: a quarter of the coverage, along the whole side.
+                let step = 64 + 8;
                 let (wide, moved) = (one.width() as usize, other.width() as usize);
                 let mut differ = 0;
                 for (row, pixels) in one.pixels().chunks(wide).enumerate() {
@@ -2610,7 +2721,7 @@ fn fuzz_diagram() {
                             a.blue().abs_diff(b.blue()),
                             a.alpha().abs_diff(b.alpha()),
                         ];
-                        differ += usize::from(far.iter().any(|far| *far > 8));
+                        differ += usize::from(far.iter().any(|far| *far > step));
                     }
                 }
                 let most = 20.0 * diagram.scale.max(1.0);
@@ -2630,13 +2741,14 @@ fn fuzz_diagram() {
                         prop_assert_eq!(count("q"), count("Q"), "{:?}", source);
                         // A pie has a path for each slice, and the
                         // labels that are drawn and the caption are
-                        // text. A label of no opacity is not drawn.
+                        // text, or a picture for an emoji of a font of
+                        // pictures. A label of no opacity is not drawn.
                         let labels = diagram
                             .labels()
                             .filter(|label| palette.text(label.ink, label.over).is_some())
                             .count();
                         prop_assert!(count("f") + count("S") + count("B") > 1, "{:?}", source);
-                        prop_assert!(count("BT") > labels, "{:?}", source);
+                        prop_assert!(count("BT") + count("Do") > labels, "{:?}", source);
                     }
                     Err(refused) => prop_assert!(
                         !refused.contains("could not be drawn"),

@@ -78,14 +78,23 @@ pub trait Measure {
     /// break and can be empty.
     fn text(&self, text: &str, size: f32, weight: u16, italic: bool) -> Extent;
 
+    /// Whether a text reads from right to left. A label that is cut into
+    /// lines has one direction, the one of its whole text: a line of it
+    /// can start with a number or with a word of another script.
+    ///
+    /// A host whose texts all read from left to right keeps this answer.
+    fn reads_left(&self, _text: &str) -> bool {
+        false
+    }
+
     /// The pieces of one line at `size`, set as the host's shaper sets
-    /// them. The order of a line is the shaper's: a line read from
-    /// right to left has its first piece at its right end, and a piece
-    /// that holds both directions is in several parts. Each byte of
-    /// each piece is in one part, and a part starts and ends between
-    /// two characters: the crate takes any other answer as none, and
-    /// sets the line as [`left_to_right`] does. A part with no byte is
-    /// left out.
+    /// them. `left` is what `reads_left` answered for the whole text. The
+    /// order of a line is the shaper's: a line read from right to left
+    /// has its first piece at its right end, and a piece that holds both
+    /// directions is in several parts. Each byte of each piece is in one
+    /// part, and a part starts and ends between two characters: the crate
+    /// takes any other answer as none, and sets the line as
+    /// [`left_to_right`] does. A part with no byte is left out.
     ///
     /// The ascent and the descent of the line are those of the extent.
     /// The line is as wide as its extent says, or as far as its parts
@@ -94,7 +103,7 @@ pub trait Measure {
     /// A host whose texts all read from left to right keeps this
     /// answer: the pieces one after the other, each as `text` measures
     /// it.
-    fn line(&self, pieces: &[Piece<'_>], size: f32) -> Row {
+    fn line(&self, pieces: &[Piece<'_>], size: f32, _left: bool) -> Row {
         left_to_right(self, pieces, size)
     }
 }

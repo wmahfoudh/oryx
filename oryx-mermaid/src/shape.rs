@@ -10,7 +10,7 @@ use std::f64::consts::{FRAC_PI_2, TAU};
 use crate::error::{Error, Limit};
 use crate::label::{self, Span};
 use crate::limits::Limits;
-use crate::measure::{left_to_right, Measure, Piece, BOLD, REGULAR};
+use crate::measure::{left_to_right, Extent, Measure, Piece, BOLD, REGULAR};
 use crate::Kind;
 
 /// A color the author of a diagram wrote: red, green, blue, opacity.
@@ -188,9 +188,9 @@ const LARGEST_NUMBER: f32 = 1_000_000.0;
 /// of a path with a miter under this limit.
 pub const MITER: f32 = 4.0;
 
-/// Which point of a line of text an x names. The pie names two of
-/// them. The end is the anchor of the labels at the left of an axis,
-/// kept here so that a type which needs it leaves the canvas as it is.
+/// Which point of a line of text an x names. The end is the anchor of
+/// the labels at the left of an axis, which no type has yet: it is kept
+/// here so that a type which needs it leaves the canvas as it is.
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Across {
@@ -200,9 +200,8 @@ pub(crate) enum Across {
 }
 
 /// Which height of a block of text a y names: its top, its middle, its
-/// bottom, or the baseline of its first line. The pie names two of
-/// them. The top and the bottom are the anchors of a text under or
-/// over a point, kept here as the end of a line is.
+/// bottom, or the baseline of its first line. The top is the anchor of a
+/// text under a point, kept here as the end of a line is.
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Down {
@@ -268,6 +267,13 @@ pub(crate) struct Block {
 }
 
 impl Block {
+    /// The same text over a fill that the author wrote.
+    pub(crate) fn over(&self, over: Option<Color>) -> Block {
+        let mut block = self.clone();
+        block.style.over = over;
+        block
+    }
+
     pub(crate) fn lines(&self) -> usize {
         self.lines.len()
     }
@@ -378,6 +384,19 @@ impl Path {
         }
         self.at = to;
         self.segs.push(Seg::Line { x: to.0, y: to.1 });
+    }
+
+    /// A cubic curve to `to`, with its two control points.
+    pub(crate) fn curve_to(&mut self, a: (f64, f64), b: (f64, f64), to: (f64, f64)) {
+        self.at = self.point(to.0, to.1);
+        self.segs.push(Seg::Cubic {
+            x1: a.0 as f32,
+            y1: a.1 as f32,
+            x2: b.0 as f32,
+            y2: b.1 as f32,
+            x: self.at.0,
+            y: self.at.1,
+        });
     }
 
     /// Appends the arc of the circle of radius `r` around `(cx, cy)`
@@ -509,51 +528,32 @@ impl<'a> Canvas<'a> {
     /// source has it: its line breaks, its codes and its markup are
     /// read here, once, and each piece is measured once.
     pub(crate) fn block(&self, content: &str, style: &TextStyle) -> Block {
+        self.wrapped(content, style, f64::INFINITY)
+    }
+
+    /// The same for a text whose lines are cut between two words when
+    /// they are wider than `most`. A word that is wider is whole.
+    pub(crate) fn wrapped(&self, content: &str, style: &TextStyle, most: f64) -> Block {
         let (mut ascent, mut descent, mut width) = (0.0f64, 0.0f64, 0.0f64);
-        let size = style.size as f32;
-        let lines: Vec<BlockLine> = label::lines(content)
-            .into_iter()
-            .map(|spans| {
-                let pieces: Vec<Piece<'_>> = spans
-                    .iter()
-                    .map(|span| Piece {
-                        text: &span.text,
-                        weight: style.weight_of(span),
-                        italic: style.italic || span.style.italic,
-                    })
-                    .collect();
-                // The order of a line is the host's. An answer that
-                // cannot be placed is taken as none.
-                let row = self
-                    .measure
-                    .line(&pieces, size)
-                    .placed(&pieces)
-                    .unwrap_or_else(|| left_to_right(self.measure, &pieces, size));
-                ascent = ascent.max(f64::from(row.extent.ascent));
-                descent = descent.max(f64::from(row.extent.descent));
-                width = width.max(f64::from(row.extent.width));
-                let parts = row
-                    .parts
-                    .iter()
-                    .map(|part| {
-                        let span = &spans[part.piece];
-                        BlockPart {
-                            span: Span {
-                                text: span.text[part.bytes.clone()].to_string(),
-                                style: span.style,
-                            },
-                            x: f64::from(part.x),
-                            width: f64::from(part.width),
-                            tag: part.tag,
-                        }
-                    })
-                    .collect();
-                BlockLine {
-                    parts,
-                    width: f64::from(row.extent.width),
+        let mut lines = Vec::new();
+        let mut add = |(line, extent): (BlockLine, Extent)| {
+            ascent = ascent.max(f64::from(extent.ascent));
+            descent = descent.max(f64::from(extent.descent));
+            width = width.max(line.width);
+            lines.push(line);
+        };
+        for spans in label::lines(content) {
+            let text: String = spans.iter().map(|span| span.text.as_str()).collect();
+            let left = self.measure.reads_left(&text);
+            let whole = self.line(&spans, style, left);
+            if whole.0.width <= most {
+                add(whole);
+            } else {
+                for spans in self.cut(&spans, style, most) {
+                    add(self.line(&spans, style, left));
                 }
-            })
-            .collect();
+            }
+        }
         let pitch = label::line_height(style.size).max(ascent + descent);
         Block {
             height: ascent + descent + (lines.len() as f64 - 1.0) * pitch,
@@ -564,6 +564,91 @@ impl<'a> Canvas<'a> {
             descent,
             pitch,
         }
+    }
+
+    /// A line of a text, as the host's measurer sets it.
+    fn line(&self, spans: &[Span], style: &TextStyle, left: bool) -> (BlockLine, Extent) {
+        let size = style.size as f32;
+        let pieces: Vec<Piece<'_>> = spans
+            .iter()
+            .map(|span| Piece {
+                text: &span.text,
+                weight: style.weight_of(span),
+                italic: style.italic || span.style.italic,
+            })
+            .collect();
+        // The order of a line is the host's. An answer that cannot be
+        // placed is taken as none.
+        let row = self
+            .measure
+            .line(&pieces, size, left)
+            .placed(&pieces)
+            .unwrap_or_else(|| left_to_right(self.measure, &pieces, size));
+        let parts = row
+            .parts
+            .iter()
+            .map(|part| {
+                let span = &spans[part.piece];
+                BlockPart {
+                    span: Span {
+                        text: span.text[part.bytes.clone()].to_string(),
+                        style: span.style,
+                    },
+                    x: f64::from(part.x),
+                    width: f64::from(part.width),
+                    tag: part.tag,
+                }
+            })
+            .collect();
+        let line = BlockLine {
+            parts,
+            width: f64::from(row.extent.width),
+        };
+        (line, row.extent)
+    }
+
+    /// A line cut between its words: each part has as many as go in
+    /// `most`, and one at least. The blanks at a cut are left out.
+    fn cut(&self, spans: &[Span], style: &TextStyle, most: f64) -> Vec<Vec<Span>> {
+        let width = |spans: &[Span]| {
+            let widths = spans.iter().map(|span| {
+                let italic = style.italic || span.style.italic;
+                let weight = style.weight_of(span);
+                let size = style.size as f32;
+                let extent = self.measure.text(&span.text, size, weight, italic);
+                f64::from(extent.clean().width)
+            });
+            widths.sum::<f64>()
+        };
+        let mut lines = Vec::new();
+        let (mut line, mut reach): (Vec<Span>, f64) = (Vec::new(), 0.0);
+        let mut blanks: Vec<Span> = Vec::new();
+        for word in label::words(spans) {
+            let (wide, gap) = (width(&word.spans), width(&blanks));
+            if !line.is_empty() && reach + gap + wide > most {
+                lines.push(std::mem::take(&mut line));
+                reach = 0.0;
+            } else {
+                line.append(&mut blanks);
+                reach += gap;
+            }
+            line.extend(word.spans);
+            reach += wide;
+            blanks = word.blanks;
+        }
+        lines.push(line);
+        // Two pieces in one style are one piece, which the host shapes
+        // whole.
+        for line in &mut lines {
+            line.dedup_by(|next, last| {
+                let same = next.style == last.style;
+                if same {
+                    last.text.push_str(&next.text);
+                }
+                same
+            });
+        }
+        lines
     }
 
     /// Draws a block of text from left to right. `across` says which
@@ -1202,7 +1287,7 @@ mod tests {
             ByCount.text(text, size, weight, italic)
         }
 
-        fn line(&self, pieces: &[Piece<'_>], _: f32) -> Row {
+        fn line(&self, pieces: &[Piece<'_>], _: f32, _: bool) -> Row {
             (self.0)(pieces)
         }
     }
@@ -1374,6 +1459,84 @@ mod tests {
         assert!(close(width(0.0), 21.0), "{}", width(0.0));
         // A width past the parts is the host's.
         assert!(close(width(30.0), 30.0), "{}", width(30.0));
+    }
+
+    /// The lines of a text of size 10 in a width, where a letter is 5
+    /// wide.
+    fn wrapped(text: &str, most: f64) -> Vec<String> {
+        let block = framed(&ByCount).wrapped(text, &style(10.0), most);
+        let line = |line: &BlockLine| {
+            let parts = line.parts.iter().map(|part| part.span.text.as_str());
+            parts.collect::<String>()
+        };
+        block.lines.iter().map(line).collect()
+    }
+
+    #[test]
+    fn a_long_line_is_cut_between_its_words() {
+        assert_eq!(wrapped("one two three", 40.0), ["one two", "three"]);
+        assert_eq!(wrapped("one two three", 35.0), ["one two", "three"]);
+        assert_eq!(wrapped("one two three", 34.0), ["one", "two", "three"]);
+        assert_eq!(
+            wrapped("one two<br>three four", 40.0),
+            ["one two", "three", "four"]
+        );
+        // A word wider than the line is whole, and a blank that does not
+        // break a line does not.
+        assert_eq!(wrapped("a wonderful day", 20.0), ["a", "wonderful", "day"]);
+        assert_eq!(wrapped("10#nbsp;km away", 20.0), ["10\u{a0}km", "away"]);
+        assert_eq!(wrapped("", 20.0), [""]);
+        // The blanks between two words are as the author wrote them.
+        assert_eq!(wrapped("a  b  c", 20.0), ["a  b", "c"]);
+    }
+
+    #[test]
+    fn a_word_with_two_styles_is_one_word() {
+        assert_eq!(wrapped("a <b>bo</b>ld word", 25.0), ["a", "bold", "word"]);
+        let block = framed(&ByCount).wrapped("a <b>bold word</b>", &style(10.0), 25.0);
+        let bold = |line: &BlockLine| line.parts.iter().all(|part| part.span.style.bold);
+        let bold: Vec<bool> = block.lines.iter().map(bold).collect();
+        assert_eq!(bold, [false, true, true]);
+    }
+
+    #[test]
+    fn a_text_with_no_blanks_is_cut_between_its_characters() {
+        let text = "\u{4e2d}\u{6587}\u{6587}\u{672c}\u{3002}\u{597d}";
+        assert_eq!(
+            wrapped(text, 20.0),
+            ["\u{4e2d}\u{6587}\u{6587}", "\u{672c}\u{3002}\u{597d}"],
+            "a full stop does not start a line"
+        );
+    }
+
+    #[test]
+    fn a_cut_line_has_the_direction_of_its_text() {
+        // A host where a text reads from the right when it starts with an
+        // `R`, and tells it by the tag.
+        struct Reads;
+        impl Measure for Reads {
+            fn text(&self, text: &str, size: f32, weight: u16, italic: bool) -> Extent {
+                ByCount.text(text, size, weight, italic)
+            }
+            fn reads_left(&self, text: &str) -> bool {
+                text.starts_with('R')
+            }
+            fn line(&self, pieces: &[Piece<'_>], size: f32, left: bool) -> Row {
+                let mut row = left_to_right(self, pieces, size);
+                for part in &mut row.parts {
+                    part.tag = u32::from(left);
+                }
+                row
+            }
+        }
+        let canvas = framed(&Reads);
+        let tags = |text: &str| -> Vec<u32> {
+            let block = canvas.wrapped(text, &style(10.0), 20.0);
+            block.lines.iter().map(|line| line.parts[0].tag).collect()
+        };
+        assert_eq!(tags("Rab cde fgh"), [1, 1, 1]);
+        assert_eq!(tags("abc Rde fgh"), [0, 0, 0]);
+        assert_eq!(tags("abc<br>Rde fgh"), [0, 1, 1]);
     }
 
     #[test]

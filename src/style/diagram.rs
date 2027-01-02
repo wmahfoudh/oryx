@@ -817,8 +817,11 @@ mod tests {
             assert_eq!(fault(row), format!("line 2: {what}"));
         }
         // The title's row of the whole table is then a second one.
+        let whole = table_with(&[]);
+        let at = whole.lines().position(|row| row.starts_with("pie title "));
+        let second = format!("line {}: pie title has a row already", at.unwrap() + 3);
         for row in ["pie title - - text.body", "pie title dark - - text.body"] {
-            assert_eq!(fault(row), "line 3: pie title has a row already");
+            assert_eq!(fault(row), second);
         }
     }
 

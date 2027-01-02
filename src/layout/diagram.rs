@@ -18,6 +18,7 @@ use oryx_mermaid::{
     left_to_right, Color, Drawing, Error, Extent, Figure, Ink, Kind, Limit, Limits, Line, Measure,
     Outline, Part, Piece as LinePiece, Row, Seg, Shape, TEXT_SIZE,
 };
+use unicode_bidi::Level;
 
 use super::engine::visual_order;
 use super::metrics::Measures;
@@ -642,7 +643,11 @@ impl Fonts<'_> {
     /// No text is shaped as a line of several styles: the shaper sets
     /// a mark at the wrong side of a right-to-left word of another
     /// style, and walks the styles of the line for each word.
-    fn ordered(&self, pieces: &[LinePiece<'_>], size: f32) -> Option<Row> {
+    ///
+    /// `left` is the direction of the text that the line is a part of. A
+    /// line that is one label reads in the direction of its own first
+    /// letter, so one that would read the other way is set here too.
+    fn ordered(&self, pieces: &[LinePiece<'_>], size: f32, left: bool) -> Option<Row> {
         // The stretches of the line that one face draws: the piece,
         // the bytes of its text, the face.
         let mut stretches = Vec::new();
@@ -653,7 +658,11 @@ impl Fonts<'_> {
                 }
             }
         }
-        if stretches.len() < 2 {
+        if stretches.len() < 2
+            && pieces
+                .iter()
+                .all(|piece| self.reads_left(piece.text) == left)
+        {
             return None;
         }
 
@@ -666,7 +675,8 @@ impl Fonts<'_> {
             starts.push(joined.len());
             joined.push_str(&shapable(piece.text));
         }
-        let bidi = unicode_bidi::BidiInfo::new(&joined, None);
+        let level = if left { Level::rtl() } else { Level::ltr() };
+        let bidi = unicode_bidi::BidiInfo::new(&joined, Some(level));
         let [paragraph] = bidi.paragraphs.as_slice() else {
             return None;
         };
@@ -722,15 +732,19 @@ impl Measure for Fonts<'_> {
         }
     }
 
+    fn reads_left(&self, text: &str) -> bool {
+        unicode_bidi::get_base_direction(shapable(text).as_ref()) == unicode_bidi::Direction::Rtl
+    }
+
     /// The order of a line is the page's, and so is the face of each
     /// of its parts. A right-to-left line has its first piece at its
     /// right end, and a Latin word among Hebrew words is in the body's
     /// face, as on the page. A line of one piece in one script is one
     /// label, which the painter shapes whole.
-    fn line(&self, pieces: &[LinePiece<'_>], size: f32) -> Row {
+    fn line(&self, pieces: &[LinePiece<'_>], size: f32, left: bool) -> Row {
         let px = size * self.unit;
         let ordered = if px.is_finite() && px > 0.0 {
-            self.ordered(pieces, size)
+            self.ordered(pieces, size, left)
         } else {
             None
         };
@@ -1094,6 +1108,40 @@ mod tests {
     }
 
     #[test]
+    fn a_cut_line_reads_in_the_direction_of_its_label() {
+        let mut fonts = FontStore::new();
+        let cfg = ViewConfig::default();
+        // Arabic words, then a line that starts with Latin letters.
+        let words =
+            "\u{645}\u{631}\u{62d}\u{628}\u{627} \u{628}\u{627}\u{644}\u{639}\u{627}\u{644}\u{645}";
+        let (latin, arabic) = ("ABCDEFGH", "\u{648}\u{634}\u{643}\u{631}\u{627}");
+        let cut = format!("flowchart TD\na[\"{words} {latin} {arabic}\"]\n");
+        let config = "---\nconfig:\n  flowchart:\n    wrappingWidth: 130\n---\n";
+        let diagram = layout(&mut fonts, &cfg, &format!("{config}{cut}"), 4_000.0).unwrap();
+        let of = |text: &str| {
+            let label = diagram.labels().find(|label| label.text.contains(text));
+            label.unwrap_or_else(|| panic!("{text} in {:?}", diagram.shapes))
+        };
+        let (first, second) = (of(latin), of(arabic));
+        assert_eq!(
+            first.baseline, second.baseline,
+            "the two words are on one line"
+        );
+        assert!(of(words.split(' ').next().unwrap()).baseline < first.baseline);
+        assert!(
+            first.x > second.x,
+            "a right-to-left line starts at its right end: {} {}",
+            first.x,
+            second.x
+        );
+        // The same line alone reads from the left.
+        let alone = format!("flowchart TD\na[\"{latin} {arabic}\"]\n");
+        let diagram = layout(&mut fonts, &cfg, &alone, 4_000.0).unwrap();
+        let labels: Vec<&Text> = diagram.labels().collect();
+        assert!(labels[0].text.contains(latin) && labels[0].x < labels[1].x);
+    }
+
+    #[test]
     fn a_line_of_both_directions_has_the_order_of_the_page() {
         let mut fonts = FontStore::new();
         let cfg = ViewConfig::default();
@@ -1335,7 +1383,9 @@ mod tests {
             })
             .collect();
         let mut glyphs = Vec::new();
-        for part in measure.line(&line, size).parts {
+        let whole: String = pieces.iter().map(|piece| piece.0.as_str()).collect();
+        let left = measure.reads_left(&whole);
+        for part in measure.line(&line, size, left).parts {
             let (piece, bold, italic) = &pieces[part.piece];
             let text = &piece[part.bytes.clone()];
             let how = measure.how(part.tag, text);

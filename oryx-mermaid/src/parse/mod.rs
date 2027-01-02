@@ -12,6 +12,7 @@ pub(crate) use statement::Reader;
 use std::borrow::Cow;
 
 use crate::error::{Error, Limit};
+use crate::flowchart::{self, Flowchart};
 use crate::limits::Limits;
 use crate::pie::{self, PieDiagram};
 use crate::Kind;
@@ -26,12 +27,14 @@ pub struct Parsed {
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Diagram {
+    Flowchart(Flowchart),
     Pie(PieDiagram),
 }
 
 impl Parsed {
     pub fn kind(&self) -> Kind {
         match self.diagram {
+            Diagram::Flowchart(_) => Kind::Flowchart,
             Diagram::Pie(_) => Kind::Pie,
         }
     }
@@ -52,6 +55,7 @@ pub fn parse(source: &str, limits: &Limits) -> Result<Parsed, Error> {
     let (meta, cleaned) = preamble::strip(&source)?;
     let mut diagram = dispatch(&tag_quotes(cleaned), limits)?;
     match &mut diagram {
+        Diagram::Flowchart(chart) => chart.configure(&meta),
         Diagram::Pie(pie) => pie.configure(&meta),
     }
     Ok(Parsed { diagram })
@@ -135,6 +139,12 @@ fn dispatch(input: &str, limits: &Limits) -> Result<Diagram, Error> {
         .unwrap_or("")
         // Mermaid reads a colon after the first word (`gitGraph:`).
         .trim_end_matches(':');
+    // A flowchart can have its direction right after its name, and a
+    // statement after a `;`.
+    let name = word.split([';', '<', '>', '^']).next().unwrap_or("");
+    if matches!(name, "flowchart" | "graph" | "flowchart-elk") {
+        return flowchart::parse(input, limits).map(Diagram::Flowchart);
+    }
     match word {
         "pie" => pie::parse(input, limits).map(Diagram::Pie),
         _ => Err(match not_drawn(word) {
@@ -152,7 +162,6 @@ fn not_drawn(word: &str) -> Option<&'static str> {
     let word = word.trim_end_matches(';');
     let word = word.strip_suffix("-beta").unwrap_or(word);
     Some(match word {
-        "flowchart" | "graph" | "flowchart-elk" => "flowchart",
         "sequenceDiagram" => "sequence diagram",
         "stateDiagram" | "stateDiagram-v2" => "state diagram",
         "classDiagram" | "classDiagram-v2" => "class diagram",
@@ -205,8 +214,10 @@ mod tests {
     }
 
     fn pie(input: &str) -> PieDiagram {
-        let Diagram::Pie(pie) = parse(input).unwrap().diagram;
-        pie
+        match parse(input).unwrap().diagram {
+            Diagram::Pie(pie) => pie,
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]
@@ -337,12 +348,12 @@ mod tests {
     }
 
     /// A word of each type in Mermaid's list (`detectors.gen.ts`, read on
-    /// 02/01/2027), in its order, without the pie.
+    /// 02/01/2027), in its order, without the ones that are drawn.
     #[test]
     fn each_type_of_mermaid_has_a_name() {
-        let words = "flowchart-elk mindmap architecture-beta agentflow-beta c4-beta C4Context \
+        let words = "mindmap architecture-beta agentflow-beta c4-beta C4Context \
             kanban classDiagram-v2 erDiagram gantt info requirementDiagram sequenceDiagram \
-            swimlane-beta graph timeline gitGraph: stateDiagram-v2 journey quadrantChart \
+            swimlane-beta timeline gitGraph: stateDiagram-v2 journey quadrantChart \
             sankey-beta packet-beta xychart-beta block-beta eventmodeling treeView-beta \
             radar-beta Ishikawa-beta treemap-beta railroad-beta Railroad-EBNF railroad-abnf-beta \
             railroad-peg venn-beta Wardley-beta cynefin-beta usecase-beta json-beta yaml zenuml";

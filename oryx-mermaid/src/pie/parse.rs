@@ -241,7 +241,7 @@ mod tests {
     fn read(source: &str) -> PieDiagram {
         match crate::parse::parse(source, &Limits::default()).map(|parsed| parsed.diagram) {
             Ok(crate::parse::Diagram::Pie(pie)) => pie,
-            Err(e) => panic!("{source:?}: {e:?}"),
+            other => panic!("{source:?}: {other:?}"),
         }
     }
 

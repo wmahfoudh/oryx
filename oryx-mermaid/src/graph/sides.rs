@@ -171,7 +171,8 @@ impl Plan {
                     room: if tip {
                         length / 2.0
                     } else {
-                        length - 2.0 * CORNER
+                        // The sides along the flow are the other ones.
+                        length - 2.0 * node.clear_of(!vertical)
                     },
                     tip,
                 }
@@ -340,13 +341,6 @@ fn draw_loop(e: &mut CEdge, nodes: &[CNode], root: super::Dir, own: Loop) {
 }
 
 impl Planner<'_> {
-    fn index(&self, item: super::Item) -> usize {
-        match item {
-            super::Item::Box(i) => i,
-            super::Item::Group(g) => self.graph.boxes.len() + g,
-        }
-    }
-
     /// Whether a side has no room for more lines.
     fn is_full(&self, i: usize, hand: Hand, more: usize) -> bool {
         let used = self.sides[i][slot(hand)].places();

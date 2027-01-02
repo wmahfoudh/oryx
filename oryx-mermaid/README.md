@@ -50,14 +50,18 @@ for shape in &drawing.shapes {
 
 ## The measurer
 
-The crate asks the host two things: how large a text is, and how the pieces of a line are set.
+The crate asks the host three things: how large a text is, how the pieces of a line are set, and whether a text reads from right to left.
 
 ```rust
 pub trait Measure {
     fn text(&self, text: &str, size: f32, weight: u16, italic: bool) -> Extent;
 
-    fn line(&self, pieces: &[Piece<'_>], size: f32) -> Row {
+    fn line(&self, pieces: &[Piece<'_>], size: f32, left: bool) -> Row {
         left_to_right(self, pieces, size)
+    }
+
+    fn reads_left(&self, text: &str) -> bool {
+        false
     }
 }
 
@@ -90,13 +94,14 @@ pub struct Part {
 - The text is one line in one style. It has no line break and can be empty.
 - The sizes are in the units of a drawing, where the text of a diagram is 14 units high (`TEXT_SIZE`). A host draws a diagram at the scale of its own text size over `TEXT_SIZE`, and answers in those units.
 - `ascent` and `descent` are how far the text goes above and below its baseline. The lines of a label and the box of a drawing are counted from them.
-- Each piece of text is asked once.
+- A text can be asked more than once. A label that is cut in lines is asked word by word, then line by line.
+- `reads_left` says whether a text reads from right to left. A line of a label that is cut follows the direction of the whole label.
 - A number that is not finite, or is negative, counts as zero.
 
 A line with several styles is several pieces, and `line` sets them:
 
-- A host whose texts all read from left to right does not write `line`. The pieces follow each other, each as `text` measures it.
-- A host that shapes right-to-left text answers with the order of its shaper. In `<b>שלום</b> עולם` the bold word is at the right end of the line.
+- A host whose texts all read from left to right writes neither `line` nor `reads_left`. The pieces follow each other, each as `text` measures it.
+- A host that shapes right-to-left text answers with the order of its shaper, for a line of a text that reads in the direction of `left`. In `<b>שלום</b> עולם` the bold word is at the right end of the line.
 - A `Part` is a piece, or a part of one when the piece holds both directions: the bytes of the piece's text, its left edge from the start of the line, and its width.
 - `tag` is a number of the host's for how it set the part, such as its direction and its font. The crate gives it back in the label of the part, so the host draws the part as it measured it. A host that needs none writes zero.
 - Each byte of each piece is in one part, and a part starts and ends between two characters. The crate takes any other answer as none, and sets the line from left to right. A part with no byte is left out.
@@ -136,6 +141,15 @@ A `KindPart` is the name of a part with the colors it takes: `fill`, `line` and 
 | `legend` | | | yes |
 | `outline` | | yes | |
 
+The parts of a flowchart are:
+
+| Part | Fill | Line | Text |
+|---|---|---|---|
+| `box` | yes | yes | yes |
+| `line` | its arrowheads | yes | the words on it |
+| `group` | yes | yes | its title |
+| `title` | | | yes |
+
 Two things come from the author of the diagram:
 
 - `author` is a color the author wrote. It wins over the color of the part.
@@ -174,6 +188,7 @@ A source goes through three steps.
 The canvas:
 
 - `block` reads a text and measures it: its line breaks, its `#quot;` codes, and its tags (`<b>`, `<i>`, `<u>`, `<span style="color:…">`) or its markdown. It asks the measurer for the parts of each line, and answers the lines, the width and the height, so a layout sizes a box before it places the text.
+- `wrapped` does the same for a text that is cut at a width. A word wider than the width stays whole.
 - `place` draws a block by an anchor, across and down. `place_turned` draws it at an angle.
 - `figure` draws an outline with its inks.
 - `finish` gives the drawing its size. The canvas keeps the box of what is drawn, and moves the shapes so that the box starts at the margin. A layout does not count its own width.
@@ -186,13 +201,38 @@ The canvas:
 | `src/measure.rs` | The measurer |
 | `src/limits.rs`, `src/error.rs` | The limits and the errors |
 | `src/color.rs` | A color the author writes: a name of CSS, `#rgb`, `rgb()` or `hsl()` |
-| `src/graph/` | The layout of a graph: the places of its boxes, its groups and its lines. No type uses it (for the moment) |
+| `src/style.rs` | The styles the author writes, as CSS: fills, lines, widths, dashes and texts |
+| `src/graph/` | The layout of a graph: the places of its boxes, its groups and its lines |
+| `src/shapes/` | The shapes of boxes: the room a text needs in each, its outline, and where a line meets it |
+| `src/route.rs`, `src/ends.rs` | A line of a graph as an outline, with round corners or curves, and its arrowheads |
+| `src/flowchart/` | The flowchart: its parser and its layout |
 | `src/pie/` | The pie: its parser and its layout |
 | `src/print.rs` | A drawing printed as text, for the tests |
 
 ## The types
 
-The crate draws the pie (for the moment). A source of another type of Mermaid gives `Error::NotDrawn` with the name of the type.
+The crate draws the flowchart and the pie (for the moment). A source of another type of Mermaid gives `Error::NotDrawn` with the name of the type.
+
+### The flowchart
+
+A flowchart starts with `flowchart` or `graph` and a direction. It reads:
+
+- The boxes, with the shapes in brackets, and `@{ shape: ..., label: ... }`. A shape the crate does not draw is a rectangle with its label (for the moment, this includes the shapes that have a name and no brackets).
+- The lines, plain, thick, dotted and invisible, with an arrow, a circle or a cross at their ends, their words, their lengths, and `&` between boxes.
+- The groups, one in another, with their direction and with lines to them. A group with nothing in it is a box.
+- The styles: `style`, `classDef`, `class`, `:::` and `linkStyle`.
+
+`click` is read and does nothing. An animated line is a dashed one.
+
+| Key of the config | What it does |
+|---|---|
+| `flowchart.curve` | The lines. They are right-angled with round corners. `step` and its variants give sharp corners, `linear` straight lines, and the other names of Mermaid curves |
+| `flowchart.wrappingWidth` | The width at which a label is cut, 120 units |
+| `flowchart.minNodeWidth` | The least width of the text of a box |
+| `flowchart.nodeSpacing`, `rankSpacing` | The room between two boxes side by side, and between two ranks |
+| `flowchart.inheritDir` | A group with no direction has the one of the flowchart |
+
+### The pie
 
 A pie reads `showData`, a title, its entries, and these keys of the config:
 
